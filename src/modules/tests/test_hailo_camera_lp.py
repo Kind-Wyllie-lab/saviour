@@ -94,6 +94,7 @@ def _module(det, every_n=1, csv_open=True):
     m._pending = collections.OrderedDict()
     m._pending_lock = threading.Lock()
     m._lp_counts = dict.fromkeys(("inferred", "skipped", "dropped", "late", "failed"), 0)
+    m._lp_recent = collections.deque(maxlen=4096)
     m._csv_row_buffer = collections.deque()
     m._timestamp_csv_writer = object() if csv_open else None
     m._encoder_active = csv_open
@@ -163,6 +164,24 @@ class TestFrameStamping:
         assert float(_kp(rows[2])[0]) == pytest.approx(12 * 5.0)
         assert m._lp_counts["dropped"] == 1
         assert m._lp_last[1] == 1012                         # timestamp of frame 12
+        # 1 of 3 frames sent got no keypoints -> the preview says so
+        assert m._lp_behind_text().startswith("behind: 33% of frames")
+
+    def test_behind_text_silent_when_keeping_up(self):
+        m = _module(_detector(_meta(), _value_infer))
+        with _fake_mapped_array():
+            for f in range(1, 4):
+                _capture(m, f)
+                _run_worker_once(m)
+        assert m._lp_counts["inferred"] == 3
+        assert m._lp_behind_text() is None
+
+    def test_behind_text_forgets_old_misses(self):
+        m = _module(None)
+        m._lp_recent.append((0.0, True))       # long before the window
+        m._lp_recent.append((hcm.time.monotonic(), False))
+        assert m._lp_behind_text() is None
+        assert len(m._lp_recent) == 1
 
     def test_queue_item_carries_frame_number_and_timestamp(self):
         m = _module(_detector(_meta(), _value_infer))

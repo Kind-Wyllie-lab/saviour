@@ -100,6 +100,7 @@ hailo_models/*.hef
 hailo_models/.arch
 !hailo_models/topdown_rats_yolov8_640_nms.hef
 !hailo_models/multiangle_rats_yolo11n_640_nms.hef
+!hailo_models/rubberducks_yolov8n_640_h8l_nms.hef
 
 # macOS AppleDouble sidecar files
 ._*

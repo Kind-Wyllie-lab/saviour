@@ -176,6 +176,17 @@ CURATED_MODELS = {
         "task": "detection",
         "labels": ["rat"],
     },
+    "rubberducks_yolov8n": {
+        # Custom single-class rubber duck detector (YOLOv8n, 640, on-chip
+        # NMS), compiled for hailo8l; a demo / test object for the AI tab.
+        # Build of 2026-10-28 (sha256 62846bbe...). Same in-tree/not-fetched
+        # status as the rat detectors above.
+        "label": "Rubber duck detector (1 class)",
+        "category": "Object detection",
+        "hef": "rubberducks_yolov8n_640_h8l_nms.hef",
+        "task": "detection",
+        "labels": ["rubber duck"],
+    },
     "yolov8s_pose": {
         "label": "YOLOv8s-pose - body keypoints",
         "category": "Pose estimation",

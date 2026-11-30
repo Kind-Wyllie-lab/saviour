@@ -522,6 +522,29 @@
   color: var(--text-muted, #999);
 }
 
+.session-summary {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.session-summary__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.session-summary__text {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
 .habitat-session-panel__days {
   display: flex;
   flex-direction: column;

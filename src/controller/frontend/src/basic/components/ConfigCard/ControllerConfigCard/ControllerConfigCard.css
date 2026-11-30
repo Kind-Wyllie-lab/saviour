@@ -597,3 +597,10 @@
     grid-column: 1 / -1;
   }
 }
+
+.threshold-section-head {
+  margin: 18px 0 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.95rem;
+}

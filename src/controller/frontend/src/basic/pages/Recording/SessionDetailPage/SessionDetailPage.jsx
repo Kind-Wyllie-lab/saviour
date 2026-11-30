@@ -813,6 +813,29 @@ export default function SessionDetailPage() {
             </div>
           )}
 
+          {session.framesync_verdict?.summary && !framesyncJob && (
+            <div className="session-summary">
+              <div className="session-summary__head">
+                <span>Summary</span>
+                <CopyButton text={session.framesync_verdict.summary} />
+                {session.framesync_verdict.report_rel && (
+                  <button
+                    type="button"
+                    className="session-log-toggle"
+                    onClick={() => triggerDownload(
+                      reportDownloadUrl(session.session_name,
+                        session.framesync_verdict.report_rel.replace(
+                          /framesync_report\.json$/, "session_summary.txt")),
+                      "session_summary.txt")}
+                  >
+                    session_summary.txt
+                  </button>
+                )}
+              </div>
+              <p className="session-summary__text">{session.framesync_verdict.summary}</p>
+            </div>
+          )}
+
           {isStopped && shareInfo?.share_ip && (() => {
             if (!fileInfo || fileInfo === "loading" || fileInfo.files.length === 0) return null;
             const tooLargeToDownload = fileInfo.total_bytes > DOWNLOAD_ALL_MAX_BYTES;

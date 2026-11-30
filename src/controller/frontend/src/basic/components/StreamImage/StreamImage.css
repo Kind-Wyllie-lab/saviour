@@ -22,7 +22,7 @@ canvas.stream-image {
   display: block;
 }
 
-/* privacy.blank_streams_when_hidden: page hidden, frame wiped. */
+/* privacy.blank_streams_when_unfocused: window not in use, frame wiped. */
 canvas.stream-image--blanked {
   background: #000;
 }

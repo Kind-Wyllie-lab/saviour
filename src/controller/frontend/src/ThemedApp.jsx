@@ -10,6 +10,6 @@ import { useStreamPrivacyConfig } from './basic/utils/streamPrivacy';
 // boundary, which expects a component file to only export components.
 export default function ThemedApp() {
   useControllerTheme();
-  useStreamPrivacyConfig();   // privacy.blank_streams_when_hidden
+  useStreamPrivacyConfig();   // privacy.blank_streams_when_unfocused
   return <App />;
 }

@@ -15,7 +15,7 @@
   overflow: hidden;
 }
 
-.mic-module-col img {
+.mic-module-col .stream-image {
   width: 120px;
   height: auto;
   display: block;
@@ -69,4 +69,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
   width: 120px;
+}
+
+/* Label row with the compact "Save" button beside the name. */
+.mic-module-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.mic-module-label .snapshot-button {
+  padding: 1px 4px;
+  font-size: 9px;
+  gap: 2px;
+}
+.mic-module-label .snapshot-button__icon {
+  width: 10px;
+  height: 10px;
 }

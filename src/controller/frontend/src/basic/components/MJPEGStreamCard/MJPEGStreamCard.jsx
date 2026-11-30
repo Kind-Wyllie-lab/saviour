@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router";
 import FullscreenVideo from "../FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import "./MJPEGStreamCard.css";
 
@@ -206,6 +207,9 @@ function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspect
       <div className={`mjpeg-stream-card card ${className}`.trim()} ref={cardRef}>
         <div className="mjpeg-stream-header">
           {label && <span className="mjpeg-stream-label">{label}</span>}
+          {active && ip && (
+            <SnapshotButton module={{ ip, id: label }} port={port} />
+          )}
           <button
             type="button"
             className="mjpeg-restart-button"
@@ -228,12 +232,9 @@ function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspect
           )}
         </div>
         <div
-          className="mjpeg-stream-video snapshot-hover-parent"
+          className="mjpeg-stream-video"
           style={aspectRatio ? { "--stream-ratio": aspectRatio } : undefined}
         >
-          {active && ip && (
-            <SnapshotButton module={{ ip, id: label }} port={port} />
-          )}
           {/* `?t=${streamKey}` cache-busts the request — without a query
               param that changes on every bump(), a remounted <img> can
               still resolve against the browser's in-flight/cached response
@@ -241,7 +242,7 @@ function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspect
               multipart connection, leaving the frame frozen even after a
               "successful" reconnect. */}
           {active && (
-            <img
+            <StreamImage
               key={streamKey}
               ref={imgRef}
               src={videoFeedUrl(ip, { port, key: streamKey })}

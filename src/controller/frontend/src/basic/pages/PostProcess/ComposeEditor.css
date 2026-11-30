@@ -285,7 +285,7 @@ body.layout-canvas-dragging {
   cursor: zoom-out;
 }
 
-.compose-editor__full:fullscreen img {
+.compose-editor__full:fullscreen .stream-image {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;

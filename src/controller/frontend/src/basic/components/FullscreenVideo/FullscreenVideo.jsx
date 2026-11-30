@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import "./FullscreenVideo.css";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 
 function FullscreenVideo({ ip, port = 8080, onClose }) {
@@ -15,9 +16,9 @@ function FullscreenVideo({ ip, port = 8080, onClose }) {
 
   return (
     <div className="fullscreen-overlay">
-      <div className="video-panel snapshot-hover-parent">
+      <div className="video-panel">
         {/* Video fills the overlay */}
-        <img
+        <StreamImage
           src={videoFeedUrl(ip, { port })}
           alt="Fullscreen camera stream"
           className="fullscreen-video"
@@ -26,6 +27,7 @@ function FullscreenVideo({ ip, port = 8080, onClose }) {
           <SnapshotButton
             module={{ ip }}
             port={port}
+            large
             className="fullscreen-snapshot-button"
           />
         )}

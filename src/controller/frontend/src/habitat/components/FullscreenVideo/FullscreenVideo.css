@@ -51,3 +51,12 @@
 .commands-panel {
   border: 1px solid red;
 } */
+/* "Save frame" in fullscreen: bottom centre, clear of the close button and
+   the corner badges, and never on the picture's top-right corner. */
+.fullscreen-snapshot-button {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+}

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import APAFullscreenVideo from "../APAFullscreenVideo/APAFullscreenVideo";
 import SnapshotButton from "/src/basic/components/SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import GridBadge from "../GridBadge/GridBadge";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import "./APALivestreamCard.css";
@@ -48,13 +49,14 @@ function APALivestreamCard({ module, cameras = [], onSelect, apaPresent, moduleL
             <h3>{module.name || module.id}</h3>
           )}
           <span className="stream-ip">{module.ip}</span>
+          {showStream && module.ip && <SnapshotButton module={module} />}
         </div>
         <NotApaCameraFlag module={module} apaPresent={apaPresent} />
 
         <div className="stream-content">
           {showStream ? (
-            <div className="stream-video stream-video--clickable snapshot-hover-parent" onClick={() => setFullscreen(true)}>
-              <img
+            <div className="stream-video stream-video--clickable" onClick={() => setFullscreen(true)}>
+              <StreamImage
                 key={`${module.id}-${streamKey}`}
                 src={videoFeedUrl(module, { key: streamKey })}
                 alt={`Stream for ${module.id}`}
@@ -64,7 +66,6 @@ function APALivestreamCard({ module, cameras = [], onSelect, apaPresent, moduleL
                 }}
               />
               <GridBadge module={module} />
-              <SnapshotButton module={module} />
             </div>
           ) : (
             <div className="stream-placeholder">

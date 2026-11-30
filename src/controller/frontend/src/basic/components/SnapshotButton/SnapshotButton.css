@@ -1,45 +1,61 @@
+/* "Save frame": an ordinary labelled toolbar button, always visible, in the
+   card's header or toolbar. Never an overlay on the picture (see the
+   component comment: the old overlay looked like Edge Visual Search). */
 .snapshot-button {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 3;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45);
-  color: white;
-  line-height: 1;
+  gap: 5px;
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--border-color, #555);
+  border-radius: 4px;
+  background: var(--card-bg, transparent);
+  color: inherit;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
-  /* Hidden until the stream is hovered/focused — see .snapshot-hover-parent
-     below, or a per-card rule (LivestreamCard, HabitatLivestreamCard). */
-  opacity: 0;
-  transition: opacity 0.15s, background 0.15s;
 }
 
-.snapshot-button__icon {
-  display: block;
-  width: 14px;
-  height: 14px;
-}
-
-.snapshot-button__spinner {
-  font-size: 12px;
-}
-
-/* Opt-in reveal: any container with this class shows the button on hover. */
-.snapshot-hover-parent:hover .snapshot-button,
-.snapshot-button:hover:not(:disabled),
-.snapshot-button:focus-visible {
-  opacity: 1;
-  background: rgba(0, 0, 0, 0.7);
+.snapshot-button:hover:not(:disabled) {
+  background: var(--hover-bg, rgba(127, 127, 127, 0.15));
 }
 
 .snapshot-button:disabled {
+  opacity: 0.6;
   cursor: default;
-  opacity: 0.4;
+}
+
+.snapshot-button__icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+/* Fullscreen views: same button, bigger, on the dark overlay. */
+.snapshot-button--large {
+  padding: 8px 14px;
+  font-size: 1rem;
+  gap: 8px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.snapshot-button--large:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.8);
+}
+
+.snapshot-button--large .snapshot-button__icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* A row under a stream for cards without a header. */
+.stream-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
 }

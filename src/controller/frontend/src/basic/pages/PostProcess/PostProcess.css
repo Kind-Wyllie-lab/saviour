@@ -575,7 +575,7 @@ body.dark-mode .accel-chart {
 .compose-simple__preview .compose-editor__full:not(:fullscreen) {
   display: block;
 }
-.compose-simple__preview .compose-editor__full:not(:fullscreen) img {
+.compose-simple__preview .compose-editor__full:not(:fullscreen) .stream-image {
   display: block;
   width: 100%;
   height: auto;

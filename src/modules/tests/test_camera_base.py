@@ -490,6 +490,7 @@ class TestCaptureCadence:
         return _make_camera(
             picam2=MagicMock(), fps=fps, config=cfg,
             _cadence_window=__import__("collections").deque(),
+            _cadence_dropped=0,
             _last_frame_wall_time=None,
         )
 
@@ -564,6 +565,46 @@ class TestCaptureCadence:
         cam._cadence_window.append((0.0, 33.3, 0))
         cam._record_cadence_sample(33.3, 0)
         assert len(cam._cadence_window) == 1   # the stale one was pruned
+
+    def test_dropped_count_follows_window(self):
+        cam = self._cam(overrides={"recording._cadence_window_secs": 1.0})
+        cam._cadence_window.append((0.0, 66.6, 2))   # stale, will be pruned
+        cam._cadence_dropped = 2
+        cam._record_cadence_sample(33.3, 0)
+        cam._record_cadence_sample(66.6, 1)
+        assert cam._cadence_dropped == 1
+
+    def test_drop_overlay_only_when_dropped(self):
+        import numpy as np
+        cam = self._cam()
+        cam._exposure_verdict = "ok"
+        for _ in range(5):
+            cam._record_cadence_sample(33.3, 0)
+        frame = np.zeros((120, 320, 3), np.uint8)
+        cam._ts_layout_lores = None
+        cam._ts_layout_main = None
+        cam._apply_drop_overlay(frame)
+        assert not frame.any()                       # at rest: nothing drawn
+        cam._record_cadence_sample(66.6, 1)
+        cam._apply_drop_overlay(frame)
+        assert frame[:30].any() and not frame[30:].any()   # top line
+        cam._exposure_verdict = "over"               # moves below that badge
+        frame[:] = 0
+        cam._apply_drop_overlay(frame)
+        assert frame[30:].any()
+
+    def test_warnings_go_under_a_top_timestamp(self):
+        import numpy as np
+        cam = self._cam()
+        cam._ts_layout_main = None
+        # (size, view_h, view_w, len, k, bottom, scale, thick, tw, th, pad, x, y)
+        cam._ts_layout_lores = ("medium", 360, 640, 40, 0, False,
+                                0.7, 1, 450, 16, 4, 95, 20)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        assert cam._warning_baseline(frame, 0) == 42
+        assert cam._warning_baseline(frame, 1) == 64
+        other = np.zeros((480, 640, 3), np.uint8)   # cache for another size
+        assert cam._warning_baseline(other, 0) == 22
 
     def test_recording_alive_silence_still_fails(self):
         cam = self._cam()

@@ -824,6 +824,14 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                 onChange={e => handleChange(["camera", "exposure_overlay"], e)} />
             </div>
             <div className="form-field">
+              <label title="Red 'DROPPED N FRAMES' line on the preview while the last ~10 s of capture had gaps in the frame timestamps. Shows nothing while no frames are dropped.">
+                Dropped-frames overlay:
+              </label>
+              <input type="checkbox"
+                checked={cam.drop_overlay ?? true}
+                onChange={e => handleChange(["camera", "drop_overlay"], e)} />
+            </div>
+            <div className="form-field">
               <label>Auto gain/exposure:</label>
               <input type="checkbox"
                 checked={cam.ae_enable ?? false}

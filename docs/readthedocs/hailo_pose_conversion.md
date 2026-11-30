@@ -1,9 +1,10 @@
 # Running a Lightning Pose model on the Hailo (hailo_camera)
 
 > **Status:** the decoder is tested against Lightning Pose's own code paths
-> (v2.4.4). The converter and the on-Pi path have not yet been run on a real
-> trained checkpoint, the Hailo DFC or a Hailo camera. The first real model
-> is the next step.
+> (v2.4.4). The converter has run end to end on a real checkpoint (2026-11-30:
+> LP 2.4.4, ResNet-50, 384x640, DFC 3.x for hailo8l / HailoRT 4.23): 8-bit vs
+> float median 2.06 px on held-out frames. The on-Pi path has not yet run on a
+> Hailo camera.
 
 `hailo_camera` can run a **single-view** Lightning Pose (LP) heatmap model on
 every frame and write the keypoints into the recording's timestamp CSV. The

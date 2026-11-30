@@ -1,5 +1,4 @@
 import React, { forwardRef, useCallback, useEffect, useRef } from "react";
-import { streamsBlanked, useStreamsBlanked } from "/src/basic/utils/streamPrivacy";
 import "./StreamImage.css";
 
 /**
@@ -24,12 +23,6 @@ import "./StreamImage.css";
  * redrawn up to ~30 times a second; stills are drawn once per load.
  * Cross-origin frames taint the canvas, which only blocks reading its pixels
  * back; screenshots use the module's /snapshot.jpg, not this canvas.
- *
- * With `privacy.blank_streams_when_unfocused` on (default), the canvas is
- * cleared to black whenever the window loses focus and redrawn when it gets
- * it back (basic/utils/streamPrivacy.js explains why focus, not visibility).
- * The explicit clear matters: the draw loop only skips new frames, so the
- * last one would otherwise stay painted.
  */
 const FRAME_MS = 33;
 
@@ -39,7 +32,6 @@ const StreamImage = forwardRef(function StreamImage(
 ) {
   const imgRef = useRef(null);
   const canvasRef = useRef(null);
-  const blanked = useStreamsBlanked();
 
   const setImgRef = useCallback((el) => {
     imgRef.current = el;
@@ -51,7 +43,6 @@ const StreamImage = forwardRef(function StreamImage(
     const img = imgRef.current;
     const canvas = canvasRef.current;
     if (!img || !canvas || !img.complete || !img.naturalWidth) return;
-    if (streamsBlanked()) return;
     if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
       canvas.width = img.naturalWidth;
       canvas.height = img.naturalHeight;
@@ -78,15 +69,6 @@ const StreamImage = forwardRef(function StreamImage(
     return () => cancelAnimationFrame(raf);
   }, [live, draw]);
 
-  // Window not in use: wipe the frame now. Back: stills need a redraw
-  // (live streams pick up on the next animation frame anyway).
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (blanked) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-    else draw();
-  }, [blanked, draw]);
-
   // A new src (reconnect, new still) must not leave the old frame up
   // looking live; clear until the first frame of the new one.
   useEffect(() => {
@@ -112,7 +94,7 @@ const StreamImage = forwardRef(function StreamImage(
         height={9}
         role="img"
         aria-label={alt}
-        className={`stream-image${blanked ? " stream-image--blanked" : ""} ${className}`.trim()}
+        className={`stream-image ${className}`.trim()}
         style={style}
         onClick={onClick}
         onContextMenu={(e) => e.preventDefault()}

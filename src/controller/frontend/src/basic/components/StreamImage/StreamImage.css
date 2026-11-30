@@ -21,8 +21,3 @@ img.stream-image__source.stream-image__source.stream-image__source.stream-image_
 canvas.stream-image {
   display: block;
 }
-
-/* privacy.blank_streams_when_unfocused: window not in use, frame wiped. */
-canvas.stream-image--blanked {
-  background: #000;
-}

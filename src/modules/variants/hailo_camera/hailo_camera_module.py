@@ -122,6 +122,9 @@ _BONE_COLOUR = (0, 255, 0)      # skeleton edges
 # A held-back CSV row is released with empty keypoints if its frame's result
 # hasn't arrived by then (the worker fell over or is far behind).
 _LP_RESULT_TIMEOUT_S = 1.0
+# Window for the preview's "behind" warning: frames sent to the LP model in
+# the last N seconds that got no keypoints (dropped / late / failed).
+_LP_BEHIND_WINDOW_S = 10.0
 # How long closing a CSV (segment rotation, stop) waits for in-flight results.
 _LP_CLOSE_WAIT_S = 0.3
 # Allowed relative aspect difference between the preview (inference) stream,
@@ -194,6 +197,9 @@ class HailoCameraModule(CameraBase):
         self._lp_counts = dict.fromkeys(
             ("inferred", "skipped", "dropped", "late", "failed"), 0)
         self._lp_counts_logged = dict(self._lp_counts)
+        # (monotonic_s, missed) per frame sent to the LP model; appended from
+        # the capture and worker threads, pruned only by the preview draw.
+        self._lp_recent: collections.deque = collections.deque(maxlen=4096)
         self.CSV_EXTRA_COLUMNS = []
 
         # CameraBase.__init__ runs _configure_camera(), not
@@ -385,6 +391,7 @@ class HailoCameraModule(CameraBase):
                     self.logger.error(f"Hailo LP inference failed: {e}")
                     self._infer_error_logged = True
                 self._lp_counts["failed"] += 1
+                self._lp_recent.append((time.monotonic(), True))
                 self._lp_resolve(seq, "failed")
                 return
             self._infer_ms.append((time.monotonic() - t0) * 1000.0)
@@ -396,10 +403,12 @@ class HailoCameraModule(CameraBase):
                 self.logger.error(f"LP heatmap decode failed: {e}")
                 self._infer_error_logged = True
             self._lp_counts["failed"] += 1
+            self._lp_recent.append((time.monotonic(), True))
             self._lp_resolve(seq, "failed")
             return
         self._decode_ms.append((time.monotonic() - t1) * 1000.0)
         self._lp_counts["inferred"] += 1
+        self._lp_recent.append((time.monotonic(), False))
         self._lp_last = (seq, timestamp_ns, kp, det.meta)
         self._lp_resolve(seq, "done", kp, det.meta.keypoint_names)
 
@@ -726,11 +735,13 @@ class HailoCameraModule(CameraBase):
             stale = None
         if isinstance(stale, tuple):
             self._lp_counts["dropped"] += 1        # the worker fell behind
+            self._lp_recent.append((time.monotonic(), True))
             self._lp_resolve(stale[0], "dropped")
         try:
             self._infer_q.put_nowait(item)
         except queue.Full:
             self._lp_counts["dropped"] += 1
+            self._lp_recent.append((time.monotonic(), True))
             self._lp_resolve(seq, "dropped")
         return (seq, True)
 
@@ -777,6 +788,7 @@ class HailoCameraModule(CameraBase):
                     return
                 e["state"] = "late"
                 self._lp_counts["late"] += 1
+                self._lp_recent.append((now, True))
             if e["state"] == "done":
                 self._fill_row(e["row"], e["kp"], e["names"])
             self._pending.popitem(last=False)
@@ -815,11 +827,33 @@ class HailoCameraModule(CameraBase):
 
     # ── per-frame overlay (MJPEG/preview stream only) ─────────────────────────
 
-    def _status_line(self, m: MappedArray, text: str, colour: tuple) -> None:
+    def _status_line(self, m: MappedArray, text: str, colour: tuple,
+                     line: int = 0) -> None:
         # Bottom-left corner: timestamp owns top-centre, FPS owns top-right
-        # (same collision habitat_camera dodges the same way).
-        cv2.putText(m.array, text, (10, m.array.shape[0] - 12),
+        # (same collision habitat_camera dodges the same way). line 1 sits
+        # just above line 0.
+        cv2.putText(m.array, text, (10, m.array.shape[0] - 12 - 20 * line),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1, cv2.LINE_AA)
+
+    def _lp_behind_text(self) -> str | None:
+        """Preview warning while the LP model isn't keeping up: the share of
+        frames sent to it in the last _LP_BEHIND_WINDOW_S that got no
+        keypoints (worker behind, result too late, or run failed). None when
+        every one got a result, so nothing shows at rest. Skipped frames
+        (hailo.lp_infer_every_n) are by choice and don't count."""
+        recent = self._lp_recent
+        cutoff = time.monotonic() - _LP_BEHIND_WINDOW_S
+        while recent and recent[0][0] < cutoff:
+            recent.popleft()
+        sent = missed = 0
+        for _, miss in list(recent):
+            sent += 1
+            missed += miss
+        if not missed:
+            return None
+        pct = 100.0 * missed / sent
+        return (f"behind: {pct:.0f}% of frames without keypoints "
+                f"(last {_LP_BEHIND_WINDOW_S:.0f}s)")
 
     def _process_lores_frame(self, m: MappedArray, timing) -> None:
         # Capture-thread side: NO detect() here (see _inference_worker). Hand
@@ -843,6 +877,9 @@ class HailoCameraModule(CameraBase):
                 return
             summary = self._draw_lp(m.array, self._lp_last)
             self._status_line(m, f"[{self._model_key}] {summary}", (255, 255, 255))
+            behind = self._lp_behind_text()
+            if behind:
+                self._status_line(m, behind, (0, 191, 255), line=1)   # amber
             return
 
         self._infer_counter += 1

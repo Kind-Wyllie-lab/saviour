@@ -98,7 +98,7 @@
         "token": ""
     },
     "privacy": {
-        "blank_streams_when_hidden": true
+        "blank_streams_when_unfocused": true
     },
     "frontend": {
         "theme_id": "default",

@@ -25,11 +25,11 @@ import "./StreamImage.css";
  * Cross-origin frames taint the canvas, which only blocks reading its pixels
  * back; screenshots use the module's /snapshot.jpg, not this canvas.
  *
- * With `privacy.blank_streams_when_hidden` on (default), the canvas is
- * cleared to black whenever the page is hidden and redrawn when it's shown
- * (basic/utils/streamPrivacy.js). The explicit clear matters: browsers pause
- * requestAnimationFrame in a hidden tab, so the last frame would otherwise
- * stay painted.
+ * With `privacy.blank_streams_when_unfocused` on (default), the canvas is
+ * cleared to black whenever the window loses focus and redrawn when it gets
+ * it back (basic/utils/streamPrivacy.js explains why focus, not visibility).
+ * The explicit clear matters: the draw loop only skips new frames, so the
+ * last one would otherwise stay painted.
  */
 const FRAME_MS = 33;
 
@@ -78,7 +78,7 @@ const StreamImage = forwardRef(function StreamImage(
     return () => cancelAnimationFrame(raf);
   }, [live, draw]);
 
-  // Hidden page: wipe the frame now. Shown again: stills need a redraw
+  // Window not in use: wipe the frame now. Back: stills need a redraw
   // (live streams pick up on the next animation frame anyway).
   useEffect(() => {
     const canvas = canvasRef.current;

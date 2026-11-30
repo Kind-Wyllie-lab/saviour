@@ -21,3 +21,8 @@ img.stream-image__source.stream-image__source.stream-image__source.stream-image_
 canvas.stream-image {
   display: block;
 }
+
+/* privacy.blank_streams_when_hidden: page hidden, frame wiped. */
+canvas.stream-image--blanked {
+  background: #000;
+}

@@ -53,6 +53,9 @@ Requirements:
   compile-hef  hailo_dataflow_compiler wheel (developer.hailo.ai), onnx,
                opencv-python, numpy
   eval-quant   as compile-hef, plus onnxruntime
+  Keep the DFC in its own env and install the extras within its pins: DFC
+  3.x wheels ship SciPy built for NumPy 1.x, so a plain `pip install
+  opencv-python` that pulls NumPy 2 breaks it (`numpy<2 opencv-python<4.12`).
 """
 
 from __future__ import annotations
@@ -419,8 +422,14 @@ def compile_hef(args) -> None:
     check_x86()
     try:
         from hailo_sdk_client import ClientRunner
-    except ImportError:
+    except ModuleNotFoundError as e:
+        if e.name != "hailo_sdk_client":
+            raise
         die("hailo_dataflow_compiler not installed (wheel from developer.hailo.ai)")
+    except ImportError as e:
+        die(f"hailo_dataflow_compiler is installed but failed to import: {e}. "
+            "Usually a dependency upgraded past the DFC's pins (e.g. numpy 2); "
+            "run `pip check` in the DFC's env")
     import onnx
 
     meta, mean_bgr, std_bgr = _onnx_meta(args.onnx, args.meta)

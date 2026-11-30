@@ -131,7 +131,9 @@ def load_lp_checkpoint(checkpoint: Path, config: Path):
             "context) or heatmap_multiview_transformer")
     model = load_model_from_checkpoint(cfg, str(checkpoint), eval=True,
                                        skip_data_module=True)
-    model.eval()
+    # LP's loader moves the model to CUDA when one is available; every check
+    # and the ONNX export here feed CPU tensors, so keep the model on the CPU.
+    model = model.cpu().eval()
     if getattr(model, "do_context", False):
         die("context (temporal) model: not supported on the Hailo")
     if not isinstance(getattr(model, "head", None), HeatmapHead):

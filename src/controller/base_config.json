@@ -97,9 +97,6 @@
         "url": "",
         "token": ""
     },
-    "privacy": {
-        "blank_streams_when_unfocused": true
-    },
     "frontend": {
         "theme_id": "default",
         "dark_mode": true,

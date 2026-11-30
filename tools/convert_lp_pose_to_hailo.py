@@ -154,6 +154,35 @@ def _first_rgb_conv(module):
     die("no Conv2d found in the backbone")
 
 
+def symmetric_deconvs(layers):
+    """Rewrite LP's ConvTranspose2d(k=3, s=2, p=1, output_padding=1) as the
+    identical ConvTranspose2d(k=4, s=2, p=1) with a zero 4th kernel row and
+    column. Same output, exactly (export check 1 confirms), but no
+    output_padding: the Hailo DFC placed that asymmetric padding on the wrong
+    side, shifting each layer's output by one pixel. Two layers compound to a
+    3-heatmap-pixel diagonal offset (~59 px on a 2304x1296 frame), found on
+    the first real model. k=4/s=2/p=1 is the standard symmetric deconv."""
+    import torch
+
+    for i, m in enumerate(layers):
+        if not isinstance(m, torch.nn.ConvTranspose2d):
+            continue
+        if (tuple(m.kernel_size), tuple(m.stride), tuple(m.padding),
+                tuple(m.output_padding), tuple(m.dilation), m.groups) != (
+                (3, 3), (2, 2), (1, 1), (1, 1), (1, 1), 1):
+            die(f"unexpected upsampling layer {m}: only LP's "
+                "ConvTranspose2d(3, stride 2, padding 1, output_padding 1) is handled")
+        k4 = torch.nn.ConvTranspose2d(m.in_channels, m.out_channels, kernel_size=4,
+                                      stride=2, padding=1, bias=m.bias is not None)
+        with torch.no_grad():
+            k4.weight.zero_()
+            k4.weight[:, :, :3, :3].copy_(m.weight)   # (in, out, kH, kW)
+            if m.bias is not None:
+                k4.bias.copy_(m.bias)
+        layers[i] = k4
+    return layers.eval()
+
+
 def build_export_module(lp_model):
     """backbone + head.upsampling_layers, first conv taking BGR. Returns
     (module, (mean_bgr_255, std_bgr_255))."""
@@ -177,7 +206,8 @@ def build_export_module(lp_model):
     conv = _first_rgb_conv(backbone)
     with torch.no_grad():
         conv.weight.copy_(conv.weight[:, [2, 1, 0]])   # consume B, G, R
-    module = LPHeatmapLogits(backbone, copy.deepcopy(lp_model.head.upsampling_layers)).eval()
+    upsampling = symmetric_deconvs(copy.deepcopy(lp_model.head.upsampling_layers))
+    module = LPHeatmapLogits(backbone, upsampling).eval()
     mean, std = lp_normalisation()
     mean_bgr = [round(m * 255.0, 4) for m in mean[::-1]]
     std_bgr = [round(s * 255.0, 4) for s in std[::-1]]
@@ -336,7 +366,7 @@ def export_onnx(args) -> None:
         "normalisation_bgr_255": {"mean": mean_bgr, "std": std_bgr},
         "lightning_pose_version": getattr(lightning_pose, "__version__", "unknown"),
         "checkpoint": args.checkpoint.name,
-        "exported_utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "exported_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017 -- DFC env is py3.10
     })
     meta_path = args.out_dir / f"{stem}.lpmeta.json"
     meta_path.write_text(json.dumps(meta.to_dict(), indent=2) + "\n")
@@ -473,7 +503,7 @@ def compile_hef(args) -> None:
     d = meta.to_dict()
     d.update({"hw_arch": args.hw_arch, "output_16bit": bool(args.output_16bit),
               "calibration_frames": int(len(calib)),
-              "compiled_utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")})
+              "compiled_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})  # noqa: UP017 -- DFC env is py3.10
     sidecar = args.out_dir / f"{stem}.json"
     sidecar.write_text(json.dumps(d, indent=2) + "\n")
     print(f"\nDone: {hef}\n      {sidecar}\nRun eval-quant before deploying, then "
@@ -610,6 +640,22 @@ def eval_quant(args) -> None:
     print(f"\nAll keypoints: float median {a['float_vs_label'].get('median', float('nan')):.2f} px, "
           f"quantised median {a['quant_vs_label'].get('median', float('nan')):.2f} px, "
           f"quantised vs float median {a['quant_vs_float'].get('median', float('nan')):.2f} px.")
+
+    # A geometric shift in the compiled graph shows as a CONSTANT signed offset
+    # (quantisation noise has none); report it in heatmap pixels.
+    hm_h, hm_w = meta.heatmap_shape[:2]
+    px_per_hm = np.array([[w / hm_w, h / hm_h] for w, h in sizes])[:, None, :]
+    d = (quant_kp[:, :, :2] - float_kp[:, :, :2]) / px_per_hm
+    d = d[np.isfinite(d).all(axis=2)]
+    if len(d):
+        med = np.median(d, axis=0)
+        report["all"]["quant_minus_float_heatmap_px_median"] = [float(med[0]), float(med[1])]
+        print(f"Quantised minus float, median: dx {med[0]:+.2f}, dy {med[1]:+.2f} "
+              "heatmap px.")
+        if np.abs(med).max() >= 0.75:
+            print("[WARN] a systematic offset of the whole heatmap, not quantisation "
+                  "noise: the compiled graph is shifted (check how the DFC "
+                  "translated the upsampling layers)")
     print("If quantisation adds error comparable to the float model's own, try "
           "--output-16bit, more varied calibration frames, or quantisation-aware "
           "fine-tuning before deploying.")

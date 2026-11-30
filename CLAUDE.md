@@ -227,6 +227,7 @@ Currently **v0.10** (latest tag), targeting **v1.0 = "safe to run unattended on 
 **Security (closed-LAN caveats; see threat model)**
 - Web UI: one shared plaintext password, no lockout, `cors_allowed_origins="*"` → `plans/remote-access-auth-hardening.md`.
 - Module MJPEG stream (`:8080+`) unauthenticated on `0.0.0.0` → `plans/mjpeg-stream-auth.md`.
+- Camera frames can leave via browser tools (Edge Visual Search, Copilot, Lens, Snipping Tool); frames are drawn on a canvas and Save frame no longer looks like Edge's button, but only browser policy or a capture-protected desktop viewer stops it → `plans/desktop-viewer-wrapper.md`.
 - No SMB3 `seal` on CIFS; clones share the OS login credential; `push_credentials.sh` disables host-key checks; `saviour.service` runs as root unhardened; modules have no firewall (module half of `plans/firewall-interface-scoping.md`).
 - SSH: password logins on, one `authorized_keys` copied to every clone → certificate login and per-rig login mode (`any`/`keys`/`certs`) built, set up as part of device configuration (`saviour-config` → SSH access, `tools/ssh_ca.py`). Controller→module SSH uses each controller's own key, trusted only by its rig's modules (never a CA cert: every controller is 10.0.0.1). Open: that key on hardware, VNC still uses the pi password, rollout to other rigs → `plans/ssh-certificate-auth.md`.
 - GitHub settings reminders (secret scanning, deletions on `main`, …): `plans/backlog.md`.

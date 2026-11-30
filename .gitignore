@@ -96,11 +96,13 @@ saviour_uninstall_summary.txt
 # Hailo HEFs: the model-zoo nets are fetched by
 # src/modules/variants/hailo_camera/download_hefs.sh, so don't track them.
 # Custom, non-reproducible nets (e.g. the rat detectors) ARE tracked.
+# A curated Lightning Pose net also tracks its <name>.json sidecar (not ignored).
 hailo_models/*.hef
 hailo_models/.arch
 !hailo_models/topdown_rats_yolov8_640_nms.hef
 !hailo_models/multiangle_rats_yolo11n_640_nms.hef
 !hailo_models/rubberducks_yolov8n_640_h8l_nms.hef
+!hailo_models/rat_lp_384x640.hef
 
 # macOS AppleDouble sidecar files
 ._*

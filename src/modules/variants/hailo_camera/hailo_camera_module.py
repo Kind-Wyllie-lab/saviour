@@ -477,7 +477,15 @@ class HailoCameraModule(CameraBase):
         spec["meta_error"] when the sidecar is invalid), else a detector with
         NMS compiled in. Anything else falls back to DEFAULT_MODEL."""
         if model_key in CURATED_MODELS:
-            return model_key, CURATED_MODELS[model_key]
+            spec = CURATED_MODELS[model_key]
+            if spec.get("task") == "lp_pose":
+                # A curated LP model's metadata is its in-tree sidecar.
+                spec = dict(spec)
+                try:
+                    spec["meta"] = load_meta(sidecar_path(self._hef_path(spec)))
+                except (LPModelError, OSError) as e:
+                    spec["meta_error"] = str(e)
+            return model_key, spec
         if HEF_NAME_RE.match(str(model_key or "")):
             hef = os.path.join(USER_HEF_DIR, model_key)
             if os.path.exists(sidecar_path(hef)):

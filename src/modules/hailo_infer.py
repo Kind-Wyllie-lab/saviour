@@ -199,6 +199,19 @@ CURATED_MODELS = {
         "hef": "yolov8m_pose.hef",
         "task": "pose",
     },
+    "rat_lp_384x640": {
+        # Single-view Lightning Pose rat model (11 keypoints: nose, ears, neck,
+        # shoulder/hip mid, tail base, 4 paws), LP 2.4.4, checkpoint
+        # epoch=84-step=6630-best, 384x640 input from 2304x1296 frames,
+        # compiled for hailo8l 2026-11-30 (828 calibration frames; sha256
+        # ff9337bc...). Tracked in-tree with its <name>.json sidecar
+        # (tools/convert_lp_pose_to_hailo.py), which hailo_camera loads as
+        # the model metadata; task lp_pose = keypoints into the CSV.
+        "label": "Rat pose - Lightning Pose, 11 keypoints",
+        "category": "Pose estimation",
+        "hef": "rat_lp_384x640.hef",
+        "task": "lp_pose",
+    },
     "yolov8s_seg": {
         "label": "YOLOv8s-seg - instance masks",
         "category": "Instance segmentation",

@@ -75,6 +75,7 @@ const HAILO_MODELS = [
   { key: "rubberducks_yolov8n", label: "Rubber duck detector (1 class)", category: "Object detection", task: "detection" },
   { key: "yolov8s_pose", label: "YOLOv8s-pose - body keypoints",        category: "Pose estimation",      task: "pose" },
   { key: "yolov8m_pose", label: "YOLOv8m-pose - keypoints, accurate",   category: "Pose estimation",      task: "pose" },
+  { key: "rat_lp_384x640", label: "Rat pose - Lightning Pose, 11 keypoints", category: "Pose estimation", task: "lp_pose" },
   { key: "yolov8s_seg",  label: "YOLOv8s-seg - instance masks",         category: "Instance segmentation", task: "segmentation" },
   { key: "yolov8m_seg",  label: "YOLOv8m-seg - masks, accurate",        category: "Instance segmentation", task: "segmentation" },
   { key: "scdepthv3",    label: "SC-Depth v3 - monocular depth",        category: "Depth estimation",     task: "depth" },

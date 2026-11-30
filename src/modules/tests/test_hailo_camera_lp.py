@@ -9,6 +9,7 @@ each row's keypoints prove which frame they came from.
 import collections
 import json
 import logging
+import os
 import queue
 import threading
 from contextlib import contextmanager
@@ -365,6 +366,20 @@ class TestSidecar:
         assert spec["task"] == "lp_pose" and spec["meta"].keypoint_names == ("nose", "tail")
         spec = m._model_spec("bad.hef")[1]
         assert spec["task"] == "lp_pose" and "keypoint_names" in spec["meta_error"]
+
+    def test_curated_lp_model_loads_in_tree_sidecar(self, tmp_path, monkeypatch):
+        repo_models = os.path.join(os.path.dirname(__file__), "..", "..", "..",
+                                   "hailo_models")
+        monkeypatch.setattr(hcm, "MODEL_DIR", repo_models)
+        m = _module(None)
+        key, spec = m._model_spec("rat_lp_384x640")
+        assert key == "rat_lp_384x640" and spec["task"] == "lp_pose"
+        assert "meta_error" not in spec
+        assert len(spec["meta"].keypoint_names) == 11
+        assert "meta" not in hcm.CURATED_MODELS["rat_lp_384x640"]  # not mutated
+        # Missing sidecar: a readable error, not a crash
+        monkeypatch.setattr(hcm, "MODEL_DIR", str(tmp_path))
+        assert "meta_error" in m._model_spec("rat_lp_384x640")[1]
 
     def test_set_hef_metadata_validates_and_writes(self, tmp_path, monkeypatch):
         monkeypatch.setattr(hcm, "USER_HEF_DIR", str(tmp_path))

@@ -1,0 +1,65 @@
+{
+  "type": "lp_heatmap",
+  "keypoint_names": [
+    "nose",
+    "left_ear",
+    "right_ear",
+    "neck",
+    "shoulder_mid",
+    "hip_mid",
+    "tail_base",
+    "left_forepaw",
+    "right_forepaw",
+    "left_hindpaw",
+    "right_hindpaw"
+  ],
+  "skeleton": [
+    [
+      "nose",
+      "neck"
+    ],
+    [
+      "neck",
+      "shoulder_mid"
+    ],
+    [
+      "shoulder_mid",
+      "hip_mid"
+    ],
+    [
+      "hip_mid",
+      "tail_base"
+    ]
+  ],
+  "input_size": [
+    384,
+    640
+  ],
+  "downsample_factor": 2,
+  "heatmap_stride": 4,
+  "softmax_temperature": 1000.0,
+  "input_channel_order": "BGR",
+  "source_frame_size": [
+    2304,
+    1296
+  ],
+  "normalisation_bgr_255": {
+    "mean": [
+      103.53,
+      116.28,
+      123.675
+    ],
+    "std": [
+      57.375,
+      57.12,
+      58.395
+    ]
+  },
+  "lightning_pose_version": "2.4.4",
+  "checkpoint": "epoch=84-step=6630-best.ckpt",
+  "exported_utc": "2026-11-30T13:02:59+00:00",
+  "hw_arch": "hailo8l",
+  "output_16bit": false,
+  "calibration_frames": 828,
+  "compiled_utc": "2026-11-30T13:10:41+00:00"
+}

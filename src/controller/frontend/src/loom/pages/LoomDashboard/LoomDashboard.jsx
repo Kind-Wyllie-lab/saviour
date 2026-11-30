@@ -3,6 +3,7 @@ import "./LoomDashboard.css";
 
 import useModules from "/src/hooks/useModules";
 import FullscreenVideo from "/src/basic/components/FullscreenVideo/FullscreenVideo";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
 import ModuleList from "/src/basic/components/ModuleList/ModuleList";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
@@ -117,7 +118,7 @@ function StreamTile({ ip, port, label, isRecording, syncStatus }) {
   return (
     <>
       <div className="loom-stream-tile">
-        <img
+        <StreamImage
           key={streamKey}
           ref={imgRef}
           src={videoFeedUrl(ip, { port, key: streamKey })}

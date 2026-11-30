@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import socket from "/src/socket";
 import "./CropEditorModal.css";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 
 /**
  * Crop / digital zoom editor (docs/CHANGELOG.md, "Crop editor rework").
@@ -301,7 +302,7 @@ export default function CropEditorModal({ moduleIp, moduleId, open, onClose }) {
                 onPointerUp={onPointerUp}
                 onPointerCancel={onPointerUp}
               >
-                {snapshotUrl && <img src={snapshotUrl} alt="Full field of view" draggable={false} />}
+                {snapshotUrl && <StreamImage live={false} src={snapshotUrl} alt="Full field of view" />}
                 {rect && (
                   <>
                     <div className="crop-editor-modal__shade" style={{

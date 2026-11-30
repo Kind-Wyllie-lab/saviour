@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { clampRect, resizeRect, snapRect } from "./composeLayout";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 
 const HANDLES = ["tl", "t", "tr", "r", "br", "b", "bl", "l"];
 const SNAP_PX = 8;          // snap distance on screen
@@ -119,7 +120,7 @@ export default function LayoutCanvas({
               title={`${labelFor(tile)}: ${w}×${h} at ${x},${y}`}
             >
               {img ? (
-                <img src={img} alt="" draggable={false} className="layout-tile__img" />
+                <StreamImage live={false} src={img} className="layout-tile__img" />
               ) : (
                 <div className="layout-tile__empty">{labelFor(tile)}</div>
               )}

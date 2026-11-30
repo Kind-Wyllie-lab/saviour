@@ -5,6 +5,7 @@ import { useHashTab } from "../useHashTab";
 import ConfigFields from "../ConfigFields";
 import FullscreenVideo from "/src/basic/components/FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "/src/basic/components/SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigCardShell from "../ConfigCardShell";
@@ -81,7 +82,7 @@ function MicrophoneStream({ ip, port }) {
         className="snapshot-hover-parent"
         style={{ position: "relative", display: "block", lineHeight: 0 }}
       >
-        <img
+        <StreamImage
           key={imgKey}
           src={src}
           alt="Microphone monitor stream"
@@ -90,8 +91,12 @@ function MicrophoneStream({ ip, port }) {
           onError={handleError}
           onClick={() => setFullscreen(true)}
         />
-        {ip && <SnapshotButton module={{ ip, name: "microphone" }} port={port} />}
       </div>
+      {ip && (
+        <div className="stream-toolbar">
+          <SnapshotButton module={{ ip, name: "microphone" }} port={port} />
+        </div>
+      )}
       {fullscreen && (
         <FullscreenVideo ip={ip} port={port} onClose={() => setFullscreen(false)} />
       )}

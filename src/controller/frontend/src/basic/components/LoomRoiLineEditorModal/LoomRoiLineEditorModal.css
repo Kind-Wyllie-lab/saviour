@@ -27,14 +27,14 @@
 }
 
 /* Make image fit the available height (not just width) */
-.loom-roi-modal__viewer img {
+.loom-roi-modal__viewer .stream-image {
   width: 100%;
   height: 100%;
   object-fit: contain; /* critical: big view without distortion */
   display: block;
 }
 
-.loom-roi-modal__viewer canvas {
+.loom-roi-modal__viewer canvas:not(.stream-image) {
   position: absolute;
   left: 0;
   top: 0;
@@ -90,14 +90,14 @@
   overflow: hidden !important;
 }
 
-.modal.loom-roi-modal .loom-roi-modal__viewer img {
+.modal.loom-roi-modal .loom-roi-modal__viewer .stream-image {
   width: 100% !important;
   height: 100% !important;
   object-fit: contain !important;
   display: block !important;
 }
 
-.modal.loom-roi-modal .loom-roi-modal__viewer canvas {
+.modal.loom-roi-modal .loom-roi-modal__viewer canvas:not(.stream-image) {
   position: absolute !important;
   inset: 0 !important;
   width: 100% !important;

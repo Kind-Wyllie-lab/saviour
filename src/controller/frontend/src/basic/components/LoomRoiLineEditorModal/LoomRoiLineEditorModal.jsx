@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import socket from "/src/socket";
 import "./LoomRoiLineEditorModal.css";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 
 /**
  * Interactive ROI (4 points) + vertical line selection over a camera snapshot.
@@ -238,7 +239,8 @@ export default function LoomRoiLineEditorModal({ moduleIp, moduleId, open, onClo
           </p>
           <div className="loom-roi-modal__content">
             <div className="loom-roi-modal__viewer">
-              <img
+              <StreamImage
+                  live={false}
                   ref={imgRef}
                   src={snapshotUrl}
                   alt="snapshot"

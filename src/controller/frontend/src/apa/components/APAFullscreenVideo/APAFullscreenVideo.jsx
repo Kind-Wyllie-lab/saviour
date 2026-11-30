@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import "./APAFullscreenVideo.css";
 import APACommands from "../APACommands/APACommands";
 import SnapshotButton from "/src/basic/components/SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import { NotApaCameraFlag } from "../APALivestreamCard/APALivestreamCard";
 import GridBadge from "../GridBadge/GridBadge";
@@ -22,12 +23,12 @@ function APAFullscreenVideo({ module, apaPresent, moduleList, onClose }) {
       <div className="video-panel">
         {/* Wrapper anchors the screenshot button to the video without making
             .video-panel positioned (that would re-anchor the close button). */}
-        <div className="fullscreen-video-wrap snapshot-hover-parent">
+        <div className="fullscreen-video-wrap">
           <div className="fullscreen-flag">
             <NotApaCameraFlag module={module} apaPresent={apaPresent} />
           </div>
           <GridBadge module={module} className="apa-grid-badge--large" />
-          <img
+          <StreamImage
             src={videoFeedUrl(module ?? ip)}
             alt="Fullscreen camera stream"
             className="fullscreen-video"
@@ -35,6 +36,7 @@ function APAFullscreenVideo({ module, apaPresent, moduleList, onClose }) {
           {ip && (
             <SnapshotButton
               module={{ ip }}
+              large
               className="fullscreen-snapshot-button"
             />
           )}

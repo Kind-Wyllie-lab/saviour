@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import FullscreenVideo from "../FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import "./LivestreamCard.css";
 
@@ -114,7 +115,7 @@ function LivestreamCard({ module }) {
       <div className="livestream-card card">
         <div className="stream-content">
           <div className="stream-video">
-            <img
+            <StreamImage
               key={streamKey}
               ref={imgRef}
               src={videoFeedUrl(module, { key: streamKey })}
@@ -123,7 +124,6 @@ function LivestreamCard({ module }) {
               onError={handleError}
               onClick={() => setFullscreen(true)}
             />
-            <SnapshotButton module={module} className="stream-snapshot-button" />
             <button
               type="button"
               className="stream-restart-button"
@@ -138,6 +138,9 @@ function LivestreamCard({ module }) {
                 <span>Stream restarting…</span>
               </div>
             )}
+          </div>
+          <div className="stream-toolbar">
+            <SnapshotButton module={module} />
           </div>
         </div>
       </div>

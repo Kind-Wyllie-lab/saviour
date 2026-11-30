@@ -16,6 +16,7 @@ import {
 } from "./composeLayout";
 import { formatUtcTime } from "/src/basic/utils/time";
 import "./ComposeEditor.css";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 
 const PREVIEW_DEBOUNCE_MS = 300;
 // Output frame rates offered besides "match cameras" (compose allows 1-60).
@@ -754,7 +755,7 @@ export default function ComposeEditor({
             {preview?.image ? (
               <div className="compose-editor__full" ref={fullRef}
                 onClick={() => document.fullscreenElement && document.exitFullscreen?.()}>
-                <img src={preview.image} alt="Preview of the composed video" />
+                <StreamImage live={false} src={preview.image} alt="Preview of the composed video" />
               </div>
             ) : !preview?.error && (
               <div className="compose-panel__preview-empty">
@@ -952,7 +953,7 @@ export default function ComposeEditor({
               {preview?.image && (
                 <div className="compose-editor__full" ref={fullRef}
                   onClick={() => document.fullscreenElement && document.exitFullscreen?.()}>
-                  <img src={preview.image} alt="Rendered preview frame (mid-session)" />
+                  <StreamImage live={false} src={preview.image} alt="Rendered preview frame (mid-session)" />
                 </div>
               )}
             </>

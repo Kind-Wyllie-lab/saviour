@@ -59,6 +59,42 @@ const THRESHOLD_FIELDS = [
     hint: "Alert if a session still has files waiting to export this long after they were recorded." },
 ];
 
+// recording.* keys read by the post-session sync-quality check
+// (framesync_check.py classify(); defaults in DEFAULT_THRESHOLDS). `scale`
+// shows a stored fraction as a percentage (0.001 -> 0.1 %). Applies to
+// checks run after saving; Re-check on a session re-runs it.
+const FRAMESYNC_FIELDS = [
+  { key: "ptp_gate_us", label: "PTP offset: amber at (µs)", step: 1,
+    hint: "Session marked amber if any module's clock offset (95th percentile, either servo) reached this. Separate from the start gate above." },
+  { key: "ptp_amber_us", label: "PTP offset: red at (µs)", step: 1,
+    hint: "Session marked red at or above this offset." },
+  { key: "framesync_detrended_p95_green_us", label: "Camera jitter: amber above (µs)", step: 1,
+    hint: "Synced cameras only. How far frames wander once the fixed phase offset and drift between two cameras are removed (95th percentile)." },
+  { key: "framesync_detrended_p95_amber_us", label: "Camera jitter: red above (µs)", step: 1,
+    hint: "Red above this jitter." },
+  { key: "framesync_drift_accum_halfframe_frac_amber", label: "Camera drift: amber above (% of half a frame)", step: 5, scale: 100,
+    hint: "Synced cameras only. Drift between two cameras built up over the whole recording, as a share of half a frame period (16.7 ms at 30 fps)." },
+  { key: "framesync_drift_accum_halfframe_frac_red", label: "Camera drift: red above (% of half a frame)", step: 5, scale: 100,
+    hint: "Red above this; at 100 % frames could pair with the wrong partner by the end." },
+  { key: "framesync_artefact_frac_amber", label: "Unmatched frames: amber above (%)", step: 0.5, scale: 100,
+    hint: "Synced cameras only. Frames with no partner on the other camera within one frame period." },
+  { key: "framesync_dropped_frac_amber", label: "Dropped frames: amber above (%)", step: 0.01, scale: 100,
+    hint: "Every camera. Dropped frames as a share of that camera's frames." },
+  { key: "framesync_dropped_frac_red", label: "Dropped frames: red above (%)", step: 0.1, scale: 100,
+    hint: "Red above this share of dropped frames." },
+  { key: "framesync_fps_dev_amber", label: "Frame rate off by: amber above (%)", step: 0.5, scale: 100,
+    hint: "Every camera. Real frame rate against the configured one." },
+  { key: "framesync_rate_cv_amber", label: "Uneven frame timing: amber above (gap CV)", step: 0.01,
+    hint: "Every camera. Spread of the time between frames (standard deviation / mean); 0 is perfectly even." },
+  { key: "framesync_day_settle_hours", label: "Habitat: check a day after (h past midnight)", step: 1,
+    hint: "Habitat sessions are checked one UTC day at a time, this long after midnight, so late files can arrive." },
+];
+
+// Display value for a field with an optional `scale` (fraction -> %), rounded
+// so 0.001 * 100 shows as 0.1, not 0.09999999999999999.
+const scaled = (v, scale) =>
+  v == null || v === "" ? "" : scale ? +(v * scale).toPrecision(10) : v;
+
 // "Send test alert" button + ✓/✗ result, one per alert channel.
 // `status`: null | "testing" | { success, detail }.
 function AlertTestRow({ status, disabled, title, onClick }) {
@@ -267,6 +303,34 @@ function ControllerConfigCard() {
                         step={step}
                         value={formData?.recording?.[key] ?? ""}
                         onChange={e => handleChange(["recording", key], e)}
+                      />
+                    </div>
+                    <span className="field-hint">{hint}</span>
+                  </div>
+                ))}
+                <h4 className="threshold-section-head">Session sync-quality check</h4>
+                <span className="field-hint">
+                  After each session the controller marks it green, amber or red against
+                  these limits and writes session_summary.txt and framesync_report.json
+                  into the session folder. Changes apply to checks run after saving;
+                  use Re-check on a session to apply them to it.
+                </span>
+                {FRAMESYNC_FIELDS.map(({ key, label, step, hint, scale }) => (
+                  <div className="threshold-field" key={key}>
+                    <div className="form-field">
+                      <label>{label}</label>
+                      <input
+                        type="number"
+                        step={step}
+                        min={0}
+                        value={scaled(formData?.recording?.[key], scale)}
+                        onChange={e => handleChange(["recording", key], {
+                          target: {
+                            type: "number",
+                            value: scale && e.target.value !== ""
+                              ? Number(e.target.value) / scale : e.target.value,
+                          },
+                        })}
                       />
                     </div>
                     <span className="field-hint">{hint}</span>

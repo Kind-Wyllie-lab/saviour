@@ -1,5 +1,6 @@
 import App from 'virtual:active-app';
 import useControllerTheme from './hooks/useControllerTheme';
+import { useStreamPrivacyConfig } from './basic/utils/streamPrivacy';
 
 // Applies controller-configured theme overrides (e.g. accent color, set via
 // the Frontend tab in Controller Settings) regardless of which variant is
@@ -9,5 +10,6 @@ import useControllerTheme from './hooks/useControllerTheme';
 // boundary, which expects a component file to only export components.
 export default function ThemedApp() {
   useControllerTheme();
+  useStreamPrivacyConfig();   // privacy.blank_streams_when_hidden
   return <App />;
 }

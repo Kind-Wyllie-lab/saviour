@@ -428,6 +428,7 @@ function makeExportSim() {
 function makeControllerConfig() {
   return {
     controller: { name: "Mock Rig", location: "Bench" },
+    privacy: { blank_streams_when_hidden: true },
     export: {
       max_concurrent_exports: 1,
       share_ip: "10.0.0.9", share_path: "recordings",

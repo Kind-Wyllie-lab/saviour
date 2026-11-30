@@ -288,6 +288,25 @@ function ControllerConfigCard() {
                     value={formData?.controller?.location ?? ""}
                     onChange={e => handleChange(["controller", "location"], e)} />
                 </div>
+                <h4 className="threshold-section-head">Privacy</h4>
+                <div className="threshold-field">
+                  <label className="teams-notify-row">
+                    <input
+                      type="checkbox"
+                      checked={formData?.privacy?.blank_streams_when_hidden !== false}
+                      onChange={e => handleChange(["privacy", "blank_streams_when_hidden"], e)}
+                    />
+                    <span>Black out camera views when the browser tab is hidden</span>
+                  </label>
+                  <span className="field-hint">
+                    Clears every live stream and still frame as soon as the tab is in the
+                    background or the window is minimised, and redraws it on return, so
+                    frames aren&apos;t left in background tabs, tab previews or task-switcher
+                    thumbnails. It can&apos;t stop a capture of a visible page: switch off
+                    Visual Search / Lens / Copilot page access by browser policy on viewing
+                    machines.
+                  </span>
+                </div>
               </>
             )}
 

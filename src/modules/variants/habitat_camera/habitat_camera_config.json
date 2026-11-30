@@ -34,6 +34,7 @@
         "bitrate_mb": 2,
         "exposure_warn_pct": 5.0,
         "exposure_overlay": true,
+        "drop_overlay": true,
         "exposure_clip_high": 250,
         "exposure_clip_low": 5,
         "exposure_check_interval_s": 1.0,

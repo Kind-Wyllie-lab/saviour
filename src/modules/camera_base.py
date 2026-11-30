@@ -213,6 +213,9 @@ class CameraBase(Module):
         # recording-health warning as total silence). One append + a short
         # popleft loop per frame.
         self._cadence_window = collections.deque()
+        # Sum of dropped_before over _cadence_window, kept in step with it so
+        # the preview's dropped-frames badge needn't re-sum every frame.
+        self._cadence_dropped = 0
 
         # Configure camera -- skipped entirely if no sensor was found above.
         # A configure-time failure (sensor present but unhappy, e.g. a bad
@@ -696,6 +699,7 @@ class CameraBase(Module):
             if fps != self.fps and hasattr(self, "_cadence_window"):
                 # mixed old/new inter-frame deltas would spike the cadence CV
                 self._cadence_window.clear()
+                self._cadence_dropped = 0
             self.fps = fps
             if self.config.get("camera.manual_exposure", False):
                 exposure_time = self.config.get("camera.exposure_time", 10000)
@@ -1473,11 +1477,13 @@ class CameraBase(Module):
         _frame_precallback for every frame that has a numeric delta_ms."""
         now = time.monotonic()
         w = self._cadence_window
-        w.append((now, float(delta_ms), int(dropped_before or 0)))
+        dropped = int(dropped_before or 0)
+        w.append((now, float(delta_ms), dropped))
+        self._cadence_dropped += dropped
         window_s = self.config.get("recording._cadence_window_secs", 10.0)
         cutoff = now - window_s
         while w and w[0][0] < cutoff:
-            w.popleft()
+            self._cadence_dropped -= w.popleft()[2]
 
     def _capture_cadence_status(self) -> tuple[str, str | None, dict]:
         """Summarise the rolling capture-cadence window.
@@ -1610,6 +1616,21 @@ class CameraBase(Module):
         pass
 
 
+    def _warning_baseline(self, frame, line: int) -> int:
+        """Baseline y for top-left warning line `line` (0, 1, ...): under a
+        top timestamp drawn on this frame (its cached layout from
+        _apply_timestamp), so the warnings never sit on it; else from the top."""
+        y0 = 22
+        h, w = frame.shape[:2]
+        for stream in ("lores", "main"):
+            c = getattr(self, f"_ts_layout_{stream}", None)
+            # cache_key = (size_preset, view_h, view_w, text_len, compensate_k, bottom)
+            if (c and c[1] == h and c[2] == w and c[4] == 0 and not c[5]
+                    and c[-1] is not None):
+                y0 = c[-1] + c[-3] + 18      # timestamp baseline + padding + a line
+                break
+        return y0 + 22 * line
+
     def _apply_exposure_overlay(self, frame) -> None:
         """Draw a top-left 'OVEREXPOSED N%' / 'UNDEREXPOSED N%' / 'LOW
         CONTRAST' warning when exposure_check's rolling verdict says so (a
@@ -1625,10 +1646,36 @@ class CameraBase(Module):
                 text, col = "LOW CONTRAST", (0, 200, 255)
             else:
                 return
-            cv2.putText(frame, text, (10, 22), cv2.FONT_HERSHEY_SIMPLEX,
+            y = self._warning_baseline(frame, 0)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                         0.55, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, text, (10, 22), cv2.FONT_HERSHEY_SIMPLEX,
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                         0.55, col, 1, cv2.LINE_AA)
+        except Exception:
+            pass
+
+    def _apply_drop_overlay(self, frame) -> None:
+        """Draw a red top-left 'DROPPED N FRAMES (last Ns)' warning while
+        the rolling capture-cadence window holds any dropped frames (gaps in
+        the sensor timestamps, as counted in the CSV's dropped_before), on
+        the line below an exposure warning. No-op when nothing was dropped,
+        so it clears itself one window after the drops stop."""
+        try:
+            dropped = self._cadence_dropped
+            if dropped <= 0:
+                return
+            w = self._cadence_window
+            span = w[-1][0] - w[0][0] if len(w) > 1 else 0.0
+            text = f"DROPPED {dropped} FRAME{'S' if dropped != 1 else ''}"
+            if span >= 1:
+                text += f" (last {span:.0f}s)"
+            exposure_shown = (self._exposure_verdict in ("over", "under", "low_contrast")
+                              and self.config.get("camera.exposure_overlay", True))
+            y = self._warning_baseline(frame, 1 if exposure_shown else 0)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (60, 60, 255), 1, cv2.LINE_AA)
         except Exception:
             pass
 
@@ -2087,10 +2134,13 @@ class CameraBase(Module):
                 if timing is not None:
                     self._process_main_preview_frame(_FrameShim(frame), timing)
 
-            # Exposure-clipping warning, top-left (timestamp is top-center, fps
-            # top-right, subclass overlays bottom-left). Shown on either stream.
+            # Warnings top-left, under the top-centre timestamp (fps top-right,
+            # subclass overlays bottom-left). Shown on either stream.
             if self.config.get("camera.exposure_overlay", True):
                 self._apply_exposure_overlay(frame)
+            # Dropped-frames warning, under the exposure one; nothing at rest.
+            if self.config.get("camera.drop_overlay", True):
+                self._apply_drop_overlay(frame)
 
             ret, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
             if not ret:

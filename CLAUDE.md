@@ -94,6 +94,11 @@ python tools/convert_lp_pose_to_hailo.py eval-quant --onnx out/M.onnx --har out/
     --labels CollectedData.csv --frames-root PROJECT --split-from predictions.csv
 # LP's own outputs as test fixtures (src/modules/tests/fixtures/lp_reference_*.npz)
 python tools/lp_reference_outputs.py synthetic | model --checkpoint M.ckpt --config config.yaml
+# On the camera Pi (pause its inference first: hailo.infer_enabled=false): accuracy
+# vs hand labels (held-out split recomputed as prepare_lp_pooled.py chose it) and
+# per-stage throughput on a video, through the camera's own detector + decoder
+env/bin/python tools/lp_hailo_bench.py frames --labels-dir training_labels [--out DIR]
+env/bin/python tools/lp_hailo_bench.py video --video test_cam1.mp4 [--overlay] [--out DIR]
 ```
 
 ```bash

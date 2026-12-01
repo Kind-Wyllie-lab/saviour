@@ -21,6 +21,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from src.shared import frame_clock
+
 # Columns of each downsampled module PTP row, in order.
 PTP_ROW_FIELDS = (
     "t",
@@ -114,7 +116,9 @@ def downsample_controller_buffer(buffer: Iterable[Mapping[str, Any]], since: flo
 
 def framesync_view(cameras: Mapping[str, Mapping[str, Any]],
                    transmitter: str | None,
-                   waiting: Iterable[str]) -> dict:
+                   waiting: Iterable[str],
+                   frame_clocks: Mapping[str, Mapping[str, Any] | None] | None = None,
+                   live_lock: Mapping[str, Mapping[str, Any]] | None = None) -> dict:
     """Role table for every known camera.
 
     ``cameras``: module_id → {online, recording, config_status,
@@ -124,8 +128,21 @@ def framesync_view(cameras: Mapping[str, Mapping[str, Any]],
     other online enabled cameras → client, the rest → none). ``deferred`` is
     set when the reported role differs from it and the camera is recording,
     which is exactly when reconcile holds the change back.
+
+    ``frame_clocks`` (module_id → heartbeat frame_clock) gives each client a
+    ``phase``: its frame offset from the server's frame grid right now, the
+    period mismatch in ppm and its own timing jitter (framesync_live's maths,
+    any time both cameras stream). ``live_lock`` (FrameSyncLiveTracker.
+    snapshot) adds ``lock`` while recording: locked/drifted, change since the
+    recording started, drift rate.
     """
     waiting = set(waiting)
+    frame_clocks = frame_clocks or {}
+    live_lock = live_lock or {}
+    servers = [m for m, c in frame_clocks.items()
+               if c and c.get("sync_mode") == "server"]
+    server_id = servers[0] if len(servers) == 1 else None
+    server_clock = frame_clocks.get(server_id) if server_id else None
     rows = {}
     for mid, info in cameras.items():
         cam = info.get("camera") or {}
@@ -154,6 +171,8 @@ def framesync_view(cameras: Mapping[str, Mapping[str, Any]],
             "waiting_for_server": mid in waiting,
             "deferred": bool(expected and expected != reported
                              and info.get("recording")),
+            "phase": _phase(frame_clocks.get(mid), server_clock, server_id),
+            "lock": live_lock.get(mid),
         }
     return {"transmitter": transmitter, "cameras": rows}
 
@@ -178,6 +197,25 @@ def recent_verdicts(sessions: Mapping[str, Any],
     return out[:limit]
 
 
+def _phase(clock: Mapping[str, Any] | None, server: Mapping[str, Any] | None,
+           server_id: str | None) -> dict | None:
+    """This camera's frame clock against the server's (clients only)."""
+    if not clock:
+        return None
+    out = {"jitter_p95_us": clock.get("jitter_p95_us"),
+           "fps": (round(1e9 / clock["period_ns"], 3)
+                   if clock.get("period_ns") else None)}
+    if server and clock.get("sync_mode") == "client":
+        off = frame_clock.phase_offset_ns(clock, server)
+        ppm = frame_clock.period_mismatch_ppm(clock, server)
+        out.update({
+            "server": server_id,
+            "offset_us": None if off is None else round(off / 1e3, 1),
+            "period_ppm": None if ppm is None else round(ppm, 1),
+        })
+    return out
+
+
 def clamp_window(window_s: Any) -> int:
     try:
         w = int(float(window_s))
@@ -195,6 +233,7 @@ def build_overview(*, module_history: Mapping[str, Iterable[Mapping[str, Any]]],
                    waiting: Iterable[str],
                    sessions: Mapping[str, Any],
                    thresholds: Mapping[str, float],
+                   live_lock: Mapping[str, Mapping[str, Any]] | None = None,
                    window_s: Any = DEFAULT_WINDOW_S,
                    now: float | None = None) -> dict:
     now = time.time() if now is None else now
@@ -236,6 +275,11 @@ def build_overview(*, module_history: Mapping[str, Iterable[Mapping[str, Any]]],
         "thresholds": dict(thresholds),
         "controller": controller,
         "modules": modules,
-        "framesync": framesync_view(cameras, transmitter, waiting),
+        "framesync": framesync_view(
+            cameras, transmitter, waiting,
+            frame_clocks={mid: h.get("frame_clock")
+                          for mid, h in module_health.items()
+                          if h.get("status") != "offline"},
+            live_lock=live_lock),
         "recent_verdicts": recent_verdicts(sessions),
     }

@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 
-from src.controller import framesync_check, recording_plans
+from src.controller import framesync_check, framesync_live, recording_plans
 from src.controller.rig_check import describe_item, shortfalls
 from src.controller.ttl_lines import wiring_warnings
 from src.shared import timestamps, ttl_application
@@ -273,6 +273,8 @@ class Recording:
         self._ptp_degraded: dict[str, set] = {}  # session_name → set of currently-degraded module IDs
         # session_name → set of (module_id, source) currently self-reporting unhealthy
         self._recording_health_degraded: dict[str, set] = {}
+        # Live FrameSync lock per sync client while recording (framesync_live).
+        self.framesync_live = framesync_live.FrameSyncLiveTracker()
         self._last_export_success: dict[str, float] = {}   # module_id → epoch of last successful export
         self._export_failure_streak: dict[str, int] = {}   # module_id → consecutive export failures
         self._daily_run_export_start: dict[str, tuple] = {} # session_name → (complete, failed) at day-start
@@ -2812,6 +2814,44 @@ class Recording:
         self.logger.info(f"Scheduled session '{session_name}' stop commands sent")
 
 
+    def _check_framesync_live(self, session_name: str, session: RecordingSession) -> None:
+        """Live FrameSync lock: compare each recording sync client's frame
+        phase with its server's from their heartbeats' frame clocks
+        (framesync_live.py). A client drifting off its server, or locking
+        again at a different phase, becomes a recording-health warning /
+        recovery (source "framesync"), which logs a session event and alerts.
+        A camera that stops recording is forgotten, so a re-armed one gets a
+        fresh baseline."""
+        config = self.facade.get_config()
+        thr = framesync_live.thresholds(config.get("recording", {}))
+        now = time.time()
+        settle_until = (session.recording_start_at or 0) + thr["framesync_live_settle_secs"]
+        clocks: dict[str, dict] = {}
+        hb_ts: dict[str, float] = {}
+        recording = {m for m in session.modules
+                     if session.module_stop_states.get(m) == "recording"}
+        for module_id in self.framesync_live.forget(session_name, recording):
+            self.handle_recording_health_status(
+                module_id, "recovered", None, source="framesync")
+        for module_id in recording:
+            health = self.facade.get_module_health(module_id)
+            if not health or health.get("status") == "offline":
+                continue
+            ts = float(health.get("timestamp") or health.get("last_heartbeat") or 0)
+            if now - ts > 90.0 or ts < settle_until:
+                continue
+            fc = health.get("frame_clock")
+            if isinstance(fc, dict) and fc.get("sync_mode") in ("server", "client"):
+                clocks[module_id] = fc
+                hb_ts[module_id] = ts
+        for ev in self.framesync_live.update(session_name, clocks, hb_ts, thr, now=now):
+            self.handle_recording_health_status(
+                ev.module_id,
+                "unhealthy" if ev.kind == "drifted" else "recovered",
+                ev.message, source="framesync")
+            if ev.kind == "relocked":
+                self._log_session_event(session_name, "WARNING", ev.message)
+
     def _check_ptp_mid_recording(self, session_name: str, session: RecordingSession) -> None:
         """Warn when PTP offset exceeds threshold on any actively-recording module.
 
@@ -3320,6 +3360,7 @@ class Recording:
             for session_name, session in list(self.sessions.items()):
                 try:
                     if session.state == SessionState.STOPPED:
+                        self.framesync_live.reset(session_name)
                         continue
 
                     # A gap still open 10 min / 1 h in escalates (roadmap A1):
@@ -3371,6 +3412,7 @@ class Recording:
                             self._evaluate_plans(session_name, session)
                             if session.state == SessionState.ACTIVE:
                                 self._check_ptp_mid_recording(session_name, session)
+                                self._check_framesync_live(session_name, session)
                             continue
 
                         # Probe any modules whose state is unknown (e.g. after black start).
@@ -3398,6 +3440,7 @@ class Recording:
 
                         if session.state == SessionState.ACTIVE:
                             self._check_ptp_mid_recording(session_name, session)
+                            self._check_framesync_live(session_name, session)
 
                 except Exception as e:
                     self.logger.exception(f"Error monitoring session '{session_name}': {e}")

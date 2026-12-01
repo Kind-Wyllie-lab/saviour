@@ -72,6 +72,12 @@ class ModuleHealthSnapshot:
     # black (whichever is worse), from the capture thread. A coarse
     # "exposure/gain is wrong" data-quality indicator; None for non-camera.
     frame_clip_pct:  float | None = None
+    # Camera only: frame clock fitted over the last ~10 s
+    # (src/shared/frame_clock.fit_frame_clock: t_ns, period_ns,
+    # jitter_p95_us, n, span_s) plus the camera's sync_mode. The controller
+    # compares each FrameSync client's phase with its server's from these
+    # (controller/framesync_live.py). None for non-cameras / no frames.
+    frame_clock:     dict | None = None
     # Set by a module whose expected sensor/peripheral hardware wasn't found
     # or failed to initialise (e.g. no camera sensor on the CSI bus, no
     # AudioMoth enumerated) -- a human-readable reason, or None when the

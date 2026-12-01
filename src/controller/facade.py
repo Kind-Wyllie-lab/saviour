@@ -282,6 +282,7 @@ class ControllerFacade:
                 "ptp_start_gate_us": float(rec_cfg.get("ptp_start_gate_us", 50.0)),
                 "ptp_threshold_us": float(rec_cfg.get("ptp_threshold_us", 1000.0)),
             },
+            live_lock=controller.recording.framesync_live.snapshot(),
             window_s=window_s if window_s is not None
             else sync_overview.DEFAULT_WINDOW_S,
         )

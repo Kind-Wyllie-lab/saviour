@@ -271,6 +271,46 @@ function roleNote(id, cam, transmitter) {
   return { cls: "idle", text: cam.framesync_enabled ? "" : "frame sync off" };
 }
 
+const fmtUs = (us) => {
+  if (us == null) return "–";
+  const a = Math.abs(us);
+  if (a >= 1000) return `${(us / 1000).toFixed(2)} ms`;
+  return `${us.toFixed(a >= 100 ? 0 : 1)} µs`;
+};
+const signed = (us) => (us == null ? "–" : `${us > 0 ? "+" : ""}${fmtUs(us)}`);
+
+// Live lock: while recording, the controller tracks how far each client's
+// frame offset from the server has moved since the recording started
+// (framesync_live.py); outside a recording only the offset right now.
+function LockCell({ cam }) {
+  const lock = cam.lock;
+  const phase = cam.phase;
+  if (cam.sync_mode !== "client") return <span className="cell--muted">–</span>;
+  if (lock) {
+    const drifted = lock.state === "drifted";
+    const tip = [
+      `Offset from ${lock.server}: ${signed(lock.offset_us)} (a fixed offset is normal)`,
+      `Moved ${signed(lock.change_us)} since the recording started`,
+      lock.drift_us_per_s != null ? `Drift ${lock.drift_us_per_s} µs/s` : null,
+      lock.period_ppm != null ? `Frame period ${lock.period_ppm} ppm vs server` : null,
+      lock.jitter_p95_us != null ? `Own timing jitter p95 ${fmtUs(lock.jitter_p95_us)}` : null,
+    ].filter(Boolean).join("\n");
+    return (
+      <span title={tip}>
+        <StatusChip cls={drifted ? "danger" : "ok"} label={drifted ? "drifting" : "locked"} />
+        {" "}<span className={drifted ? "val--warn" : "cell--muted"}>{signed(lock.change_us)}</span>
+      </span>
+    );
+  }
+  if (phase?.offset_us == null) return <span className="cell--muted">no frames</span>;
+  return (
+    <span className="cell--muted"
+          title={`Frame period ${phase.period_ppm ?? "?"} ppm vs server; drift is only tracked while recording`}>
+      not recording
+    </span>
+  );
+}
+
 function FramesyncTable({ framesync, names }) {
   const cams = Object.entries(framesync?.cameras || {})
     .sort(([a, ca], [b, cb]) => {
@@ -305,6 +345,8 @@ function FramesyncTable({ framesync, names }) {
                 <th>State</th>
                 <th>FPS</th>
                 <th>Sensor mode</th>
+                <th title="This client's frames vs the server's nearest frame, right now. Any fixed value is normal (calibrate it from framesync_per_frame.csv); a changing one means the client isn't locked.">Offset from server</th>
+                <th title="While recording: still locked, and how far the offset has moved since the recording started. A move of more than 1 ms (or a quarter frame) raises a recording-health warning.">Lock</th>
               </tr>
             </thead>
             <tbody>
@@ -325,6 +367,11 @@ function FramesyncTable({ framesync, names }) {
                       {cam.fps ?? "–"}{off ? " ▲" : ""}
                     </td>
                     <td className={off ? "val--warn" : undefined}>{cam.sensor_mode_index ?? "–"}</td>
+                    <td title={cam.phase?.jitter_p95_us != null
+                      ? `Own frame-timing jitter p95 ${fmtUs(cam.phase.jitter_p95_us)}` : undefined}>
+                      {cam.sync_mode === "client" ? signed(cam.phase?.offset_us) : <span className="cell--muted">–</span>}
+                    </td>
+                    <td><LockCell cam={cam} /></td>
                   </tr>
                 );
               })}
@@ -333,8 +380,8 @@ function FramesyncTable({ framesync, names }) {
         </div>
       )}
       <p className="sync-muted sync-footnote">
-        Live per-frame lock isn't reported yet; the post-recording check below measures how
-        well the cameras actually stayed in step.
+        Offsets come from each camera's heartbeat (every 30 s), so they lag by up to that.
+        The post-recording check below gives the frame-by-frame verdict on the whole run.
       </p>
     </section>
   );

@@ -15,6 +15,19 @@ def test_facade():
     assert facade
 
 
+class TestGetUptime:
+    def test_uses_monotonic_clock_not_wall_clock(self):
+        """A wall-clock step after start (NTP / phc2sys) must not move uptime;
+        deploy_staging.sh reads a drop in uptime_s as a controller restart."""
+        controller = MagicMock()
+        controller.start_time = 1_000.0       # wall clock before sync
+        controller.start_monotonic = 200.0
+        facade = ControllerFacade(controller)
+        with patch("src.controller.facade.time.time", return_value=1.8e9), \
+             patch("src.controller.facade.time.monotonic", return_value=245.0):
+            assert facade.get_uptime() == 45
+
+
 # ---------------------------------------------------------------------------
 # enqueue_export
 # ---------------------------------------------------------------------------

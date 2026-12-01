@@ -240,6 +240,9 @@ class Controller(ABC):
 
         # Controller state
         self.start_time = None
+        # Uptime is measured on the monotonic clock: the wall clock can be
+        # stepped by NTP/phc2sys after the service starts.
+        self.start_monotonic = None
 
         # Start health monitoring
         self.logger.info("Starting health monitoring thread")
@@ -683,6 +686,7 @@ class Controller(ABC):
         """
         self.logger.info("Starting controller")
         self.start_time = time.time()
+        self.start_monotonic = time.monotonic()
         self._release_early_status()
 
         # Register controller network for module discovery

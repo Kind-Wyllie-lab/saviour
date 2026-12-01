@@ -17,6 +17,8 @@ import { useProtocolLibrary } from "../../Protocol/protocolLibrary";
 import { ProtocolTestControls } from "../../Protocol/ProtocolTest";
 import useProtocolTest from "../../Protocol/useProtocolTest";
 import TTLLinesEditor from "./TTLLinesEditor";
+import LedStripsEditor from "./LedStripsEditor";
+import { ledCounts, ledStripsOf } from "../../Protocol/protocolModules";
 import useTTLLines from "/src/hooks/useTTLLines";
 import {
   DEFAULT_APPLICATION, applicationOf, applicationLabel,
@@ -26,6 +28,7 @@ const TAB_COPY_SECTION = {
   basic:  { key: "module",    label: "Basic"  },
   pins:   { key: "ttl",       label: "TTL"    },
   protocol: { key: "ttl",     label: "TTL"    },
+  leds:   { key: "ttl",       label: "TTL"    },
   record: { key: "recording", label: "Record" },
   export: { key: "export",    label: "Export" },
 };
@@ -33,6 +36,7 @@ const TAB_COPY_SECTION = {
 const TABS = [
   { key: "basic",  label: "Basic"  },
   { key: "pins",   label: "Pins"   },
+  { key: "leds",   label: "LED strips" },
   { key: "protocol", label: "Protocol" },
   { key: "record", label: "Record" },
   { key: "export", label: "Export" },
@@ -84,9 +88,10 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
     const blocked = isRecording ? "Recording: the protocol is running as part of the session."
       : !module.online ? "The module is offline."
       : !loggedIn ? "Sign in as admin to run a test."
-      : !result || result.edges.length === 0 ? "Add some steps first."
+      : !result || (result.edges.length === 0 && (result.leds?.length ?? 0) === 0) ? "Add some steps first."
       : !result.ok ? "Fix the problems first."
       : result.pins.some((p) => !scheduledPinList.includes(p)) ? "Set the lines it uses to Protocol output first (Pins tab)."
+      : (result.strips ?? []).some((n) => !(n in ledCounts(ledStripsOf(module)))) ? "Set up the LED strips it uses first (LED strips tab, then Save)."
       : pinsUnsaved ? "Save first: the module doesn't know about the Pins tab changes yet."
       : null;
     return (
@@ -134,7 +139,10 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
 
   const saveConfig = () => {
     if (!confirmIfOtherAdmins("Save this module's config")) return;
-    socket.emit("save_module_config", { id, config: filterPrivateKeys(formData) });
+    // led_strip_status is what the module reports, not a setting.
+    // eslint-disable-next-line no-unused-vars -- dropping the key
+    const { led_strip_status, ...config } = filterPrivateKeys(formData);
+    socket.emit("save_module_config", { id, config });
     setHasSaved(true);
     markSaved();
   };
@@ -246,6 +254,17 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                     status={lineStatus}
                   />
                 </>
+              )}
+
+              {/* LED STRIPS */}
+              {activeTab === "leds" && (
+                <LedStripsEditor
+                  id={id}
+                  module={module}
+                  ttlCfg={ttlCfg}
+                  setFormData={setFormData}
+                  loggedIn={loggedIn}
+                />
               )}
 
               {/* PROTOCOL */}

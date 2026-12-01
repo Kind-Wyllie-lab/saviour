@@ -22,6 +22,8 @@
             }
         },
         "protocol": null,
+        "led_strips": {},
+        "_led_strip_orders": ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR"],
         "_available_modes": [
             "None",
             "pseudorandom",
@@ -124,6 +126,7 @@
             27
         ]
     },
+    "led_strip_status": {},
     "recording": {
         "segment_length_mins": 120
     }

@@ -7,8 +7,10 @@
  * doesn't render inconsistently across card types.
  */
 // sound_hardware: what the sound module detected (card, outputs, file
-// lengths), read-only runtime state for protocol checks.
-export const HIDDEN_CONFIG_SECTIONS = ["communication", "network", "logging", "sound_hardware"];
+// lengths), read-only runtime state for protocol checks; led_strip_status:
+// the TTL module's open LED strips, likewise.
+export const HIDDEN_CONFIG_SECTIONS = ["communication", "network", "logging", "sound_hardware",
+  "led_strip_status"];
 
 /**
  * Compare the section keys (top-level object-valued keys, excluding private "_" keys)

@@ -85,7 +85,9 @@ export default function SessionProtocolField({ value, onChange, targetModules, d
         <p className="form-ok">
           Protocol runs on {check.runs.map((r) => `${r.module.name || r.module.id} (${r.kind === "sound"
             ? `${r.cues} sound${r.cues === 1 ? "" : "s"} on output ${r.outputs.join(", ")}`
-            : r.pins.map((p) => pinName(r.module.config?.ttl?.pins, p)).join(", ") || "no steps"})`).join(", ")},
+            : [...r.pins.map((p) => pinName(r.module.config?.ttl?.pins, p)),
+              ...(r.strips ?? []).map((n) => `LED strip ${r.module.config?.ttl?.led_strips?.[n]?.label || n}`)]
+              .join(", ") || "no steps"})`).join(", ")},
           {" "}last step at {fmtTime(check.durationS ?? 0, (check.durationS ?? 0) < 60)} from the start.
         </p>
       )}

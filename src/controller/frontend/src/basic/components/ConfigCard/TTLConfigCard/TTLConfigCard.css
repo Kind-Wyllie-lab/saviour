@@ -365,3 +365,23 @@
 @media (max-width: 700px) {
   .ttl-add-pin-modal__body { grid-template-columns: 1fr; }
 }
+
+/* LED strips tab (LedStripsEditor.jsx) */
+.ttl-led-test {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ttl-led-test input[type="color"] {
+  width: 2.6em;
+  height: 1.8em;
+  padding: 0;
+  border: 1px solid var(--border-color, #888);
+  border-radius: 3px;
+  background: none;
+  cursor: pointer;
+}
+.ttl-led-wiring { margin: 4px 0 0; padding-left: 18px; }
+.ttl-led-wiring li { margin-bottom: 4px; }
+.ttl-led-boot { margin-right: 6px; }

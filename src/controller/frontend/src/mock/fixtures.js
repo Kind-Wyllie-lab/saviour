@@ -153,6 +153,13 @@ function makeModules() {
       // card's Protocol tab (plans/session-protocol.md).
       config: {
         module: { name: "TTL box", group: "other" },
+        led_strip_status: {
+          strips: {
+            left: { count: 30, bus: "spi0", device: "/dev/spidev0.0", data_gpio: 10, order: "GRB", label: "Left cue light", mock: true },
+            right: { count: 30, bus: "spi3", device: "/dev/spidev3.0", data_gpio: 6, order: "GRB", label: "Right cue light", mock: true },
+          },
+          errors: {},
+        },
         ttl: {
           active_logic: "active_low",
           _active_logic_options: ["active_low", "active_high"],
@@ -173,6 +180,12 @@ function makeModules() {
             3: { mode: "input", debounce_ms: 0, label: "Lever" },
             19: { mode: "experiment_clock", duty_cycle: 0.75, period: 1 },
           },
+          // Two LED strips (plans/ttl-led-strip.md), simulated.
+          led_strips: {
+            left: { bus: "spi0", count: 30, order: "GRB", label: "Left cue light", mock: true },
+            right: { bus: "spi3", count: 30, order: "GRB", label: "Right cue light", mock: true },
+          },
+          _led_strip_orders: ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR"],
           protocol: {
             version: 1, name: "habituation then tones", seed: 1234, end_state: "all_inactive",
             steps: [

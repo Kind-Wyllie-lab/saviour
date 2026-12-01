@@ -260,11 +260,14 @@ def _py_result(case):
                  else None,
                  module_type=case.get("module_type"),
                  sound_files=case.get("sound_files"), outputs=case.get("outputs"),
-                 stretchable=set(case["stretchable"]) if "stretchable" in case else None)
+                 stretchable=set(case["stretchable"]) if "stretchable" in case else None,
+                 led_strips=case.get("led_strips"))
     return {"edges": [[round(e.t_s, 9), e.pin, e.level, e.step, e.action]
                       for e in exp.edges],
             "cues": [[round(c.t_s, 9), c.output, c.file, c.volume, c.duration_s,
                       c.length_s, c.step] for c in exp.cues],
+            "leds": [[round(c.t_s, 9), c.strip, c.first, c.last, c.color, c.brightness,
+                      c.off, c.step, list(c.rgb())] for c in exp.leds],
             "ok": exp.ok, "errors": len(exp.errors), "warnings": len(exp.warnings),
             "end_state": exp.end_state, "duration": round(exp.duration_s, 9)}
 
@@ -272,7 +275,7 @@ def _py_result(case):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_twin_matches_python_on_every_fixture():
     script = f"""
-import {{ expand }} from {json.dumps("file://" + os.path.abspath(_JS))};
+import {{ expand, ledRgb }} from {json.dumps("file://" + os.path.abspath(_JS))};
 import fs from "fs";
 const doc = JSON.parse(fs.readFileSync({json.dumps(os.path.abspath(_FIXTURES))}, "utf8"));
 const out = doc.cases.map((c) => {{
@@ -281,11 +284,14 @@ const out = doc.cases.map((c) => {{
                                  moduleType: c.module_type ?? null,
                                  soundFiles: c.sound_files ?? null,
                                  outputs: c.outputs ?? null,
-                                 stretchable: c.stretchable ?? null }});
+                                 stretchable: c.stretchable ?? null,
+                                 ledStrips: c.led_strips ?? null }});
   const r9 = (x) => Math.round(x * 1e9) / 1e9;
   return {{ edges: r.edges.map((e) => [r9(e.t_s), e.pin, e.level, e.step, e.action]),
            cues: r.cues.map((q) => [r9(q.t_s), q.output, q.file, q.volume, q.duration_s,
                                    q.length_s, q.step]),
+           leds: r.leds.map((q) => [r9(q.t_s), q.strip, q.first, q.last, q.color, q.brightness,
+                                   q.off, q.step, ledRgb(q)]),
            ok: r.ok, errors: r.errors.length, warnings: r.warnings.length,
            end_state: r.endState, duration: r9(r.durationS) }};
 }});

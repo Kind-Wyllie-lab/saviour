@@ -181,3 +181,42 @@ class TestCheckForSession:
         proto = {"version": 1, "steps": [
             {"at_s": 1, "action": "play", "params": {"file": "tone_5k.wav"}}]}
         assert self._check(proto, modules={"sound_1": {"type": "sound"}}) == ([], [])
+
+
+class TestCheckForSessionLedStrips:
+    """check_for_session with leds steps (plans/ttl-led-strip.md)."""
+
+    PROTO = {"version": 1, "steps": [
+        {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#ffffff",
+                                                 "last": 20, "duration_s": 1}}]}
+
+    def _check(self, ttl_config, modules=None):
+        from src.controller.protocol_library import check_for_session
+        return check_for_session(self.PROTO, modules or {"ttl_1": {"type": "ttl"}},
+                                 {"ttl_1": ttl_config})
+
+    def test_reported_open_strip(self):
+        cfg = {"led_strip_status": {"strips": {"left": {"count": 30}}, "errors": {}}}
+        assert self._check(cfg) == ([], [])
+
+    def test_too_short_a_strip(self):
+        cfg = {"led_strip_status": {"strips": {"left": {"count": 10}}, "errors": {}}}
+        errors, _ = self._check(cfg)
+        assert errors and "has 10 LEDs" in errors[0]
+
+    def test_a_strip_the_module_could_not_open_says_why(self):
+        cfg = {"ttl": {"led_strips": {"left": {"bus": "spi0", "count": 30}}},
+               "led_strip_status": {"strips": {}, "errors": {
+                   "left": "LED strip 'left': no /dev/spidev0.0"}}}
+        errors, _ = self._check(cfg)
+        assert any("no LED strip 'left'" in e for e in errors)
+        assert errors[-1] == "ttl_1: LED strip 'left': no /dev/spidev0.0"
+
+    def test_older_module_taken_at_its_settings(self):
+        cfg = {"ttl": {"led_strips": {"left": {"bus": "spi0", "count": 30}}}}
+        assert self._check(cfg) == ([], [])
+
+    def test_needs_a_ttl_module(self):
+        errors, _ = self._check({}, modules={"cam": {"type": "camera"}})
+        assert errors == ["The protocol drives LED strips, but no TTL module is in "
+                          "this session's target"]

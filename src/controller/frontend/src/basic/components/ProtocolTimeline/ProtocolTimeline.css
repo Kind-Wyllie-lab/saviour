@@ -162,6 +162,9 @@
 
 /* Editing: new-step preview, the picked step, cursors. */
 .ptl-create { fill: var(--accent-color); fill-opacity: 0.45; stroke: var(--accent-color); }
+/* An LED step, filled with its colour (inline): an outline so white and
+   black still read on either theme. */
+.ptl-bar--colored { stroke: rgba(127, 127, 127, 0.7); stroke-width: 1; }
 .ptl-bar--selected { fill: #fff; stroke: var(--accent-color); stroke-width: 2; }
 .ptl-plot--editable svg { cursor: crosshair; }
 .ptl-plot--editable.ptl-plot--onbar svg { cursor: pointer; }

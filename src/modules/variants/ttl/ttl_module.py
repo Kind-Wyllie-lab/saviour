@@ -33,6 +33,9 @@ from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check
 from shared import session_protocol, ttl_application
 
+sys.path.append(os.path.dirname(__file__))
+import led_strip  # noqa: E402 -- sibling file, after the path setup (as dmx_lighting)
+
 
 # Global GPIO cleanup function
 def cleanup_gpio():
@@ -125,6 +128,15 @@ class TTLModule(Module):
         self._protocol_status = {"running": False}
         self._protocol_error = None
 
+        # LED strips (plans/ttl-led-strip.md): name -> led_strip.LedStrip, and
+        # why a configured strip isn't open. Their CSV rotates with the TTL one.
+        self.led_strips: dict = {}
+        self._led_strip_errors: dict[str, str] = {}
+        self._led_file_handle = None
+        self.current_led_filename = None
+        self._led_test_stop = threading.Event()
+        self._led_test_thread = None
+
         # Rolling pin state buffers: {pin_number: deque of bool (True = electrical HIGH)}
         # Must be initialised before assign_pins() which populates them
         self.MONITOR_COLS = 500   # samples; at 25 Hz ≈ 20 s of history
@@ -134,6 +146,7 @@ class TTLModule(Module):
 
         # Assign pins from config
         self.assign_pins()
+        self._open_led_strips()
 
         # State flags (matching camera module pattern)
         self.is_recording = False
@@ -161,6 +174,8 @@ class TTLModule(Module):
             "validate_protocol": self.validate_protocol,
             "test_protocol": self.test_protocol,
             "stop_protocol_test": self.stop_protocol_test,
+            "test_led_strip": self.test_led_strip,
+            "led_strip_status": self.led_strip_status,
         }
         self.command.set_commands(self.ttl_commands) # Append new TTL callbacks
 
@@ -185,6 +200,7 @@ class TTLModule(Module):
         """Open the initial TTL events CSV and start monitoring all pins."""
         # Cancel any in-progress pin tests before starting a real recording
         self._stop_all_pin_tests()
+        self._stop_led_test()
         if self._protocol_test_running():
             self.logger.info("Stopping the protocol test: a recording is starting")
             self._stop_protocol()
@@ -236,7 +252,10 @@ class TTLModule(Module):
         """
         with self._ttl_file_lock:
             self.facade.stage_file_for_export(self.current_ttl_events_filename)
+            led_file = getattr(self, "_led_file_handle", None) and self.current_led_filename
             self._close_ttl_event_file()
+            if led_file:
+                self.facade.stage_file_for_export(led_file)
 
             filename = self._get_ttl_filename()
             self.current_ttl_events_filename = filename
@@ -249,6 +268,7 @@ class TTLModule(Module):
         if any(k.startswith("ttl.") for k in updated_keys):
             self.logger.info("TTL config changed — re-assigning pins")
             self.assign_pins()
+            self._open_led_strips()
 
 
     @check()
@@ -678,8 +698,9 @@ class TTLModule(Module):
             if not self.scheduled_pins:
                 message += " (no pins are in Scheduled mode on this module: save the Pins tab first)"
             return self._refuse_protocol_test(message)
-        if not expansion.edges:
+        if not expansion.edges and not expansion.leds:
             return self._refuse_protocol_test("The protocol has no steps for this module")
+        self._stop_led_test()
 
         # Clear any bench pin test on those pins so nothing else drives them.
         for pn in expansion.pins:
@@ -701,19 +722,21 @@ class TTLModule(Module):
             "resumed": False,
             "total_edges": len(expansion.edges),
             "next_index": 0,
-            "next_at": t0 + expansion.edges[0].t_s,
+            "next_at": t0 + expansion.edges[0].t_s if expansion.edges else None,
             "fired": 0,
             "missed": 0,
             "late": 0,
             "max_late_ms": 0.0,
             "end_state": "all_inactive",
             "finished": False,
+            **self._led_status_fields(len(expansion.leds), 0),
         }
         self._protocol_stop = threading.Event()
         self._protocol_thread = threading.Thread(
             target=self._protocol_worker,
             args=(expansion.edges, t0, 0, {}, "all_inactive", self._protocol_stop),
-            kwargs={"log_events": False, "on_done": self._protocol_test_done},
+            kwargs={"log_events": False, "on_done": self._protocol_test_done,
+                    "leds": (expansion.leds, 0, None) if expansion.leds else None},
             daemon=True,
             name="ttl-protocol-test",
         )
@@ -723,6 +746,8 @@ class TTLModule(Module):
             "duration_s": round(expansion.duration_s, 6),
             "edges": len(expansion.edges),
             "pins": expansion.pins,
+            "led_cues": len(expansion.leds),
+            "strips": expansion.strips,
             "warnings": expansion.warnings,
         }
         self._send_protocol_test_status("running", **info)
@@ -749,6 +774,8 @@ class TTLModule(Module):
         self._send_protocol_test_status(
             state, fired=status.get("fired", 0), edges=status.get("total_edges", 0),
             late=status.get("late", 0), max_late_ms=status.get("max_late_ms", 0.0),
+            led_fired=status.get("led_fired", 0), led_late=status.get("led_late", 0),
+            led_max_late_ms=status.get("led_max_late_ms", 0.0),
             message=error)
 
     def _session_protocol(self):
@@ -782,6 +809,7 @@ class TTLModule(Module):
             module_id=getattr(self, "module_id", None),
             module_type="ttl",
             allowed_pins=set(self.scheduled_pins),
+            led_strips=self._led_strip_counts(),
         )
 
     def validate_protocol(self, protocol: dict | None = None) -> dict:
@@ -796,8 +824,10 @@ class TTLModule(Module):
             "errors": exp.errors,
             "warnings": exp.warnings,
             "edges": len(exp.edges),
+            "led_cues": len(exp.leds),
             "duration_s": round(exp.duration_s, 6),
             "pins": exp.pins,
+            "strips": exp.strips,
             "end_state": exp.end_state,
         }
 
@@ -870,11 +900,19 @@ class TTLModule(Module):
 
         start_index = 0
         restore: dict[int, str] = {}
+        led_cues = expansion.leds
+        led_start = 0
+        led_restore = None
         if resumed:
             cutoff = (now - t0) - self._PROTOCOL_RESUME_GRACE_S
             while start_index < len(edges) and edges[start_index].t_s < cutoff:
                 start_index += 1
             restore = session_protocol.state_at(edges[:start_index], cutoff)
+            while led_start < len(led_cues) and led_cues[led_start].t_s < cutoff:
+                led_start += 1
+            if led_start:
+                led_restore = session_protocol.led_frames(
+                    led_cues[:led_start], self._led_strip_counts())
 
         for w in expansion.warnings:
             self.logger.warning(f"TTL protocol: {w}")
@@ -892,6 +930,7 @@ class TTLModule(Module):
             "max_late_ms": 0.0,
             "end_state": expansion.end_state,
             "finished": False,
+            **self._led_status_fields(len(led_cues), led_start if resumed else 0),
         }
         self._protocol_error = None
 
@@ -902,6 +941,7 @@ class TTLModule(Module):
             target=self._protocol_worker,
             args=(edges, t0, start_index, restore, expansion.end_state,
                   self._protocol_stop),
+            kwargs={"leds": (led_cues, led_start, led_restore) if led_cues else None},
             daemon=True,
             name="ttl-protocol",
         )
@@ -920,6 +960,11 @@ class TTLModule(Module):
             "warnings": expansion.warnings,
             "protocol": protocol,
             "edges": [e.to_dict() for e in edges],
+            "led_cues": [c.to_dict() for c in led_cues],
+            "led_strips": {n: {"count": st.count, "bus": st.bus, "order": st.order,
+                               "label": st.label, "data_gpio":
+                               led_strip.BUSES[st.bus]["data_gpio"]}
+                           for n, st in getattr(self, "led_strips", {}).items()},
         }
         stem = csv_filename[:-4] if csv_filename.endswith(".csv") else csv_filename
         record_path = f"{stem}_protocol.json"
@@ -938,7 +983,9 @@ class TTLModule(Module):
         else:
             self.logger.info(
                 f"TTL protocol starting: {len(edges)} edges over "
-                f"{expansion.duration_s:.3f}s on pins {expansion.pins}")
+                f"{expansion.duration_s:.3f}s on pins {expansion.pins}"
+                + (f", {len(led_cues)} LED cues on strips {expansion.strips}"
+                   if led_cues else ""))
 
 
     def _stop_protocol(self) -> None:
@@ -952,9 +999,12 @@ class TTLModule(Module):
     def _protocol_worker(self, edges, t0: float, start_index: int,
                          restore: dict, end_state: str,
                          stop: threading.Event, *, log_events: bool = True,
-                         on_done=None) -> None:
+                         on_done=None, leds=None) -> None:
         """Fire *edges* at t0 + t on their pins. *log_events* False (a bench
-        test) leaves the TTL CSV alone; *on_done(status, error)* runs last."""
+        test) leaves the TTL CSV alone; *on_done(status, error)* runs last.
+        *leds*: (LED cues, first index, frames to restore or None), run on
+        their own thread (a strip write takes ~30 us an LED, which would make
+        pin edges late); the run finishes when both have."""
         try:
             os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(70))
         except (PermissionError, AttributeError, OSError) as e:
@@ -993,6 +1043,16 @@ class TTLModule(Module):
                 if lv == "high" and pn in pins:
                     drive(pn, "low", source)
 
+        led_abort = threading.Event()
+        led_thread = None
+        if leds:
+            led_thread = threading.Thread(
+                target=self._led_worker,
+                args=(leds[0], t0, leds[1], leds[2], end_state, stop, led_abort),
+                kwargs={"log_events": log_events},
+                daemon=True, name="ttl-leds")
+            led_thread.start()
+
         try:
             for pn, lv in restore.items():
                 if lv == "high":
@@ -1030,12 +1090,19 @@ class TTLModule(Module):
 
             status["next_index"] = len(edges)
             status["next_at"] = None
-            status["finished"] = True
             if end_state == "all_inactive":
                 all_low("protocol end")
+            if led_thread is not None:
+                led_thread.join()
+                if stop.is_set():
+                    return
+            status["finished"] = True
             self.logger.info(
                 f"TTL protocol finished: {status['fired']} edges, "
-                f"{status['late']} late, max {status['max_late_ms']} ms")
+                f"{status['late']} late, max {status['max_late_ms']} ms"
+                + (f"; {status.get('led_fired', 0)} LED cues, "
+                   f"{status.get('led_late', 0)} late, max "
+                   f"{status.get('led_max_late_ms', 0.0)} ms" if leds else ""))
         except Exception as e:
             error = str(e)
             # A bench test's failure isn't a recording failure.
@@ -1047,12 +1114,344 @@ class TTLModule(Module):
             except Exception:
                 self.logger.exception("Could not set scheduled pins inactive")
         finally:
+            if led_thread is not None and led_thread.is_alive():
+                led_abort.set()
+                led_thread.join(timeout=2.0)
             status["running"] = False
             if on_done is not None:
                 try:
                     on_done(status, error)
                 except Exception:
                     self.logger.exception("Protocol on_done callback failed")
+
+
+    """LED strips (plans/ttl-led-strip.md)"""
+
+    # The LED runner: below the edge runner (70), so a pin edge due while a
+    # strip is being written still goes first.
+    _LED_PRIORITY = 60
+    _LED_TEST_MAX_S = 30.0
+    # Instance state set in __init__; class defaults for objects built
+    # without it (the tests' __new__).
+    _led_file_handle = None
+    current_led_filename = None
+    _led_test_thread = None
+
+    def _led_strip_counts(self) -> dict[str, int]:
+        """The open strips, name -> LED count (what a protocol may drive)."""
+        return {n: st.count for n, st in getattr(self, "led_strips", {}).items()}
+
+    @staticmethod
+    def _led_status_fields(total: int, missed: int) -> dict:
+        return {"led_total": total, "led_next_index": missed, "led_fired": 0,
+                "led_missed": missed, "led_late": 0, "led_max_late_ms": 0.0}
+
+    def _close_led_strips(self) -> None:
+        for name, st in list(getattr(self, "led_strips", {}).items()):
+            try:
+                st.fill((0, 0, 0))
+                st.show()
+            except Exception as e:  # noqa: BLE001 -- best effort on the way out
+                self.logger.debug(f"LED strip {name}: could not turn off ({e})")
+            try:
+                st.close()
+            except Exception as e:  # noqa: BLE001
+                self.logger.debug(f"LED strip {name}: close failed ({e})")
+        self.led_strips = {}
+
+    def _open_led_strips(self) -> None:
+        """(Re)open every strip in ``ttl.led_strips``, all LEDs off. A strip
+        that can't open (bad settings, its bus's pins used as TTL pins, no
+        SPI device) is left out with the reason in _led_strip_errors."""
+        self._close_led_strips()
+        errors: dict[str, str] = {}
+        cfg = self.config.get("ttl.led_strips", {}) or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        pins = set()
+        for p in (self.pin_configs or {}):
+            try:
+                pins.add(int(p))
+            except (TypeError, ValueError):
+                pass
+        bus_owner: dict[str, str] = {}
+        for name, sc in cfg.items():
+            problems = led_strip.validate_config(name, sc)
+            if problems:
+                errors[name] = "; ".join(problems)
+                continue
+            bus = led_strip.BUSES[sc["bus"]]
+            if sc["bus"] in bus_owner:
+                errors[name] = (f"LED strip {name!r}: bus {sc['bus']} is already "
+                                f"used by strip {bus_owner[sc['bus']]!r}")
+                continue
+            bus_owner[sc["bus"]] = name
+            clash = sorted(pins & set(bus["claims"]))
+            if clash:
+                errors[name] = (
+                    f"LED strip {name!r}: bus {sc['bus']} needs GPIO "
+                    f"{', '.join(map(str, bus['claims']))}, but GPIO "
+                    f"{', '.join(map(str, clash))} {'is a TTL pin' if len(clash) == 1 else 'are TTL pins'}"
+                    f": move the pin or pick another bus")
+                continue
+            if not sc.get("mock") and not os.path.exists(bus["device"]):
+                errors[name] = (
+                    f"LED strip {name!r}: no {bus['device']}: add "
+                    f"{' and '.join(repr(x) for x in bus['boot_config'])} to "
+                    f"/boot/firmware/config.txt and reboot")
+                continue
+            try:
+                st = led_strip.LedStrip(name, sc)
+                st.show()
+            except Exception as e:  # noqa: BLE001 -- one bad strip mustn't stop the module
+                errors[name] = f"LED strip {name!r}: {e}"
+                continue
+            self.led_strips[name] = st
+            self.logger.info(
+                f"LED strip {name!r}: {st.count} LEDs on {sc['bus']} (data GPIO "
+                f"{bus['data_gpio']}){' [mock]' if st.mock else ''}")
+        for msg in errors.values():
+            self.logger.error(msg)
+        self._led_strip_errors = errors
+        self._publish_led_strip_status()
+
+    def _led_strip_info(self) -> dict:
+        return {
+            "strips": {
+                n: {"count": st.count, "bus": st.bus, "device": st.device,
+                    "data_gpio": led_strip.BUSES[st.bus]["data_gpio"],
+                    "order": st.order, "label": st.label, "mock": st.mock,
+                    "lit": st.lit(), "last_shown_ns": st.last_shown_ns}
+                for n, st in self.led_strips.items()},
+            "errors": dict(self._led_strip_errors),
+        }
+
+    def _publish_led_strip_status(self) -> None:
+        """Report the strips in the ``led_strip_status`` runtime section (the
+        TTL card and protocol designer read it), not saved to disk."""
+        info = self._led_strip_info()
+        for st in info["strips"].values():
+            st.pop("lit", None)
+            st.pop("last_shown_ns", None)
+        info["buses"] = led_strip.BUSES
+        try:
+            self.config.set("led_strip_status", info, persist=False)
+        except Exception as e:  # noqa: BLE001 -- reporting must not stop the module
+            self.logger.debug(f"Could not store led_strip_status: {e}")
+
+    @check()
+    def _check_led_strips(self) -> tuple[bool, str]:
+        """Every configured LED strip is open."""
+        errors = getattr(self, "_led_strip_errors", {})
+        if errors:
+            return False, "; ".join(errors.values())
+        strips = getattr(self, "led_strips", {})
+        if not strips:
+            return True, "No LED strips"
+        return True, "LED strips: " + ", ".join(
+            f"{n} ({st.count} on {st.bus}{', mock' if st.mock else ''})"
+            for n, st in strips.items())
+
+    def _open_led_file(self, ttl_filename: str) -> None:
+        """The LED events CSV beside the TTL one (same segment); caller holds
+        _ttl_file_lock."""
+        stem = ttl_filename[:-4] if ttl_filename.endswith(".csv") else ttl_filename
+        name = f"{stem}_leds.csv"
+        try:
+            self._led_file_handle = open(name, "w", buffering=1)
+            self._led_file_handle.write(
+                "Timestamp_nanoseconds,strip,first,last,r,g,b,step,source,late_ms\n")
+            self.current_led_filename = name
+            self.facade.add_session_file(name)
+        except Exception as e:  # noqa: BLE001
+            self.logger.error(f"Failed to open LED events file {name}: {e}")
+            self._led_file_handle = None
+
+    def _write_led_event(self, ts_ns: int, strip: str, first: int, last, rgb,
+                         step: str = "", source: str = "",
+                         late_ms: float | None = None) -> None:
+        with self._ttl_file_lock:
+            handle = getattr(self, "_led_file_handle", None)
+            if handle:
+                handle.write(
+                    f"{ts_ns},{strip},{first},{'' if last is None else last},"
+                    f"{rgb[0]},{rgb[1]},{rgb[2]},{step},{source},"
+                    f"{'' if late_ms is None else f'{late_ms:.3f}'}\n")
+
+    def _leds_all_off(self, source: str, log: bool = True) -> None:
+        """Every lit strip off, logged (when *log*) in the LED CSV."""
+        for name, st in list(getattr(self, "led_strips", {}).items()):
+            try:
+                if not st.lit():
+                    continue
+                st.fill((0, 0, 0))
+                ts = st.show()
+                if log:
+                    self._write_led_event(ts, name, 1, st.count, (0, 0, 0),
+                                          source=source)
+            except Exception as e:  # noqa: BLE001
+                self.logger.error(f"LED strip {name}: could not turn off: {e}")
+
+    def _led_worker(self, cues, t0: float, start_index: int, restore,
+                    end_state: str, stop: threading.Event,
+                    abort: threading.Event, *, log_events: bool = True) -> None:
+        """Show *cues* at t0 + t. Cues at the same instant are applied
+        together, then each strip they touch is written once and the time the
+        write returned is logged against every cue on it."""
+        try:
+            os.sched_setscheduler(0, os.SCHED_FIFO,
+                                  os.sched_param(self._LED_PRIORITY))
+        except (PermissionError, AttributeError, OSError) as e:
+            self.logger.debug(f"LED runner: SCHED_FIFO unavailable ({e})")
+        status = self._protocol_status
+        strips = dict(self.led_strips)
+        threshold = session_protocol.LATE_THRESHOLD_S
+
+        def halted() -> bool:
+            return stop.is_set() or abort.is_set()
+
+        try:
+            for name, pixels in (restore or {}).items():
+                st = strips.get(name)
+                if st is not None:
+                    st.load(pixels)
+                    ts = st.show()
+                    if log_events:
+                        self._write_led_event(ts, name, 1, st.count, (-1, -1, -1),
+                                              source="protocol resume")
+            i = start_index
+            while i < len(cues):
+                target = t0 + cues[i].t_s
+                status["led_next_index"] = i
+                while True:
+                    remaining = target - time.time()
+                    if remaining <= 0 or halted():
+                        break
+                    if remaining > self._PROTOCOL_SPIN_S:
+                        # Short waits: the abort flag isn't the stop event.
+                        if stop.wait(min(remaining - self._PROTOCOL_SPIN_S, 0.1)):
+                            break
+                if halted():
+                    break
+                j = i + 1
+                while j < len(cues) and cues[j].t_s <= cues[i].t_s + 1e-9:
+                    j += 1
+                batch = cues[i:j]
+                touched: list[str] = []
+                for c in batch:
+                    st = strips.get(c.strip)
+                    if st is None:
+                        continue
+                    st.set(c.first, c.last, c.rgb())
+                    if c.strip not in touched:
+                        touched.append(c.strip)
+                for name in touched:
+                    ts = strips[name].show()
+                    late_s = ts / 1e9 - target
+                    late_ms = late_s * 1000
+                    for c in batch:
+                        if c.strip != name:
+                            continue
+                        status["led_fired"] += 1
+                        if log_events:
+                            self._write_led_event(
+                                ts, name, c.first, c.last, c.rgb(), step=c.step,
+                                source="protocol off" if c.off else "protocol",
+                                late_ms=late_ms)
+                    if late_ms > status["led_max_late_ms"]:
+                        status["led_max_late_ms"] = round(late_ms, 3)
+                    if late_s > threshold:
+                        status["led_late"] += 1
+                        if status["led_late"] <= self._PROTOCOL_LATE_LOG_LIMIT:
+                            self.logger.warning(
+                                f"LED strip {name}: step {batch[0].step} shown "
+                                f"{late_ms:.1f} ms late")
+                i = j
+            status["led_next_index"] = i
+            if halted():
+                self._leds_all_off("protocol stopped", log=log_events)
+            elif end_state == "all_inactive":
+                self._leds_all_off("protocol end", log=log_events)
+        except Exception as e:  # noqa: BLE001 -- the run's error, reported below
+            if log_events:
+                self._protocol_error = f"LED strip: {e}"
+            self.logger.exception(f"LED runner failed: {e}")
+            try:
+                self._leds_all_off("protocol error", log=log_events)
+            except Exception:  # noqa: BLE001
+                self.logger.exception("Could not turn the LED strips off")
+
+    def _stop_led_test(self) -> None:
+        flag = getattr(self, "_led_test_stop", None)
+        if flag is not None:
+            flag.set()
+        thread = getattr(self, "_led_test_thread", None)
+        if thread is not None and thread.is_alive() \
+                and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        self._led_test_thread = None
+
+    def test_led_strip(self, strip: str | None = None, color: str = "#ffffff",
+                       brightness: float = 1.0, seconds: float = 2.0,
+                       first: int = 1, last: int | None = None) -> dict:
+        """Light *strip* (default: every strip) for *seconds*, then off: a
+        bench check of the wiring. Refused while recording or while a
+        protocol (or its test) runs."""
+        if self.is_recording:
+            return {"result": "error",
+                    "message": "Can't test an LED strip while recording"}
+        thread = getattr(self, "_protocol_thread", None)
+        if thread is not None and thread.is_alive():
+            return {"result": "error",
+                    "message": "A protocol test is running: stop it first"}
+        if not self.led_strips:
+            reasons = "; ".join(self._led_strip_errors.values())
+            return {"result": "error",
+                    "message": "No LED strip is open" + (f" ({reasons})" if reasons else "")}
+        names = list(self.led_strips) if not strip else [strip]
+        missing = [n for n in names if n not in self.led_strips]
+        if missing:
+            why = self._led_strip_errors.get(missing[0])
+            return {"result": "error",
+                    "message": why or f"No LED strip {missing[0]!r} on this module"}
+        errors: list[str] = []
+        params = {"strips": names, "color": color, "brightness": brightness,
+                  "first": first, "last": last}
+        exp = session_protocol.expand(
+            {"version": 1, "steps": [{"at_s": 0, "action": "leds", "params": params}]},
+            module_type="ttl", led_strips=self._led_strip_counts())
+        errors = exp.errors
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            errors.append(f"seconds must be a number (got {seconds!r})")
+        if errors:
+            return {"result": "error", "message": "; ".join(errors)}
+        seconds = min(max(seconds, 0.05), self._LED_TEST_MAX_S)
+        self._stop_led_test()
+        stop = threading.Event()
+        self._led_test_stop = stop
+        shown: dict[str, int] = {}
+        for c in exp.leds:
+            st = self.led_strips[c.strip]
+            st.set(c.first, c.last, c.rgb())
+            shown[c.strip] = st.show()
+
+        def off_later() -> None:
+            stop.wait(seconds)
+            self._leds_all_off("test", log=False)
+
+        self._led_test_thread = threading.Thread(
+            target=off_later, daemon=True, name="ttl-led-test")
+        self._led_test_thread.start()
+        return {"result": "success", "strips": names, "seconds": seconds,
+                "rgb": list(exp.leds[0].rgb()), "shown_ns": shown}
+
+    def led_strip_status(self) -> dict:
+        """The strips: count, bus, data GPIO, how many LEDs are lit; and why
+        any configured strip isn't open."""
+        return {"result": "success", **self._led_strip_info(),
+                "buses": led_strip.BUSES}
 
 
     def _start_recording_all_input_pins(self):
@@ -1084,13 +1483,17 @@ class TTLModule(Module):
 
             # Return all output pins to resting (inactive) state
             self._set_all_output_pins_inactive()
+            self._leds_all_off("recording stopped")
 
             # Update recording state
             self.recording_stop_time = time.time()
             self.is_recording = False
 
+            led_file = self._led_file_handle and self.current_led_filename
             self._close_ttl_event_file(filename=self.current_ttl_events_filename)
             self.facade.stage_file_for_export(self.current_ttl_events_filename)
+            if led_file:
+                self.facade.stage_file_for_export(led_file)
 
             if self.recording.recording_start_time is None:
                 self.logger.warning("recording_start_time was None at stop — module may not have started recording")
@@ -1200,6 +1603,8 @@ class TTLModule(Module):
             except Exception as e:
                 self.logger.error(f"Failed to open TTL events file {filename}: {e}")
                 self._ttl_file_handle = None
+            if getattr(self, "led_strips", None):
+                self._open_led_file(filename)
 
 
     def _write_ttl_event(
@@ -1246,6 +1651,13 @@ class TTLModule(Module):
             except Exception as e:
                 self.logger.warning(f"Error closing TTL events file: {e}")
                 self._ttl_file_handle = None
+            handle = getattr(self, "_led_file_handle", None)
+            if handle is not None:
+                self._led_file_handle = None
+                try:
+                    handle.close()
+                except OSError as e:
+                    self.logger.warning(f"Error closing LED events file: {e}")
 
 
     def assign_pins(self):
@@ -2143,6 +2555,8 @@ class TTLModule(Module):
                     self._set_output_inactive(pin)
                 except:  # noqa: E722 -- best-effort during cleanup
                     pass
+            self._stop_led_test()
+            self._close_led_strips()
 
             # Clear pin lists
             self.input_pins.clear()

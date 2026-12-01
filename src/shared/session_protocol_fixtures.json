@@ -172,6 +172,29 @@
     {"name": "square wave errors", "protocol": {"version": 1, "steps": [
       {"at_s": 1, "action": "square", "params": {"pin": 17, "rate_hz": 5, "duty": 1, "count": 3}},
       {"at_s": 5, "action": "square", "params": {"pin": 17, "rate_hz": 5, "duty": 0, "count": 3}},
-      {"at_s": 9, "action": "square", "params": {"pin": 17, "count": 3}}]}}
+      {"at_s": 9, "action": "square", "params": {"pin": 17, "count": 3}}]}},
+    {"name": "leds basic", "module_type": "ttl", "led_strips": {"left": 30, "right": null}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#FF0000", "last": 10, "duration_s": 2}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 1, "last": 10, "brightness": 0.5}},
+      {"at_s": 1, "action": "leds", "params": {"strips": ["left", "right"], "color": "#0000ff", "first": 20, "duration_s": 0.5}},
+      {"at_s": 3, "action": "set", "params": {"pin": 17, "level": "high", "duration_s": 1}},
+      {"at_s": 4, "action": "play", "params": {"file": "x.wav"}}]}},
+    {"name": "leds repeat with pulses", "led_strips": {"left": 60}, "protocol": {"version": 1, "seed": 5, "steps": [
+      {"at_s": 10, "action": "repeat", "times": 4, "every_s": 3, "jitter_s": [0, 2], "steps": [
+        {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ffffff", "duration_s": 1}},
+        {"at_s": 0, "action": "pulse", "params": {"pin": 4, "width_s": 0.05}}]}]}},
+    {"name": "leds errors", "led_strips": {"left": 10}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000", "duration_s": 5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 3, "last": 4}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "middle", "color": "#00ff00"}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "red"}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "last": 11}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 5, "last": 2}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "brightness": 1.5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "strips": ["left"], "color": "#00ff00"}},
+      {"at_s": 6, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "duration_s": 0.001}}]}},
+    {"name": "leds skipped by the sound module", "module_type": "sound", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000"}},
+      {"at_s": 1, "action": "play", "params": {"file": "x.wav", "duration_s": 1}}]}}
   ]
 }

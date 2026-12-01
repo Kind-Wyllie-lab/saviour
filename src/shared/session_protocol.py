@@ -69,8 +69,19 @@ Format (v1)::
   the length is known (``duration_s``, or the file's length when the caller
   passes ``sound_files``).
 
-``expand`` returns every edge (TTL) and cue (sound) in time order with errors
-and warnings. A protocol with errors must not run.
+- ``leds`` (TTL module, LED strips: plans/ttl-led-strip.md):
+  ``{"strip": "left", "color": "#ff0000", "brightness": 1, "first": 1,
+  "last": 10, "duration_s": 2}``. ``strip`` names one of the module's
+  ``ttl.led_strips`` (``strips``, a list, drives several with one step);
+  ``color`` is ``#rrggbb``; ``brightness`` scales it (0-1, default 1);
+  ``first``/``last`` pick LEDs, numbered from 1, inclusive (default: the
+  whole strip). ``duration_s`` turns those LEDs off again after that long
+  (off, not back to what they were); absent or 0 leaves them lit until a
+  later step changes them. A step must not change LEDs that a step with a
+  ``duration_s`` still holds lit.
+
+``expand`` returns every edge (TTL), cue (sound) and LED cue in time order
+with errors and warnings. A protocol with errors must not run.
 """
 
 from __future__ import annotations
@@ -81,11 +92,13 @@ from dataclasses import dataclass, field
 SUPPORTED_VERSION = 1
 END_STATES = ("all_inactive", "hold")
 TTL_ACTIONS = ("set", "pulse", "train", "square")
+LED_ACTIONS = ("leds",)
 SOUND_ACTIONS = ("play",)
-ACTIONS = TTL_ACTIONS + SOUND_ACTIONS
+ACTIONS = TTL_ACTIONS + LED_ACTIONS + SOUND_ACTIONS
 MODULE_TYPES = ("ttl", "sound")
-# The type of module that runs each action.
-ACTION_TYPE = {**{a: "ttl" for a in TTL_ACTIONS}, **{a: "sound" for a in SOUND_ACTIONS}}
+# The type of module that runs each action (LED strips hang off the TTL module).
+ACTION_TYPE = {**{a: "ttl" for a in TTL_ACTIONS + LED_ACTIONS},
+               **{a: "sound" for a in SOUND_ACTIONS}}
 # A play's gain factor above this is refused (1 = the file as recorded).
 MAX_VOLUME = 4.0
 
@@ -136,10 +149,49 @@ class Cue:
                 "step": self.step, "action": self.action}
 
 
+@dataclass(frozen=True)
+class LedCue:
+    """Set LEDs *first*..*last* (from 1, inclusive; *last* None = to the end
+    of the strip) of *strip* to *color* x *brightness* at session time *t_s*.
+    *off*: the end of a step's ``duration_s`` (color black). *until_s*: when
+    a step with a ``duration_s`` turns them off again (None on the rest)."""
+    t_s: float
+    strip: str
+    first: int
+    last: int | None
+    color: str          # "#rrggbb", lower case
+    brightness: float   # 0-1
+    step: str
+    action: str = "leds"
+    off: bool = False
+    until_s: float | None = None
+
+    def rgb(self) -> tuple[int, int, int]:
+        """The color the LEDs get, brightness applied (0-255 a channel)."""
+        b = 0.0 if self.off else self.brightness
+        return tuple(int(int(self.color[i:i + 2], 16) * b + 0.5)
+                     for i in (1, 3, 5))
+
+    def to_dict(self) -> dict:
+        return {"t_s": round(self.t_s, 6), "strip": self.strip, "first": self.first,
+                "last": self.last, "color": self.color, "brightness": self.brightness,
+                "off": self.off, "step": self.step, "action": self.action}
+
+
+def led_range(first: int, last: int | None) -> str:
+    """"LEDs 3-10", "LEDs 3-end", "all LEDs": how errors name a range."""
+    if first == 1 and last is None:
+        return "all LEDs"
+    if last is None:
+        return f"LEDs {first}-end"
+    return f"LED {first}" if first == last else f"LEDs {first}-{last}"
+
+
 @dataclass
 class Expansion:
     edges: list[Edge] = field(default_factory=list)
     cues: list[Cue] = field(default_factory=list)
+    leds: list[LedCue] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     end_state: str = "all_inactive"
@@ -152,7 +204,8 @@ class Expansion:
     def duration_s(self) -> float:
         last_edge = self.edges[-1].t_s if self.edges else 0.0
         last_cue = max((c.end_s for c in self.cues), default=0.0)
-        return max(last_edge, last_cue)
+        last_led = self.leds[-1].t_s if self.leds else 0.0
+        return max(last_edge, last_cue, last_led)
 
     @property
     def outputs(self) -> list[int]:
@@ -161,6 +214,10 @@ class Expansion:
     @property
     def pins(self) -> list[int]:
         return sorted({e.pin for e in self.edges})
+
+    @property
+    def strips(self) -> list[str]:
+        return sorted({c.strip for c in self.leds})
 
 
 class Mulberry32:
@@ -263,12 +320,53 @@ def _sound_file(value, where: str, errors: list[str],
     return value
 
 
+def _strips(params: dict, where: str, errors: list[str],
+            led_strips: dict | None) -> list[str] | None:
+    """A leds step's strips: ``strip`` (one) or ``strips`` (a list)."""
+    if "strips" in params:
+        if "strip" in params:
+            errors.append(f"step {where}: give strip or strips, not both")
+            return None
+        names = params["strips"]
+        if not isinstance(names, list) or not names:
+            errors.append(f"step {where}: strips must be a non-empty list of LED "
+                          f"strip names (got {names!r})")
+            return None
+    else:
+        names = [params.get("strip")]
+    out = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"step {where}: strip must be an LED strip name "
+                          f"(got {name!r})")
+            return None
+        if led_strips is not None and name not in led_strips:
+            have = ", ".join(sorted(led_strips)) or "none"
+            errors.append(f"step {where}: no LED strip {name!r} on this module "
+                          f"(strips: {have})")
+            return None
+        if name in out:
+            errors.append(f"step {where}: strip {name!r} is listed twice")
+            return None
+        out.append(name)
+    return out
+
+
+def _color(value, where: str, errors: list[str]) -> str | None:
+    if (not isinstance(value, str) or len(value) != 7 or value[0] != "#"
+            or any(ch not in "0123456789abcdefABCDEF" for ch in value[1:])):
+        errors.append(f"step {where}: color must be #rrggbb (got {value!r})")
+        return None
+    return value.lower()
+
+
 def expand(protocol: dict, *, module_id: str | None = None,
            allowed_pins: set[int] | None = None,
            module_type: str | None = None,
            sound_files: dict | None = None,
            outputs: int | None = None,
-           stretchable=None) -> Expansion:
+           stretchable=None,
+           led_strips: dict | None = None) -> Expansion:
     """Expand *protocol* into time-ordered edges and cues and validate it.
 
     *module_type*: "ttl" or "sound" keeps only that module type's actions
@@ -279,6 +377,8 @@ def expand(protocol: dict, *, module_id: str | None = None,
     file check. *outputs*: the sound module's output count; None skips it.
     *stretchable*: names of built sounds the module renders at a step's
     ``duration_s`` (their length is the cut, not capped by the file).
+    *led_strips*: the TTL module's LED strips, name -> LED count (None if
+    unknown); None skips the strip check.
     """
     out = Expansion()
     errors, warnings = out.errors, out.warnings
@@ -322,6 +422,10 @@ def expand(protocol: dict, *, module_id: str | None = None,
     rng = Mulberry32(seed)
     edges: list[Edge] = []
     cues: list[Cue] = []
+    leds: list[LedCue] = []
+
+    def _total() -> int:
+        return len(edges) + len(cues) + len(leds)
 
     def walk(block: list, offset: float, prefix: str, owner=None) -> None:
         # owner: the module a containing repeat names (None = any). A step
@@ -330,7 +434,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
         # random draws stay in the same order on every module.
         for i, step in enumerate(block):
             where = f"{prefix}{i}"
-            if len(edges) + len(cues) > MAX_EDGES:
+            if _total() > MAX_EDGES:
                 return
             if not isinstance(step, dict):
                 errors.append(f"step {where}: must be an object")
@@ -394,14 +498,14 @@ def expand(protocol: dict, *, module_id: str | None = None,
                             if k > 0:
                                 start += gaps[k - 1]
                             walk(inner, start, f"{where}.{k}.", mod)
-                            if len(edges) + len(cues) > MAX_EDGES:
+                            if _total() > MAX_EDGES:
                                 return
                         continue
                     draws = sorted(rng.uniform(0.0, free) if free > 0 else 0.0
                                    for _ in range(times))
                     for k, u in enumerate(draws):
                         walk(inner, t0 + u + k * gap, f"{where}.{k}.", mod)
-                        if len(edges) + len(cues) > MAX_EDGES:
+                        if _total() > MAX_EDGES:
                             return
                     continue
                 every = _num(step.get("every_s"), "every_s", where, errs,
@@ -428,13 +532,14 @@ def expand(protocol: dict, *, module_id: str | None = None,
                     if k > 0:
                         start += every + (rng.uniform(lo, hi) if hi > 0 else 0.0)
                     walk(inner, start, f"{where}.{k}.", mod)
-                    if len(edges) + len(cues) > MAX_EDGES:
+                    if _total() > MAX_EDGES:
                         return
                 continue
 
             if action not in ACTIONS:
                 errors.append(f"step {where}: unknown action {action!r} "
-                              f"(TTL: {', '.join(TTL_ACTIONS)}; sound: "
+                              f"(TTL: {', '.join(TTL_ACTIONS)}; LED strip: "
+                              f"{', '.join(LED_ACTIONS)}; sound: "
                               f"{', '.join(SOUND_ACTIONS)}; repeat)")
                 continue
             params = step.get("params")
@@ -480,6 +585,59 @@ def expand(protocol: dict, *, module_id: str | None = None,
                 lengths = [x for x in (cut, file_len) if x is not None]
                 cues.append(Cue(t0, output, name, volume, cut,
                                 min(lengths) if lengths else None, where))
+                continue
+
+            if action == "leds":
+                strips = _strips(params, where, errors, led_strips)
+                color = _color(params.get("color"), where, errors)
+                # A null brightness/first means the default, as in the JS twin.
+                brightness = params.get("brightness")
+                brightness = _num(1 if brightness is None else brightness,
+                                  "brightness", where, errors, minimum=0)
+                if brightness is not None and brightness > 1:
+                    errors.append(f"step {where}: brightness must be at most 1 "
+                                  f"(got {brightness:g})")
+                    brightness = None
+                first = params.get("first")
+                first = _int(1 if first is None else first, "first", where, errors, 1)
+                last = params.get("last")
+                if last is not None:
+                    last = _int(last, "last", where, errors, 1)
+                    if last is None:
+                        continue
+                    if first is not None and last < first:
+                        errors.append(f"step {where}: last ({last}) is before "
+                                      f"first ({first})")
+                        continue
+                hold = params.get("duration_s", 0)
+                if hold is None or (not isinstance(hold, bool) and hold == 0):
+                    hold = 0.0
+                else:
+                    hold = _num(hold, "duration_s", where, errors, minimum=0)
+                    if hold is None:
+                        continue
+                    if 0 < hold < MIN_WIDTH_S:
+                        warnings.append(f"step {where}: duration_s {hold} is below "
+                                        f"{MIN_WIDTH_S} s; timing may not hold")
+                if strips is None or color is None or brightness is None \
+                        or first is None:
+                    continue
+                for strip in strips:
+                    count = (led_strips or {}).get(strip)
+                    if isinstance(count, bool) or not isinstance(count, int):
+                        count = None
+                    if count is not None and (first > count
+                                              or (last is not None and last > count)):
+                        errors.append(f"step {where}: strip {strip!r} has {count} "
+                                      f"LEDs ({led_range(first, last)} asked for)")
+                        continue
+                    end = last if last is not None else count
+                    until = t0 + hold if hold > 0 else None
+                    leds.append(LedCue(t0, strip, first, end, color, brightness,
+                                       where, action, until_s=until))
+                    if until is not None:
+                        leds.append(LedCue(until, strip, first, end, "#000000", 0.0,
+                                           where, action, off=True))
                 continue
 
             pins = _pins(params, where, errors, allowed_pins)
@@ -560,7 +718,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
                 if width < MIN_WIDTH_S:
                     warnings.append(f"step {where}: width_s {width} is below "
                                     f"{MIN_WIDTH_S} s; timing may not hold")
-                if 2 * count * len(pins) + len(edges) + len(cues) > MAX_EDGES:
+                if 2 * count * len(pins) + _total() > MAX_EDGES:
                     errors.append(f"step {where}: too many edges "
                                   f"(limit {MAX_EDGES})")
                     return
@@ -571,7 +729,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
                         edges.append(Edge(on + width, pin, "low", where, action))
 
     walk(steps, 0.0, "")
-    if len(edges) + len(cues) > MAX_EDGES:
+    if _total() > MAX_EDGES:
         errors.append(f"protocol expands to more than {MAX_EDGES} edges")
         return out
 
@@ -588,6 +746,27 @@ def expand(protocol: dict, *, module_id: str | None = None,
                 f"plays overlap")
         last_on[c.output] = c
     out.cues = cues
+
+    # LED strips: an off (a duration's end) before an on at the same instant,
+    # so back to back isn't an overlap; otherwise listing order (stable sort).
+    leds.sort(key=lambda c: (c.t_s, 0 if c.off else 1))
+    held: dict[str, list[LedCue]] = {}
+    for c in leds:
+        active = [h for h in held.get(c.strip, ()) if h.until_s > c.t_s + 1e-9]
+        if not c.off:
+            for h in active:
+                hi_h = math.inf if h.last is None else h.last
+                hi_c = math.inf if c.last is None else c.last
+                if h.first <= hi_c and c.first <= hi_h:
+                    errors.append(
+                        f"step {c.step}: step {h.step} holds "
+                        f"{led_range(h.first, h.last)} of strip {c.strip!r} lit "
+                        f"until {h.until_s:.3f} s, past {c.t_s:.3f} s; steps overlap")
+                    break
+            if c.until_s is not None:
+                active.append(c)
+        held[c.strip] = active
+    out.leds = leds
 
     # Ties: a falling edge before a rising one at the same instant, so a
     # pulse that ends exactly where the next begins is back-to-back, not an
@@ -633,6 +812,22 @@ def module_tags(protocol) -> set[str]:
 
     walk((protocol or {}).get("steps") if isinstance(protocol, dict) else None)
     return found
+
+
+def led_frames(cues: list[LedCue], counts: dict[str, int]) -> dict[str, list]:
+    """Each strip's colors after *cues* (in order): name -> [(r, g, b)] * count.
+    Strips in *counts* only; LEDs past a strip's count are ignored."""
+    frames = {name: [(0, 0, 0)] * n for name, n in counts.items()}
+    for c in cues:
+        frame = frames.get(c.strip)
+        if frame is None:
+            continue
+        lo = c.first - 1
+        hi = len(frame) if c.last is None else min(c.last, len(frame))
+        rgb = c.rgb()
+        for i in range(lo, hi):
+            frame[i] = rgb
+    return frames
 
 
 def state_at(edges: list[Edge], t_s: float) -> dict[int, str]:

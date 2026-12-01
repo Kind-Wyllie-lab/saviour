@@ -188,14 +188,15 @@ export default function ProtocolTimeline({ rows: rowsIn, spans, duration, emptyT
       const x1 = Math.max(xOf(Math.min(end, v1)), x0 + 2);
       const prev = last[ri];
       if (prev && !held && !prev.held && !s.ref && !s.selected && !prev.selected
-          && x0 <= prev.x1 + 1) {
+          && (s.color ?? null) === (prev.color ?? null) && x0 <= prev.x1 + 1) {
         prev.x1 = Math.max(prev.x1, x1);
         prev.end = end;
         prev.count += 1;
         continue;
       }
+      // color: an LED step's colour, drawn as its fill.
       const bar = { ri, x0, x1, start: s.start, end, held, count: 1, label: s.label, ref: !!s.ref,
-        step: s.step, selected: !!s.selected, span: s };
+        step: s.step, selected: !!s.selected, span: s, color: s.color ?? null };
       out.push(bar);
       last[ri] = bar;
     }
@@ -437,8 +438,9 @@ export default function ProtocolTimeline({ rows: rowsIn, spans, duration, emptyT
           ) : (
             <rect
               key={i}
-              className={`ptl-bar${b.ref ? " ptl-bar--ref" : ""}${b.held ? " ptl-bar--held" : ""}${b.count > 1 ? " ptl-bar--dense" : ""}${b.selected ? " ptl-bar--selected" : ""}${
+              className={`ptl-bar${b.ref ? " ptl-bar--ref" : ""}${b.held ? " ptl-bar--held" : ""}${b.count > 1 ? " ptl-bar--dense" : ""}${b.selected ? " ptl-bar--selected" : ""}${b.color ? " ptl-bar--colored" : ""}${
                 highlightRow !== null && rows[b.ri].key !== highlightRow ? " ptl-bar--faded" : ""}`}
+              style={b.color ? { fill: b.color } : undefined}
               x={b.x0}
               y={rowsTop + b.ri * ROW_H + (ROW_H - BAR_H) / 2}
               width={Math.max(2, b.x1 - b.x0)}

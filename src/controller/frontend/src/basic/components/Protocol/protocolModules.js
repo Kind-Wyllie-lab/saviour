@@ -14,6 +14,36 @@ export function scheduledPins(module) {
     .sort((a, b) => a - b);
 }
 
+/** A TTL module's LED strips: { name: { count, label, bus, data_gpio, open,
+ *  error } }. From the `led_strip_status` section the module reports: open
+ *  strips (open: true) and configured ones it couldn't open (open: false,
+ *  error: why); a module that hasn't reported one is taken at its
+ *  `ttl.led_strips` settings (open: null). */
+export function ledStripsOf(module) {
+  const cfg = module?.config ?? {};
+  const settings = cfg.ttl?.led_strips && typeof cfg.ttl.led_strips === "object" ? cfg.ttl.led_strips : {};
+  const status = cfg.led_strip_status;
+  const out = {};
+  const base = (n, s) => ({ count: Number.isInteger(s?.count) ? s.count : null, label: s?.label || "",
+    bus: s?.bus ?? null, data_gpio: s?.data_gpio ?? null });
+  if (status && status.strips && typeof status.strips === "object") {
+    for (const [n, s] of Object.entries(status.strips)) out[n] = { ...base(n, s), open: true };
+    for (const [n, why] of Object.entries(status.errors ?? {})) {
+      out[n] = { ...base(n, settings[n]), open: false, error: why };
+    }
+  } else {
+    for (const [n, s] of Object.entries(settings)) out[n] = { ...base(n, s), open: null };
+  }
+  return out;
+}
+
+/** name -> LED count for expand(): the strips a protocol may drive (every
+ *  one not known to be broken). */
+export function ledCounts(strips) {
+  return Object.fromEntries(Object.entries(strips ?? {}).filter(([, s]) => s.open !== false)
+    .map(([n, s]) => [n, s.count]));
+}
+
 /** A sound module's reported files ({name: length_s|null}) and output count;
  *  null for what it hasn't reported. */
 export function soundHardware(module) {
@@ -47,13 +77,20 @@ export function checkForSession(protocol, targetModules, durationMinutes) {
   const sound = targetModules.filter((m) => isType(m, "sound"));
   if (base.edges.length && !ttl.length) errors.push("The protocol drives TTL pins, but no TTL module is in this target.");
   if (base.cues.length && !sound.length) errors.push("The protocol plays sounds, but no sound module is in this target.");
+  if (base.leds.length && !ttl.length) errors.push("The protocol drives LED strips, but no TTL module is in this target.");
   if (errors.length) return { errors, warnings: [], runs: [] };
   const runs = [];
   const warnings = [];
-  for (const m of base.edges.length ? ttl : []) {
-    const exp = expand(protocol, { moduleId: m.id, moduleType: "ttl", allowedPins: scheduledPins(m) });
-    if (!exp.ok) errors.push(...exp.errors.slice(0, 3).map((e) => `${m.name || m.id}: ${e}`));
-    else runs.push({ module: m, kind: "ttl", edges: exp.edges.length, pins: exp.pins });
+  for (const m of base.edges.length || base.leds.length ? ttl : []) {
+    const strips = ledStripsOf(m);
+    const exp = expand(protocol, { moduleId: m.id, moduleType: "ttl", allowedPins: scheduledPins(m),
+      ledStrips: ledCounts(strips) });
+    if (!exp.ok) {
+      errors.push(...exp.errors.slice(0, 3).map((e) => `${m.name || m.id}: ${e}`));
+      for (const [n, s] of Object.entries(strips)) {
+        if (s.error && exp.errors.some((e) => e.includes(`"${n}"`))) errors.push(`${m.name || m.id}: ${s.error}`);
+      }
+    } else runs.push({ module: m, kind: "ttl", edges: exp.edges.length, pins: exp.pins, strips: exp.strips });
   }
   for (const m of base.cues.length ? sound : []) {
     const { files, outputs } = soundHardware(m);
@@ -78,7 +115,7 @@ export function checkForSession(protocol, targetModules, durationMinutes) {
 export function rigTestBlocked({ result, ttl, sounds = [], loggedIn, scheduled = [] }) {
   const busy = (m) => m.status === "RECORDING";
   const off = (m) => m.online === false;
-  const hasTtl = (result?.edges?.length ?? 0) > 0;
+  const hasTtl = (result?.edges?.length ?? 0) > 0 || (result?.leds?.length ?? 0) > 0;
   const hasSound = (result?.cues?.length ?? 0) > 0;
   if (!loggedIn) return "Sign in as admin to run a test.";
   if (!result || (!hasTtl && !hasSound)) return "Add some steps first.";
@@ -88,6 +125,8 @@ export function rigTestBlocked({ result, ttl, sounds = [], loggedIn, scheduled =
     if (busy(ttl)) return "Recording: the TTL module is busy.";
     if (off(ttl)) return "The TTL module is offline.";
     if (result.pins.some((p) => !scheduled.includes(p))) return "Set the lines it uses to Protocol output first (TTL card, Pins tab).";
+    const strips = ledCounts(ledStripsOf(ttl));
+    if ((result.strips ?? []).some((s) => !(s in strips))) return "Set up the LED strips it uses first (TTL card, LED strips tab).";
   }
   if (hasSound) {
     if (!sounds.length) return "No sound module connected for the sound steps.";

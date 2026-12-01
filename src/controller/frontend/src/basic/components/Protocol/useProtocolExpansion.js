@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { cueEnd, expand, highSpans } from "../../utils/sessionProtocol";
+import { cueEnd, expand, highSpans, ledRange, ledRgb } from "../../utils/sessionProtocol";
 import { pinLabel } from "./pinNames";
 
 // Expand a protocol for the designer and previews: its TTL part against one
@@ -20,15 +20,55 @@ export function mergeResults(ttl, sound) {
     warnings: uniq([...ttl.warnings, ...sound.warnings]),
     edges: ttl.edges,
     cues: sound.cues,
+    leds: ttl.leds ?? [],
     pins: ttl.pins,
     outputs: sound.outputs,
+    strips: ttl.strips ?? [],
     endState: ttl.endState,
     durationS: Math.max(ttl.durationS, sound.durationS),
   };
 }
 
-/** Timeline rows and bars for a result: one row per pin, one per sound output. */
-export function timelineOf(result, { pins = [], pinConfigs = null, soundModule = null } = {}) {
+/** An LED strip's timeline row: its label, else its name. */
+export function ledRow(name, strip) {
+  const label = strip?.label || name;
+  const count = Number.isInteger(strip?.count) ? `${strip.count} LEDs` : null;
+  return { key: `led:${name}`, label, sublabel: ["LED strip", label !== name ? name : null, count].filter(Boolean).join(" · ") };
+}
+
+/** Bars for LED cues: each lit range from its step to its duration's end,
+ *  or (no duration) to the next step that changes any of those LEDs;
+ *  filled with the colour it shows. Offs (a duration's end) draw nothing. */
+export function ledSpans(leds, { durationS = 0, endState = "all_inactive" } = {}) {
+  const spans = [];
+  const overlaps = (a, b) => a.first <= (b.last ?? Infinity) && b.first <= (a.last ?? Infinity);
+  leds.forEach((c, i) => {
+    if (c.off) return;
+    let end = c.until_s;
+    if (end === null) {
+      const next = leds.slice(i + 1).find((d) => d.strip === c.strip && d.t_s > c.t_s + 1e-9 && overlaps(c, d));
+      end = next ? next.t_s : (endState === "all_inactive" ? durationS : null);
+    }
+    const [r, g, b] = ledRgb(c);
+    const dark = r + g + b === 0;
+    spans.push({
+      row: `led:${c.strip}`,
+      start: c.t_s,
+      end: end !== null && end <= c.t_s ? c.t_s + 1e-3 : end,
+      color: `rgb(${r}, ${g}, ${b})`,
+      label: `${dark ? "Off" : c.color}${!dark && c.brightness < 1 ? ` at ${Math.round(c.brightness * 100)} %` : ""}, ${ledRange(c.first, c.last)} (step ${c.step})`,
+      step: c.step,
+    });
+  });
+  return spans;
+}
+
+/** Timeline rows and bars for a result: one row per pin, one per sound
+ *  output, one per LED strip. strips: the TTL module's LED strips
+ *  ({name: {count, label}}; protocolModules.ledStripsOf); stripRows: the
+ *  strips that always get a row (used ones get one anyway). */
+export function timelineOf(result, { pins = [], pinConfigs = null, soundModule = null, strips = null,
+  stripRows = [] } = {}) {
   if (!result) return { rows: [], spans: [] };
   const pinRows = [...new Set([...pins, ...(result.pins ?? [])])].sort((a, b) => a - b).map((p) => {
     const label = pinLabel(pinConfigs, p);
@@ -54,8 +94,11 @@ export function timelineOf(result, { pins = [], pinConfigs = null, soundModule =
     label: `${c.file} (step ${c.step})${c.length_s === null ? ", length unknown" : ""}`,
     step: c.step,
   }));
-  const spans = [...edgeSpans, ...cueSpans];
-  return { rows: [...pinRows, ...soundRows], spans, bands: trialBands(spans) };
+  const ledRows = [...new Set([...stripRows, ...(result.strips ?? [])])].sort()
+    .map((n) => ledRow(n, strips?.[n]));
+  const stripSpans = ledSpans(result.leds ?? [], result);
+  const spans = [...edgeSpans, ...cueSpans, ...stripSpans];
+  return { rows: [...pinRows, ...ledRows, ...soundRows], spans, bands: trialBands(spans) };
 }
 
 /** One band per trial of a repeat: steps "<block>.<trial>.<step>" grouped by
@@ -80,9 +123,11 @@ export function trialBands(spans) {
 // scheduledPins null: check the design only, any pin allowed.
 // rowPins: the pins that always get a timeline row (default: all of
 // scheduledPins, which here means every pin steps may use); used pins get one
-// anyway.
+// anyway. ledStrips: the TTL module's LED strips ({name: {count, label,
+// open}}, protocolModules.ledStripsOf), checked against when given;
+// stripRows: strips that always get a row.
 export default function useProtocolExpansion(protocol, scheduledPins, pinConfigs, moduleId, soundModules = [],
-  rowPins = null) {
+  rowPins = null, ledStrips = null, stripRows = null) {
   // Keyed on the contents: callers pass a fresh array every render.
   const pinsKey = [...(scheduledPins ?? [])].sort((a, b) => a - b).join(",");
   const pins = useMemo(() => (pinsKey ? pinsKey.split(",").map(Number) : []), [pinsKey]);
@@ -93,23 +138,31 @@ export default function useProtocolExpansion(protocol, scheduledPins, pinConfigs
     return list.length === 1 ? list[0] : null;
   }, [soundKey]);
 
+  const stripsKey = ledStrips ? JSON.stringify(ledStrips) : null;
+  const strips = useMemo(() => (stripsKey ? JSON.parse(stripsKey) : null), [stripsKey]);
   const result = useMemo(() => {
     if (!protocol) return null;
-    const ttl = expand(protocol, { moduleId, moduleType: "ttl", allowedPins: anyPin ? null : pins });
+    // Every strip not known to be broken may be driven (ledCounts).
+    const counts = strips ? Object.fromEntries(Object.entries(strips)
+      .filter(([, s]) => s.open !== false).map(([n, s]) => [n, s.count ?? null])) : null;
+    const ttl = expand(protocol, { moduleId, moduleType: "ttl", allowedPins: anyPin ? null : pins,
+      ledStrips: counts });
     const sound = expand(protocol, {
       moduleType: "sound", moduleId: soundModule?.id ?? null,
       soundFiles: soundModule?.files ?? null, outputs: soundModule?.outputs ?? null,
       stretchable: soundModule?.recipes ?? null,
     });
     return mergeResults(ttl, sound);
-  }, [protocol, moduleId, pins, anyPin, soundModule]);
+  }, [protocol, moduleId, pins, anyPin, soundModule, strips]);
 
   const rowKey = rowPins ? [...rowPins].sort((a, b) => a - b).join(",") : null;
+  const stripRowKey = JSON.stringify(stripRows ?? []);
   const { rows, spans, bands } = useMemo(
     () => timelineOf(result, {
       pins: rowKey === null ? pins : rowKey ? rowKey.split(",").map(Number) : [], pinConfigs, soundModule,
+      strips, stripRows: JSON.parse(stripRowKey),
     }),
-    [result, pins, rowKey, pinConfigs, soundModule]);
+    [result, pins, rowKey, pinConfigs, soundModule, strips, stripRowKey]);
 
   return { pins, result, rows, spans, bands, soundModule };
 }

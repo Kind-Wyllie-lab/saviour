@@ -1,0 +1,286 @@
+"""
+LED strips on the TTL module (plans/ttl-led-strip.md): the SPI encoding in
+led_strip.py, opening strips from config, and the protocol's ``leds`` steps
+run on mock strips beside the pin edges.
+"""
+
+import json
+import threading
+import time
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.modules.tests.test_ttl_module import _make_ttl, _output_pin, _proto
+from src.modules.variants.ttl import led_strip as ls
+from src.modules.variants.ttl import ttl_module
+
+# ---------------------------------------------------------------------------
+# led_strip.py
+# ---------------------------------------------------------------------------
+
+
+class TestEncode:
+    def test_bit_patterns_and_framing(self):
+        data = ls.encode([(0, 255, 0)], "GRB")   # G first: 0xFF, then R, B: 0x00
+        body = data[1:-len(ls._TAIL)]
+        assert data[0] == 0 and data[-len(ls._TAIL):] == bytes(len(ls._TAIL))
+        assert body[:4] == bytes([0xCC] * 4)     # 1 bits: 1100 1100
+        assert body[4:] == bytes([0x88] * 8)     # 0 bits: 1000 1000
+        assert len(data) == 1 + 12 + len(ls._TAIL)
+
+    def test_tail_is_past_the_newer_latch_time(self):
+        assert len(ls._TAIL) * 8 / ls.SPI_HZ > 280e-6
+
+    @pytest.mark.parametrize("order", ls.ORDERS)
+    def test_round_trip_in_every_order(self, order):
+        px = [(1, 2, 3), (255, 0, 128), (17, 34, 51)]
+        assert ls.decode(ls.encode(px, order), order) == px
+
+    def test_validate_config(self):
+        assert ls.validate_config("a", {"bus": "spi0", "count": 60}) == []
+        problems = ls.validate_config("a", {"bus": "spi9", "count": 0, "order": "XYZ"})
+        assert len(problems) == 3
+        assert ls.validate_config("a", "nope")
+
+    def test_every_bus_claims_its_data_pin(self):
+        for bus in ls.BUSES.values():
+            assert bus["data_gpio"] in bus["claims"]
+
+
+class TestLedStrip:
+    def test_set_show_and_lit(self):
+        st = ls.LedStrip("a", {"bus": "spi0", "count": 5, "mock": True})
+        st.set(2, 3, (10, 20, 30))
+        ts = st.show()
+        assert st.lit() == 2 and ts == st.last_shown_ns
+        assert ls.decode(st.driver.frames[-1][1]) == [
+            (0, 0, 0), (10, 20, 30), (10, 20, 30), (0, 0, 0), (0, 0, 0)]
+        st.set(4, None, (1, 1, 1))
+        assert st.pixels[3:] == [(1, 1, 1), (1, 1, 1)]
+
+    def test_frame_too_big_for_one_transfer_is_refused(self):
+        drv = ls.MockDriver()
+        drv.bufsiz = 100
+        with pytest.raises(ValueError, match=r"spidev\.bufsiz"):
+            ls.LedStrip("a", {"bus": "spi0", "count": 60}, driver=drv)
+        assert drv.closed
+
+
+# ---------------------------------------------------------------------------
+# The TTL module
+# ---------------------------------------------------------------------------
+
+STRIPS = {"left": {"bus": "spi0", "count": 10, "mock": True},
+          "right": {"bus": "spi3", "count": 4, "mock": True, "label": "Right cue"}}
+
+
+def _ttl_with_strips(tmp_path, strips=STRIPS, pins=(17,), protocol=None, start_at=None):
+    pin_objs = [_output_pin(p) for p in pins]
+    m = _make_ttl(
+        pin_configs={p: {"mode": "scheduled"} for p in pins},
+        output_pins=pin_objs, scheduled_pins=list(pins),
+        _protocol_thread=None, _protocol_stop=threading.Event(),
+        _protocol_status={"running": False}, _protocol_error=None,
+        module_id="ttl_test", led_strips={}, _led_strip_errors={},
+        _led_test_stop=threading.Event(),
+    )
+    values = {"ttl.active_logic": "active_high", "ttl.led_strips": strips}
+    m.config.get.side_effect = lambda k, d=None: values.get(k, d)
+    m._open_led_strips()
+    rec = tmp_path / "recordings" / "pending"
+    rec.mkdir(parents=True, exist_ok=True)
+    m.facade.get_recording_folder.return_value = str(rec)
+    m.facade.get_current_session_name.return_value = "sessA"
+    m.recording = MagicMock()
+    m.recording.recording_intended_start_at = start_at
+    m.recording.recording_start_time = start_at or time.time()
+    m.recording.session_protocol = protocol
+    m.recording.session_protocol_start_at = None
+    csv_path = rec / "sessA_ttl_test_(0_20261201-120000).csv"
+    m._open_ttl_file(str(csv_path))
+    m.is_recording = True
+    return m, pin_objs, csv_path
+
+
+def _led_rows(csv_path):
+    path = csv_path.with_name(csv_path.stem + "_leds.csv")
+    lines = path.read_text().splitlines()
+    assert lines[0].startswith("Timestamp_nanoseconds,strip,first,last,r,g,b")
+    return [line.split(",") for line in lines[1:]]
+
+
+class TestOpenStrips:
+    def test_mock_strips_open_off_and_are_reported(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        assert set(m.led_strips) == {"left", "right"}
+        assert m._led_strip_errors == {}
+        assert m._check_led_strips()[0] is True
+        assert m._led_strip_counts() == {"left": 10, "right": 4}
+        # opened all off
+        assert ls.decode(m.led_strips["left"].driver.frames[-1][1]) == [(0, 0, 0)] * 10
+        reported = [c for c in m.config.set.call_args_list
+                    if c.args[0] == "led_strip_status"][-1]
+        assert reported.kwargs == {"persist": False}
+        assert reported.args[1]["strips"]["right"]["data_gpio"] == 6
+
+    def test_bus_pins_used_as_ttl_pins_refuse_the_strip(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, pins=(10, 17))
+        assert "left" not in m.led_strips and "right" in m.led_strips
+        assert "GPIO 10 is a TTL pin" in m._led_strip_errors["left"]
+        ok, msg = m._check_led_strips()
+        assert not ok and "left" in msg
+
+    def test_one_bus_per_strip(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips={
+            "a": {"bus": "spi0", "count": 3, "mock": True},
+            "b": {"bus": "spi0", "count": 3, "mock": True}})
+        assert list(m.led_strips) == ["a"]
+        assert "already used" in m._led_strip_errors["b"]
+
+    def test_missing_spi_device_names_the_overlay(self, tmp_path):
+        with patch.object(ttl_module.os.path, "exists", return_value=False):
+            m, _, _ = _ttl_with_strips(tmp_path, strips={
+                "a": {"bus": "spi1", "count": 3}})
+        assert m.led_strips == {}
+        assert "dtoverlay=spi1-1cs" in m._led_strip_errors["a"]
+
+    def test_led_csv_opens_with_the_ttl_one_and_rotates(self, tmp_path):
+        m, _, csv_path = _ttl_with_strips(tmp_path)
+        led_csv = str(csv_path.with_name(csv_path.stem + "_leds.csv"))
+        assert m.current_led_filename == led_csv
+        m.facade.add_session_file.assert_any_call(led_csv)
+        m.current_ttl_events_filename = str(csv_path)
+        m._get_ttl_filename = MagicMock(return_value=str(tmp_path / "next.csv"))
+        m._start_next_recording_segment()
+        m.facade.stage_file_for_export.assert_any_call(led_csv)
+        assert m.current_led_filename == str(tmp_path / "next_leds.csv")
+
+
+class TestLedProtocol:
+    def _run(self, m, csv_path, timeout=3.0):
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        m._protocol_thread.join(timeout)
+        assert not m._protocol_thread.is_alive()
+
+    def test_cues_shown_on_time_beside_the_edges(self, tmp_path):
+        t0 = time.time() + 0.05
+        m, pins, csv_path = _ttl_with_strips(tmp_path, protocol=_proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.05}},
+            {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000",
+                                                     "last": 3, "duration_s": 0.1}},
+            {"at_s": 0.05, "action": "leds", "params": {"strips": ["left", "right"],
+                                                        "color": "#0000ff", "first": 4,
+                                                        "brightness": 0.5}},
+        ), start_at=t0)
+        self._run(m, csv_path)
+        rows = _led_rows(csv_path)
+        # (strip, first, last, r, g, b, source)
+        got = [(r[1], r[2], r[3], r[4], r[5], r[6], r[8]) for r in rows]
+        assert got[:4] == [
+            ("left", "1", "3", "255", "0", "0", "protocol"),
+            ("left", "4", "10", "0", "0", "128", "protocol"),
+            ("right", "4", "4", "0", "0", "128", "protocol"),
+            ("left", "1", "3", "0", "0", "0", "protocol off"),
+        ]
+        planned = [0, 0.05, 0.05, 0.1]
+        for row, t in zip(rows, planned):
+            late = int(row[0]) / 1e9 - (t0 + t)
+            assert -0.0005 < late < 0.02
+            assert float(row[9]) == pytest.approx(late * 1000, abs=0.01)
+        # all_inactive: both strips off at the end, logged
+        assert [r[8] for r in rows[4:]] == ["protocol end", "protocol end"]
+        assert m.led_strips["left"].lit() == 0 and m.led_strips["right"].lit() == 0
+        st = m.protocol_status()
+        assert st["finished"] and st["led_fired"] == 4 and st["fired"] == 2
+        record = json.loads(csv_path.with_name(csv_path.stem + "_protocol.json")
+                            .read_text())
+        assert len(record["led_cues"]) == 4
+        assert record["led_strips"]["right"]["label"] == "Right cue"
+
+    def test_hold_end_state_leaves_them_lit_until_the_recording_stops(self, tmp_path):
+        m, _, csv_path = _ttl_with_strips(tmp_path, protocol=_proto(
+            {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#00ff00"}},
+            end_state="hold"), start_at=time.time())
+        self._run(m, csv_path)
+        assert m.led_strips["left"].lit() == 10
+        m._leds_all_off("recording stopped")
+        assert m.led_strips["left"].lit() == 0
+        assert _led_rows(csv_path)[-1][8] == "recording stopped"
+
+    def test_stop_mid_protocol_turns_them_off(self, tmp_path):
+        m, _, csv_path = _ttl_with_strips(tmp_path, protocol=_proto(
+            {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ffffff"}},
+            {"at_s": 30, "action": "leds", "params": {"strip": "left", "color": "#ff0000"}},
+            end_state="hold"), start_at=time.time())
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        deadline = time.time() + 2
+        while m.led_strips["left"].lit() == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        m._stop_protocol()
+        assert not m._protocol_thread or not m._protocol_thread.is_alive()
+        assert m.led_strips["left"].lit() == 0
+        assert _led_rows(csv_path)[-1][8] == "protocol stopped"
+        assert not m.protocol_status()["finished"]
+
+    def test_unknown_strip_refuses_the_protocol(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, protocol=_proto(
+            {"at_s": 0, "action": "leds", "params": {"strip": "middle", "color": "#ffffff"}}))
+        exp = m._expand_protocol()
+        assert not exp.ok and "no LED strip 'middle'" in exp.errors[0]
+
+    def test_resume_restores_the_strips(self, tmp_path):
+        t0 = time.time() - 10
+        m, _, csv_path = _ttl_with_strips(tmp_path, protocol=_proto(
+            {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#ff0000",
+                                                     "last": 2}},
+            {"at_s": 2, "action": "leds", "params": {"strip": "left", "color": "#00ff00",
+                                                     "first": 2, "last": 2}},
+            {"at_s": 10.6, "action": "leds", "params": {"strip": "left", "color": "#0000ff",
+                                                        "first": 5, "last": 5}},
+            end_state="hold"))
+        m.recording.session_protocol_start_at = t0   # a re-arm 10 s in
+        self._run(m, csv_path)
+        assert m.protocol_status()["resumed"]
+        assert m.protocol_status()["led_missed"] == 2
+        px = m.led_strips["left"].pixels
+        assert px[0] == (255, 0, 0) and px[1] == (0, 255, 0) and px[4] == (0, 0, 255)
+        assert _led_rows(csv_path)[0][8] == "protocol resume"
+
+    def test_bench_test_of_an_led_only_protocol(self, tmp_path):
+        m, _, csv_path = _ttl_with_strips(tmp_path)
+        m.is_recording = False
+        r = m.test_protocol(_proto(
+            {"at_s": 0, "action": "leds", "params": {"strip": "right", "color": "#ffffff",
+                                                     "duration_s": 0.05}}))
+        assert r["result"] == "success" and r["led_cues"] == 2 and r["strips"] == ["right"]
+        m._protocol_thread.join(3)
+        statuses = [c.args[0] for c in m.facade.send_status.call_args_list
+                    if c.args and c.args[0].get("type") == "ttl_protocol_test"]
+        assert [s["state"] for s in statuses] == ["running", "finished"]
+        assert statuses[-1]["led_fired"] == 2
+        assert _led_rows(csv_path) == []     # a bench test logs nothing
+
+
+class TestTestLedStrip:
+    def test_lights_then_turns_off(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        m.is_recording = False
+        r = m.test_led_strip("left", color="#ff8000", brightness=0.5, seconds=0.05)
+        assert r["result"] == "success" and r["rgb"] == [128, 64, 0]
+        assert m.led_strips["left"].lit() == 10
+        m._led_test_thread.join(2)
+        assert m.led_strips["left"].lit() == 0
+
+    def test_refusals(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        assert m.test_led_strip("left")["result"] == "error"      # recording
+        m.is_recording = False
+        assert "middle" in m.test_led_strip("middle")["message"]
+        assert "#rrggbb" in m.test_led_strip("left", color="red")["message"]
+
+    def test_status_command(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, pins=(10,))
+        r = m.led_strip_status()
+        assert list(r["strips"]) == ["right"] and "left" in r["errors"]
+        assert r["buses"]["spi0"]["data_gpio"] == 10

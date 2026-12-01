@@ -742,6 +742,7 @@ const ROUTER = {
         r.holdUntil = t + APA_LEASE_MS;
         break;
       case "deactivate_shock": r.shockActivated = false; r.pulseOnUntil = 0; break;
+      case "test_led_strip": break; // the strips are simulated: nothing to light
       case "start_motor": r.rotating = true; break;
       case "stop_motor": r.rotating = false; break;
       case "reset_pulse_counter": if (!r.shockActivated) { r.attempted = 0; r.delivered = 0; } break;

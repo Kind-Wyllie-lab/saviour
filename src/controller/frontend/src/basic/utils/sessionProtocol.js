@@ -9,11 +9,14 @@
 export const SUPPORTED_VERSION = 1;
 export const END_STATES = ["all_inactive", "hold"];
 export const TTL_ACTIONS = ["set", "pulse", "train", "square"];
+export const LED_ACTIONS = ["leds"];
 export const SOUND_ACTIONS = ["play"];
-export const ACTIONS = [...TTL_ACTIONS, ...SOUND_ACTIONS];
+export const ACTIONS = [...TTL_ACTIONS, ...LED_ACTIONS, ...SOUND_ACTIONS];
 export const MODULE_TYPES = ["ttl", "sound"];
+// LED strips hang off the TTL module.
 export const ACTION_TYPE = Object.fromEntries([
-  ...TTL_ACTIONS.map((a) => [a, "ttl"]), ...SOUND_ACTIONS.map((a) => [a, "sound"])]);
+  ...TTL_ACTIONS.map((a) => [a, "ttl"]), ...LED_ACTIONS.map((a) => [a, "ttl"]),
+  ...SOUND_ACTIONS.map((a) => [a, "sound"])]);
 export const MAX_VOLUME = 4.0;
 export const LATE_THRESHOLD_S = 0.005;
 export const MIN_WIDTH_S = 0.005;
@@ -142,30 +145,91 @@ function soundFile(value, where, errors, soundFiles) {
   return value;
 }
 
+// A leds step's strips: `strip` (one) or `strips` (a list).
+function stripsOf(params, where, errors, ledStrips) {
+  let names;
+  if ("strips" in params) {
+    if ("strip" in params) {
+      errors.push(`step ${where}: give strip or strips, not both`);
+      return null;
+    }
+    names = params.strips;
+    if (!Array.isArray(names) || names.length === 0) {
+      errors.push(`step ${where}: strips must be a non-empty list of LED strip names (got ${show(names)})`);
+      return null;
+    }
+  } else {
+    names = [params.strip];
+  }
+  const out = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name.trim()) {
+      errors.push(`step ${where}: strip must be an LED strip name (got ${show(name)})`);
+      return null;
+    }
+    if (ledStrips && !Object.prototype.hasOwnProperty.call(ledStrips, name)) {
+      const have = Object.keys(ledStrips).sort().join(", ") || "none";
+      errors.push(`step ${where}: no LED strip ${show(name)} on this module (strips: ${have})`);
+      return null;
+    }
+    if (out.includes(name)) {
+      errors.push(`step ${where}: strip ${show(name)} is listed twice`);
+      return null;
+    }
+    out.push(name);
+  }
+  return out;
+}
+
+function colorOf(value, where, errors) {
+  if (typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/.test(value)) {
+    errors.push(`step ${where}: color must be #rrggbb (got ${show(value)})`);
+    return null;
+  }
+  return value.toLowerCase();
+}
+
+/** "LEDs 3-10", "LEDs 3-end", "all LEDs": how errors name a range. */
+export function ledRange(first, last) {
+  if (first === 1 && last === null) return "all LEDs";
+  if (last === null) return `LEDs ${first}-end`;
+  return first === last ? `LED ${first}` : `LEDs ${first}-${last}`;
+}
+
+/** An LED cue's color with brightness applied: [r, g, b], 0-255. */
+export function ledRgb(c) {
+  const b = c.off ? 0 : c.brightness;
+  return [1, 3, 5].map((i) => Math.floor(parseInt(c.color.slice(i, i + 2), 16) * b + 0.5));
+}
+
 export const cueEnd = (c) => c.t_s + (c.length_s ?? 0);
 
 /**
  * Expand a protocol into time-ordered edges (TTL) and cues (sound) and
  * validate it. Options as in Python: moduleType ("ttl" | "sound" | null),
  * allowedPins, soundFiles ({name: length_s | null}), outputs, stretchable
- * (built sounds rendered at the step's duration_s: not capped by the file).
+ * (built sounds rendered at the step's duration_s: not capped by the file),
+ * ledStrips ({name: count | null}: the TTL module's LED strips).
  * Returns { edges: [{t_s, pin, level, step, action}],
  *           cues: [{t_s, output, file, volume, duration_s, length_s, step, action}],
- *           errors, warnings, endState, ok, durationS, pins, outputs }.
+ *           leds: [{t_s, strip, first, last, color, brightness, step, action, off, until_s}],
+ *           errors, warnings, endState, ok, durationS, pins, outputs, strips }.
  */
 export function expand(protocol, { moduleId = null, allowedPins = null, moduleType = null,
-  soundFiles = null, outputs = null, stretchable = null } = {}) {
-  const out = { edges: [], cues: [], errors: [], warnings: [], endState: "all_inactive" };
+  soundFiles = null, outputs = null, stretchable = null, ledStrips = null } = {}) {
+  const out = { edges: [], cues: [], leds: [], errors: [], warnings: [], endState: "all_inactive" };
   const { errors, warnings } = out;
   const finish = (complete = false) => {
     const lastEdge = out.edges.length ? out.edges[out.edges.length - 1].t_s : 0;
-    out.durationS = Math.max(lastEdge, ...out.cues.map(cueEnd), 0);
+    const lastLed = out.leds.length ? out.leds[out.leds.length - 1].t_s : 0;
+    out.durationS = Math.max(lastEdge, lastLed, ...out.cues.map(cueEnd), 0);
     if (complete && out.declaredS && out.durationS > out.declaredS + 1e-9) {
       warnings.push(`steps run until ${out.durationS.toFixed(3)} s, past the protocol's duration (${fmtG(out.declaredS)} s)`);
     }
     out.ok = errors.length === 0;
     out.pins = [...new Set(out.edges.map((e) => e.pin))].sort((a, b) => a - b);
     out.outputs = [...new Set(out.cues.map((c) => c.output))].sort((a, b) => a - b);
+    out.strips = [...new Set(out.leds.map((c) => c.strip))].sort();
     return out;
   };
   const allowed = allowedPins ? new Set(allowedPins) : null;
@@ -211,6 +275,8 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
   const rng = mulberry32(seed);
   const edges = [];
   const cues = [];
+  const leds = [];
+  const total = () => edges.length + cues.length + leds.length;
   let capped = false;
 
   // owner: the module a containing repeat names (null = any). Same rule as
@@ -218,7 +284,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
   const walk = (block, offset, prefix, owner = null) => {
     for (let i = 0; i < block.length; i++) {
       const where = `${prefix}${i}`;
-      if (edges.length + cues.length > MAX_EDGES) return;
+      if (total() > MAX_EDGES) return;
       const step = block[i];
       if (!step || typeof step !== "object" || Array.isArray(step)) {
         errors.push(`step ${where}: must be an object`);
@@ -278,7 +344,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
             for (let k = 0; k < times; k++) {
               if (k > 0) start += gaps[k - 1];
               walk(inner, start, `${where}.${k}.`, mod);
-              if (edges.length + cues.length > MAX_EDGES) return;
+              if (total() > MAX_EDGES) return;
             }
             continue;
           }
@@ -287,7 +353,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
           draws.sort((a, b) => a - b);
           for (let k = 0; k < times; k++) {
             walk(inner, t0 + draws[k] + k * gap, `${where}.${k}.`, mod);
-            if (edges.length + cues.length > MAX_EDGES) return;
+            if (total() > MAX_EDGES) return;
           }
           continue;
         }
@@ -311,13 +377,13 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
         for (let k = 0; k < times; k++) {
           if (k > 0) start += every + (hi > 0 ? rng.uniform(lo, hi) : 0);
           walk(inner, start, `${where}.${k}.`, mod);
-          if (edges.length + cues.length > MAX_EDGES) return;
+          if (total() > MAX_EDGES) return;
         }
         continue;
       }
 
       if (!ACTIONS.includes(action)) {
-        errors.push(`step ${where}: unknown action ${show(action)} (TTL: ${TTL_ACTIONS.join(", ")}; sound: ${SOUND_ACTIONS.join(", ")}; repeat)`);
+        errors.push(`step ${where}: unknown action ${show(action)} (TTL: ${TTL_ACTIONS.join(", ")}; LED strip: ${LED_ACTIONS.join(", ")}; sound: ${SOUND_ACTIONS.join(", ")}; repeat)`);
         continue;
       }
       const params = step.params;
@@ -356,6 +422,51 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
         const lengths = [cut, fileLen].filter((x) => x !== null);
         cues.push({ t_s: t0, output, file: name, volume, duration_s: cut,
           length_s: lengths.length ? Math.min(...lengths) : null, step: where, action });
+        continue;
+      }
+      if (action === "leds") {
+        const strips = stripsOf(params, where, errors, ledStrips);
+        const color = colorOf(params.color, where, errors);
+        let brightness = num(params.brightness ?? 1, "brightness", where, errors, { minimum: 0 });
+        if (brightness !== null && brightness > 1) {
+          errors.push(`step ${where}: brightness must be at most 1 (got ${fmtG(brightness)})`);
+          brightness = null;
+        }
+        const first = int(params.first ?? 1, "first", where, errors, 1);
+        let last = params.last ?? null;
+        if (last !== null) {
+          last = int(last, "last", where, errors, 1);
+          if (last === null) continue;
+          if (first !== null && last < first) {
+            errors.push(`step ${where}: last (${last}) is before first (${first})`);
+            continue;
+          }
+        }
+        let hold = params.duration_s ?? 0;
+        if (hold !== 0) {
+          hold = num(hold, "duration_s", where, errors, { minimum: 0 });
+          if (hold === null) continue;
+          if (hold > 0 && hold < MIN_WIDTH_S) {
+            warnings.push(`step ${where}: duration_s ${hold} is below ${MIN_WIDTH_S} s; timing may not hold`);
+          }
+        }
+        if (strips === null || color === null || brightness === null || first === null) continue;
+        for (const strip of strips) {
+          let count = ledStrips ? ledStrips[strip] : null;
+          if (!isInt(count)) count = null;
+          if (count !== null && (first > count || (last !== null && last > count))) {
+            errors.push(`step ${where}: strip ${show(strip)} has ${count} LEDs (${ledRange(first, last)} asked for)`);
+            continue;
+          }
+          const end = last !== null ? last : count;
+          const until = hold > 0 ? t0 + hold : null;
+          leds.push({ t_s: t0, strip, first, last: end, color, brightness, step: where, action,
+            off: false, until_s: until });
+          if (until !== null) {
+            leds.push({ t_s: until, strip, first, last: end, color: "#000000", brightness: 0,
+              step: where, action, off: true, until_s: null });
+          }
+        }
         continue;
       }
       const pins = pinsOf(params, where, errors, allowed);
@@ -429,7 +540,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
         if (width < MIN_WIDTH_S) {
           warnings.push(`step ${where}: width_s ${width} is below ${MIN_WIDTH_S} s; timing may not hold`);
         }
-        if (2 * count * pins.length + edges.length + cues.length > MAX_EDGES) {
+        if (2 * count * pins.length + total() > MAX_EDGES) {
           errors.push(`step ${where}: too many edges (limit ${MAX_EDGES})`);
           capped = true;
           return;
@@ -447,7 +558,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
 
   walk(steps, 0, "");
   if (capped) return finish();
-  if (edges.length + cues.length > MAX_EDGES) {
+  if (total() > MAX_EDGES) {
     errors.push(`protocol expands to more than ${MAX_EDGES} edges`);
     return finish();
   }
@@ -463,6 +574,26 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
     lastOn.set(c.output, c);
   }
   out.cues = cues;
+
+  // LED strips: see src/shared/session_protocol.py (offs first at a tie).
+  leds.sort((a, b) => (a.t_s - b.t_s) || ((a.off ? 0 : 1) - (b.off ? 0 : 1)));
+  const held = new Map();
+  for (const c of leds) {
+    const active = (held.get(c.strip) ?? []).filter((h) => h.until_s > c.t_s + 1e-9);
+    if (!c.off) {
+      for (const h of active) {
+        const hiH = h.last === null ? Infinity : h.last;
+        const hiC = c.last === null ? Infinity : c.last;
+        if (h.first <= hiC && c.first <= hiH) {
+          errors.push(`step ${c.step}: step ${h.step} holds ${ledRange(h.first, h.last)} of strip ${show(c.strip)} lit until ${h.until_s.toFixed(3)} s, past ${c.t_s.toFixed(3)} s; steps overlap`);
+          break;
+        }
+      }
+      if (c.until_s !== null) active.push(c);
+    }
+    held.set(c.strip, active);
+  }
+  out.leds = leds;
 
   // Same tie rule as Python: falling before rising at the same instant. A
   // stable sort keeps listing order otherwise, as Python's sort does.

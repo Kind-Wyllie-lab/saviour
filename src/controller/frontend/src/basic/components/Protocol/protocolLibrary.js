@@ -63,9 +63,13 @@ const TTL_ACTIONS = new Set(["set", "pulse", "train", "square"]);
 const intList = (xs) => [...new Set((Array.isArray(xs) ? xs : []).map(Number).filter(Number.isInteger))]
   .sort((x, y) => x - y);
 
+const nameList = (xs) => [...new Set((Array.isArray(xs) ? xs : [])
+  .filter((x) => typeof x === "string" && x.trim()))].sort();
+
 /** Steps as the designer edits them: each on one line. A TTL step that
- *  drives several pins at once (params.pins) becomes one step per pin at the
- *  same time, which runs identically. */
+ *  drives several pins at once (params.pins), or an LED step on several
+ *  strips (params.strips), becomes one step per pin / strip at the same
+ *  time, which runs identically. */
 function splitPins(steps) {
   return (Array.isArray(steps) ? steps : []).flatMap((s) => {
     if (s && s.action === "repeat") return [{ ...s, steps: splitPins(s.steps) }];
@@ -73,31 +77,41 @@ function splitPins(steps) {
       const { pins, ...rest } = s.params;
       return pins.length ? pins.map((pin) => ({ ...s, params: { pin, ...rest } })) : [s];
     }
+    if (s && s.action === "leds" && Array.isArray(s.params?.strips)) {
+      const { strips, ...rest } = s.params;
+      return strips.length ? strips.map((strip) => ({ ...s, params: { strip, ...rest } })) : [s];
+    }
     return [s];
   });
 }
 
-/** The lines and sound outputs a protocol's steps use: {ttl, sound}. */
+/** The lines, sound outputs and LED strips a protocol's steps use:
+ *  {ttl, sound, leds}. */
 export function usedOutputs(steps) {
   const ttl = [];
   const sound = [];
+  const leds = [];
   const walk = (list) => (Array.isArray(list) ? list : []).forEach((s) => {
     if (!s) return;
     if (s.action === "repeat") walk(s.steps);
     else if (s.action === "play") sound.push(Number(s.params?.output) || 1);
-    else if (TTL_ACTIONS.has(s.action)) {
+    else if (s.action === "leds") {
+      const p = s.params ?? {};
+      (Array.isArray(p.strips) ? p.strips : [p.strip]).forEach((x) => leds.push(x));
+    } else if (TTL_ACTIONS.has(s.action)) {
       const p = s.params ?? {};
       (Array.isArray(p.pins) ? p.pins : [p.pin]).forEach((x) => ttl.push(x));
     }
   });
   walk(steps);
-  return { ttl: intList(ttl), sound: intList(sound) };
+  return { ttl: intList(ttl), sound: intList(sound), leds: nameList(leds) };
 }
 
 /** A protocol as the designer edits it: steps one line each, and
- *  `outputs` ({ttl: [pins], sound: [outputs]}: the lines and sound outputs
- *  it uses, its rows) always present, at least what the steps use. The
- *  modules ignore `outputs`; it is what the protocol needs from the rig. */
+ *  `outputs` ({ttl: [pins], sound: [outputs], leds: [strip names]}: the
+ *  lines, sound outputs and LED strips it uses, its rows) always present, at
+ *  least what the steps use. The modules ignore `outputs`; it is what the
+ *  protocol needs from the rig. */
 export function normaliseProtocol(p) {
   if (!p || typeof p !== "object") return p;
   const steps = splitPins(p.steps);
@@ -106,7 +120,11 @@ export function normaliseProtocol(p) {
   return {
     ...p,
     steps,
-    outputs: { ttl: intList([...intList(o.ttl), ...used.ttl]), sound: intList([...intList(o.sound), ...used.sound]) },
+    outputs: {
+      ttl: intList([...intList(o.ttl), ...used.ttl]),
+      sound: intList([...intList(o.sound), ...used.sound]),
+      leds: nameList([...nameList(o.leds), ...used.leds]),
+    },
   };
 }
 
@@ -123,7 +141,7 @@ export function sameProtocol(a, b) {
 
 // New protocols draw new random times for every session (seed_mode);
 // older ones without the key keep their fixed pattern.
-export const EMPTY_PROTOCOL = { version: 1, seed: 1, seed_mode: "per_session", end_state: "all_inactive", steps: [], outputs: { ttl: [], sound: [] } };
+export const EMPTY_PROTOCOL = { version: 1, seed: 1, seed_mode: "per_session", end_state: "all_inactive", steps: [], outputs: { ttl: [], sound: [], leds: [] } };
 
 /** "base", or "base 2", "base 3"… whichever isn't taken. */
 export function freeName(base, items) {

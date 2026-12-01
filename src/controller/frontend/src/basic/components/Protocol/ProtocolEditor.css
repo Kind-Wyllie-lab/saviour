@@ -461,3 +461,14 @@
 .pe-list > summary { cursor: pointer; font-weight: 600; padding: 0.3rem 0; }
 .pe-list-hint { font-weight: normal; opacity: 0.65; font-size: 0.85rem; }
 .pe-picked--block .pe-block { margin: 0; border: none; padding: 0; }
+
+/* An LED step's colour swatch. */
+.pe-color {
+  width: 2.6em;
+  height: 1.8em;
+  padding: 0;
+  border: 1px solid var(--border-color, #888);
+  border-radius: 3px;
+  background: none;
+  cursor: pointer;
+}

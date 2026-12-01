@@ -35,12 +35,13 @@ class Config:
     # motor's learned feedforward per setpoint, and each AudioMoth's measured
     # sync offset (sync_selftest) and per-AudioMoth setting overrides
     # (audiomoth_settings, e.g. gain), and the sound module's detected card,
-    # outputs and file lengths (sound_hardware, for protocol checks);
+    # outputs and file lengths (sound_hardware, for protocol checks), and
+    # the TTL module's open LED strips (led_strip_status, likewise);
     # export.* credentials and
     # camera.crop_rect are candidates to move here.
     _SIDECAR_SECTIONS = ("audiomoth_labels", "motor_learned_output",
                          "audiomoth_sync_offsets_ms", "audiomoth_settings",
-                         "sound_hardware")
+                         "sound_hardware", "led_strip_status")
     _SIDECAR_FILENAME = "runtime_state.json"
 
     # Configuration that should be loaded from environment variables

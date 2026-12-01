@@ -6,7 +6,7 @@ import { EMPTY_PROTOCOL, freeName, normaliseProtocol, sameProtocol } from "./pro
 import "./ProtocolDesigner.css";
 import { formatUtc } from "/src/basic/utils/time";
 import useModules from "/src/hooks/useModules";
-import { soundModulesOf } from "./protocolModules";
+import { ledStripsOf, soundModulesOf } from "./protocolModules";
 
 // The Protocol designer: the controller's library of named protocols on the
 // left (new / copy / delete), the selected one's editor on the right (name,
@@ -36,9 +36,13 @@ function fmtWhen(ts) {
 export default function ProtocolDesigner({
   start, library, moduleLabel, usedName, usedBadge = "picked", scheduledPins, pinConfigs, moduleId,
   renderTest, cursorT, canEdit, onUse, useLabel = "Use this protocol", onSaved, onClose,
-  soundModules, asPage = false, headerExtra = null,
+  soundModules, asPage = false, headerExtra = null, ledStrips,
 }) {
   const { modules } = useModules();
+  // The TTL module's LED strips (default: from its record).
+  const ttlRecord = useMemo(() => Object.values(modules ?? {}).find((m) => m?.id === moduleId) ?? null,
+    [modules, moduleId]);
+  const strips = useMemo(() => ledStrips ?? (ttlRecord ? ledStripsOf(ttlRecord) : {}), [ledStrips, ttlRecord]);
   const navigate = useNavigate();
   const sounds = useMemo(() => soundModules ?? soundModulesOf(modules), [soundModules, modules]);
   const { items, error, clearError, change } = library;
@@ -242,6 +246,7 @@ export default function ProtocolDesigner({
                   pinConfigs={pinConfigs}
                   moduleId={moduleId}
                   soundModules={sounds}
+                  ledStrips={strips}
                   allowClear={false}
                   intro={null}
                   renderTest={renderTest}

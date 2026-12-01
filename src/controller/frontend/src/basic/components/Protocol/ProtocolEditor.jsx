@@ -17,7 +17,7 @@ import "./ProtocolEditor.css";
 // with params.pins is split on load, normaliseProtocol); a repeat inside a
 // trial block is edited in the JSON view.
 
-const ACTION_LABELS = { set: "Set level", pulse: "Single pulse", train: "Pulse train", square: "Square wave", play: "Play sound", repeat: "Repeat" };
+const ACTION_LABELS = { set: "Set level", pulse: "Single pulse", train: "Pulse train", square: "Square wave", play: "Play sound", leds: "Light LEDs", repeat: "Repeat" };
 
 // sound: { modules: [{ id, name, files, outputs }] } -- the sound modules in
 // reach; files and outputs offered to a play step come from the one it names
@@ -46,6 +46,8 @@ function defaultParams(action, pins, sound) {
     case "pulse": return { ...pinParams(pins), width_s: 0.05 };
     case "train": return { ...pinParams(pins), rate_hz: 10, width_s: 0.02, count: 10 };
     case "square": return { ...pinParams(pins), rate_hz: 5, duty: 0.5, duration_s: 10 };
+    // pins: the strip's name, for an LED step.
+    case "leds": return { strip: pins?.[0], color: "#ffffff", duration_s: 1 };
     default: return {};
   }
 }
@@ -180,6 +182,41 @@ function PlayFields({ step, sound, onChange, fixedOutput = false }) {
 }
 
 
+// An LED step's fields: colour, brightness, which LEDs (blank = the whole
+// strip) and how long (blank = until another step changes them).
+// strip: the track ({ count }).
+function LedFields({ step, strip, onChange }) {
+  const p = step.params ?? {};
+  const setParam = (k, v) => {
+    const next = { ...p };
+    if (v === "" || v === undefined || v === null) delete next[k];
+    else next[k] = v;
+    onChange({ ...step, params: next });
+  };
+  const color = /^#[0-9a-fA-F]{6}$/.test(p.color ?? "") ? p.color.toLowerCase() : "#ffffff";
+  const pct = p.brightness === undefined ? 100 : Math.round(Number(p.brightness) * 1000) / 10;
+  return (
+    <>
+      <label className="pe-field" title="The colour the LEDs light in">
+        <span className="pe-field-label">Colour</span>
+        <input type="color" className="pe-color" value={color} onChange={(e) => setParam("color", e.target.value)} />
+      </label>
+      <NumField label="Brightness" unit="%" value={Number.isFinite(pct) ? pct : p.brightness} width="4.5em"
+        title="Scales the colour. Anything below full (100 %, or a channel below 255) is made by the LEDs' own PWM, which can flicker or band on camera at short exposures"
+        onChange={(v) => setParam("brightness", v === "" || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) * 10) / 1000)} />
+      <NumField label="LEDs" int min={1} value={p.first} width="4em" placeholder="1"
+        title="First LED, counted from 1 at the data input end" onChange={(v) => setParam("first", v)} />
+      <NumField label="to" int min={1} value={p.last} width="4em"
+        placeholder={Number.isInteger(strip?.count) ? String(strip.count) : "end"}
+        title="Last LED (inclusive); blank = to the end of the strip" onChange={(v) => setParam("last", v)} />
+      <NumField label="For" unit="s" value={p.duration_s} width="5em" placeholder="0"
+        title="Turn these LEDs off again after this long; 0 or blank = until another step changes them"
+        onChange={(v) => setParam("duration_s", v)} />
+      {!(Number(p.duration_s) > 0) && <span className="pe-hint-inline">until changed</span>}
+    </>
+  );
+}
+
 // True when some repeat block draws random gaps (jitter upper bound > 0):
 // only then does the seed change anything.
 function usesJitter(steps) {
@@ -193,6 +230,11 @@ function usesJitter(steps) {
 function trackOf(step) {
   if (!step || typeof step !== "object") return null;
   if (step.action === "play") return `snd:${Number(step.params?.output) || 1}`;
+  if (step.action === "leds") {
+    const p = step.params ?? {};
+    const strips = Array.isArray(p.strips) ? p.strips : [p.strip];
+    return strips.length === 1 && typeof strips[0] === "string" ? `led:${strips[0]}` : null;
+  }
   if (TTL_ACTIONS.includes(step.action)) {
     const pins = stepPins(step);
     return pins.length === 1 ? `ttl:${pins[0]}` : null;
@@ -206,11 +248,18 @@ const TTL_ACTIONS = ["set", "pulse", "train", "square"];
 const chans = (o) => `${2 * o - 1}-${2 * o}`;
 
 // The rows of the table and timeline: [{ key, kind, n, label, sub }].
-function tracksFor(outputs, pinConfigs) {
+// ledStrips: the TTL module's strips ({ name: { count, label } }).
+function tracksFor(outputs, pinConfigs, ledStrips) {
   return [
     ...outputs.ttl.map((p) => {
       const label = pinLabel(pinConfigs, p);
       return { key: `ttl:${p}`, kind: "ttl", n: p, label: label ?? `GPIO ${p}`, sub: label ? `GPIO ${p}` : "TTL line" };
+    }),
+    ...(outputs.leds ?? []).map((n) => {
+      const st = ledStrips?.[n];
+      const label = st?.label || n;
+      return { key: `led:${n}`, kind: "led", n, label, count: st?.count ?? null,
+        sub: ["LED strip", label !== n ? n : null, Number.isInteger(st?.count) ? `${st.count} LEDs` : null].filter(Boolean).join(" · ") };
     }),
     ...outputs.sound.map((o) => ({ key: `snd:${o}`, kind: "snd", n: o, label: `Sound ${o}`, sub: `stereo output ${o} · channels ${chans(o)}` })),
   ];
@@ -411,6 +460,7 @@ function StepLine({ step, num, track, sound, inBlock, onChange, onRemove }) {
           </>
         )}
         {action === "play" && <PlayFields step={step} sound={sound} onChange={onChange} fixedOutput />}
+        {action === "leds" && <LedFields step={step} strip={track} onChange={onChange} />}
         <button type="button" className="pe-remove" onClick={onRemove} title="Remove step">✕</button>
       </div>
     </div>
@@ -444,7 +494,7 @@ function TrackGroups({ steps, tracks, sound, inBlock, onSteps, flags = {} }) {
               <span className="pe-track-sub">{t.sub}</span>
               {flags[t.key] && <span className="pe-track-flag" title={flags[t.key]}>⚠ {flags[t.key]}</span>}
               <span className="pe-track-add">
-                {(t.kind === "ttl" ? TTL_ACTIONS : ["play"]).map((a) => (
+                {(t.kind === "ttl" ? TTL_ACTIONS : t.kind === "led" ? ["leds"] : ["play"]).map((a) => (
                   <button key={a} type="button" className="pe-add" disabled={a === "play" && !canPlay}
                     title={a === "play" && !canPlay ? "No sound module connected" : undefined}
                     onClick={() => add(t, a)}>
@@ -533,17 +583,19 @@ function TrialBlock({ step, num, tracks, sound, onChange, onRemove, flags }) {
 // Which lines and sound outputs the protocol uses: TTL lines from those set
 // to Scheduled on the TTL module (Settings), sound outputs from the sound
 // module. A line with steps stays on; one used but not Scheduled is flagged.
-function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasTtl, hasSound, onChange }) {
+function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasTtl, hasSound, ledStrips, onChange }) {
   const ttlChoices = [...new Set([...scheduled, ...outputs.ttl])].sort((a, b) => a - b);
   const sndChoices = Array.from({ length: Math.max(soundOutputs, ...outputs.sound, 0) }, (_, i) => i + 1);
+  const ledChoices = [...new Set([...Object.keys(ledStrips ?? {}), ...(outputs.leds ?? [])])].sort();
   const toggle = (kind, n) => {
-    const list = outputs[kind];
-    const next = list.includes(n) ? list.filter((x) => x !== n) : [...list, n].sort((a, b) => a - b);
+    const list = outputs[kind] ?? [];
+    const next = list.includes(n) ? list.filter((x) => x !== n)
+      : kind === "leds" ? [...list, n].sort() : [...list, n].sort((a, b) => a - b);
     onChange({ ...outputs, [kind]: next });
   };
   const chip = (kind, n, text, sub, bad) => {
-    const on = outputs[kind].includes(n);
-    const locked = on && used[kind].includes(n);
+    const on = (outputs[kind] ?? []).includes(n);
+    const locked = on && (used[kind] ?? []).includes(n);
     return (
       <button key={`${kind}${n}`} type="button" aria-pressed={on} disabled={locked}
         className={`pe-pin${on ? " pe-pin--on" : ""}${bad ? " pe-pin--bad" : ""}`}
@@ -570,6 +622,22 @@ function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasT
           )}
         </div>
       </div>
+      {(ledChoices.length > 0 || hasTtl) && (
+        <div className="pe-out-row">
+          <span className="pe-out-kind" title="Addressable LED strips on the TTL module (TTL card, LED strips tab)">LED strips</span>
+          <div className="pe-pins">
+            {ledChoices.map((n) => {
+              const st = ledStrips?.[n];
+              const bad = !st ? "No such LED strip on the TTL module"
+                : st.open === false ? (st.error || "The TTL module couldn't open this strip") : null;
+              return chip("leds", n, st?.label || n, Number.isInteger(st?.count) ? `${st.count}` : null, bad);
+            })}
+            {ledChoices.length === 0 && (
+              <span className="pe-out-none">No LED strips: add one on the TTL card (Settings, LED strips tab).</span>
+            )}
+          </div>
+        </div>
+      )}
       <div className="pe-out-row">
         <span className="pe-out-kind" title="Each output is a stereo pair of the card's channels">Sound outputs (stereo)</span>
         <div className="pe-pins">
@@ -592,8 +660,10 @@ const TIMELINE_MIN_S = 600;
 // into a running test, drawn on the timeline. allowClear: show "Clear".
 // scheduledPins: the TTL module's lines in Scheduled mode, the ones a
 // protocol can use; pinConfigs: its pin settings (labels, other modes).
+// ledStrips: the TTL module's LED strips ({ name: { count, label, open,
+// error } }, protocolModules.ledStripsOf).
 export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinConfigs, moduleId,
-  soundModules = [], renderTest, cursorT = null, allowClear = true, intro }) {
+  soundModules = [], renderTest, cursorT = null, allowClear = true, intro, ledStrips = null }) {
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState(null);
@@ -609,17 +679,27 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
   const used = useMemo(() => usedOutputs(steps), [steps]);
   // Checked as a design (any pin); whether the rig has the lines Scheduled
   // is a requirement, flagged on the line.
+  // LED strips likewise: a strip the module lacks is flagged on its line, not
+  // an error; the LED counts of the ones it has are checked.
+  const stripCheck = useMemo(() => Object.fromEntries([
+    ...(outputs.leds ?? []).map((n) => [n, { count: null, label: "", open: null }]),
+    ...Object.entries(ledStrips ?? {}).map(([n, st]) => [n, { ...st, open: null }]),
+  ]), [outputs.leds, ledStrips]);
   const { result, rows: stepRows, spans: stepSpans, bands: rawBands } = useProtocolExpansion(
-    protocol ? norm : null, null, pinConfigs, moduleId, soundModules, outputs.ttl);
+    protocol ? norm : null, null, pinConfigs, moduleId, soundModules, outputs.ttl, stripCheck, outputs.leds ?? []);
   const sound = { modules: soundModules };
   const soundOutputs = Math.max(0, ...soundModules.map((m) => Number(m.outputs) || 0));
-  const tracks = useMemo(() => tracksFor(outputs, pinConfigs), [outputs, pinConfigs]);
+  const tracks = useMemo(() => tracksFor(outputs, pinConfigs, ledStrips), [outputs, pinConfigs, ledStrips]);
   const names = useMemo(() => stepNames(steps, tracks), [steps, tracks]);
   const flags = Object.fromEntries([
     ...outputs.ttl.filter((p) => !scheduled.includes(p)).map((p) => [`ttl:${p}`,
       moduleId ? "not a Protocol output on the TTL module" : "no TTL module connected"]),
     ...outputs.sound.filter((o) => o > soundOutputs).map((o) => [`snd:${o}`,
       soundModules.length ? "the sound module has no such output" : "no sound module connected"]),
+    ...(outputs.leds ?? []).filter((n) => !ledStrips?.[n] || ledStrips[n].open === false).map((n) => [`led:${n}`,
+      !moduleId ? "no TTL module connected"
+        : !ledStrips?.[n] ? "no such LED strip on the TTL module"
+          : "the TTL module couldn't open it"]),
   ]);
 
   const update = (patch) => onChange({ ...norm, ...patch });
@@ -683,6 +763,9 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
       step = newStep("play", [], at, sound);
       step.params = { ...step.params, output: Number(String(rowKey).slice(4)) };
       if (len) step.params.duration_s = len;
+    } else if (String(rowKey).startsWith("led:")) {
+      step = newStep("leds", [String(rowKey).slice(4)], at, sound);
+      if (len) step.params.duration_s = len;
     } else return;
     if (band) {
       const inner = steps[band.block].steps ?? [];
@@ -699,8 +782,9 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
   const addBlock = () => {
     const t = tracks[0];
     if (!t) return;
-    const inner = newStep(t.kind === "ttl" ? "pulse" : "play", t.kind === "ttl" ? [t.n] : [], 0, sound);
-    if (t.kind !== "ttl") inner.params = { ...inner.params, output: t.n };
+    const inner = newStep(t.kind === "ttl" ? "pulse" : t.kind === "led" ? "leds" : "play",
+      t.kind === "snd" ? [] : [t.n], 0, sound);
+    if (t.kind === "snd") inner.params = { ...inner.params, output: t.n };
     const at = result?.durationS > 0 ? Math.ceil(result.durationS / 10) * 10 + 10 : 10;
     update({ steps: [...steps, { at_s: at, action: "repeat", times: 5, every_s: 30, jitter_s: [0, 0], steps: [inner] }] });
     setPicked({ wholeBlock: steps.length });
@@ -711,7 +795,8 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
     if (!m) return;
     setPicked(m[2] === undefined ? { top: Number(m[1]) } : { block: Number(m[1]), inner: Number(m[2]) });
   };
-  const canCreate = (row) => typeof row.key === "number" || String(row.key).startsWith("snd:");
+  const canCreate = (row) => typeof row.key === "number" || String(row.key).startsWith("snd:")
+    || String(row.key).startsWith("led:");
 
   // The picked step, where it lives, and how to change or remove it.
   const pickedStep = !picked ? null
@@ -774,7 +859,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
       <div className="pe-top">
         <OutputPicker outputs={outputs} used={used} scheduled={scheduled} pinConfigs={pinConfigs}
           soundOutputs={soundOutputs} hasTtl={!!moduleId} hasSound={soundModules.length > 0}
-          onChange={(o) => update({ outputs: o })} />
+          ledStrips={ledStrips} onChange={(o) => update({ outputs: o })} />
         <div className="pe-top-right">
           <NumField label="Duration" unit="s" value={norm.duration_s} width="6em"
             placeholder={result?.durationS > 0 ? `${Math.ceil(result.durationS)}` : "optional"}
@@ -831,7 +916,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           onPick={pickSpan}
           onPickBand={pickBand}
           canCreate={canCreate}
-          emptyText="Pick the TTL lines and sound outputs this protocol uses to get rows here."
+          emptyText="Pick the TTL lines, LED strips and sound outputs this protocol uses to get rows here."
         />
         {pickedStep && (
           <div className="pe-picked">
@@ -871,10 +956,12 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
             <span className="pe-summary-icon" aria-hidden="true">{result.ok ? "✓" : "✕"}</span>
             {result.ok
               ? `Valid: ${[
-                result.edges.length || !result.cues.length
+                result.edges.length || (!result.cues.length && !result.leds.length)
                   ? `${result.edges.length} edges on ${result.pins.length ? result.pins.map((p) => pinName(pinConfigs, p)).join(", ") : "no lines"}` : null,
                 result.cues.length
                   ? `${result.cues.length} sound${result.cues.length === 1 ? "" : "s"} on output ${result.outputs.join(", ")}` : null,
+                result.leds.length
+                  ? `${result.leds.length} LED change${result.leds.length === 1 ? "" : "s"} on ${result.strips.map((n) => ledStrips?.[n]?.label || n).join(", ")}` : null,
               ].filter(Boolean).join(", ")}, last at ${fmtTime(result.durationS, result.durationS < 60)}`
               : `${errors.length} problem${errors.length === 1 ? "" : "s"}: the modules will refuse to record with this protocol`}
           </div>

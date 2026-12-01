@@ -196,6 +196,24 @@ def sound_hardware_of(config: dict | None) -> tuple[dict | None, int | None]:
     return files, outputs
 
 
+def led_strips_of(config: dict | None) -> tuple[dict, dict]:
+    """(strips, errors) of a TTL module: LED strip name -> LED count, and
+    name -> why a configured strip isn't open. From the ``led_strip_status``
+    runtime section the module reports (open strips only); a module that
+    hasn't reported one is taken at its ``ttl.led_strips`` settings."""
+    cfg = config or {}
+    status = cfg.get("led_strip_status")
+    if isinstance(status, dict) and isinstance(status.get("strips"), dict):
+        strips = {n: (s or {}).get("count") for n, s in status["strips"].items()}
+        errors = status.get("errors") if isinstance(status.get("errors"), dict) else {}
+        return strips, dict(errors)
+    configured = (cfg.get("ttl") or {}).get("led_strips") or {}
+    if not isinstance(configured, dict):
+        return {}, {}
+    return {n: (s or {}).get("count") if isinstance(s, dict) else None
+            for n, s in configured.items()}, {}
+
+
 def _is_type(info: dict | None, kind: str) -> bool:
     return kind in str((info or {}).get("type", ""))
 
@@ -224,17 +242,25 @@ def check_for_session(protocol: dict, modules: dict[str, dict],
     if base.edges and not ttl:
         errors.append("The protocol drives TTL pins, but no TTL module is in this "
                       "session's target")
+    if base.leds and not ttl:
+        errors.append("The protocol drives LED strips, but no TTL module is in "
+                      "this session's target")
     if base.cues and not sound:
         errors.append("The protocol plays sounds, but no sound module is in this "
                       "session's target")
     if errors:
         return errors, []
-    for mid in ttl if base.edges else ():
+    for mid in ttl if base.edges or base.leds else ():
         pins = scheduled_pins_of(configs.get(mid))
+        strips, strip_errors = led_strips_of(configs.get(mid))
         exp = session_protocol.expand(protocol, module_id=mid, module_type="ttl",
-                                      allowed_pins=set(pins))
+                                      allowed_pins=set(pins), led_strips=strips)
         if not exp.ok:
             errors.extend(f"{mid}: {e}" for e in exp.errors[:5])
+            # A strip the module couldn't open: say why, not just "no strip".
+            for name, why in sorted(strip_errors.items()):
+                if any(repr(name) in e for e in exp.errors):
+                    errors.append(f"{mid}: {why}")
     for mid in sound if base.cues else ():
         files, outputs = sound_hardware_of(configs.get(mid))
         exp = session_protocol.expand(protocol, module_id=mid, module_type="sound",

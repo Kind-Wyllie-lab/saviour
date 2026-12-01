@@ -148,7 +148,10 @@ class ControllerFacade:
 
 
     def get_uptime(self) -> int:
-        return round(time.time() - self.controller.start_time, 0)
+        # Monotonic, not time.time(): a clock step (NTP at boot, phc2sys)
+        # would inflate uptime or make it drop, and deploy_staging.sh reads
+        # a drop in uptime_s as "the controller restarted".
+        return round(time.monotonic() - self.controller.start_monotonic, 0)
 
 
     def get_ptp_sync(self) -> int:

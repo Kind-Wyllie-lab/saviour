@@ -25,6 +25,8 @@ class Network:
 
         # Module tracking with timestamps for reconnection detection
         self.module_discovery_times = {}
+        # Same instants on the monotonic clock, for uptime (immune to clock steps)
+        self._module_discovery_monotonic = {}
         self.module_last_seen = {}
         self._zeroconf_name_to_id = {}  # name → module_id for remove_service lookup
 
@@ -147,6 +149,7 @@ class Network:
 
                 # Clear module list
                 self.module_discovery_times.clear()
+                self._module_discovery_monotonic.clear()
                 self.module_last_seen.clear()
                 self._zeroconf_name_to_id.clear()
                 self.logger.info("Cleared module tracking")
@@ -188,6 +191,7 @@ class Network:
         # Update tracking information
         current_time = time.time()
         self.module_discovery_times[module.id] = current_time
+        self._module_discovery_monotonic[module.id] = time.monotonic()
         self.module_last_seen[module.id] = current_time
         self._zeroconf_name_to_id[name] = module.id
 
@@ -263,12 +267,11 @@ class Network:
 
     def get_module_status(self, module_id: str) -> dict | None:
         """Get detailed status for a specific module"""
-        current_time = time.time()
-        last_seen = self.module_last_seen.get(module_id, None)
-        discovery_time = self.module_discovery_times.get(module_id, None)
+        discovered_mono = self._module_discovery_monotonic.get(module_id)
 
         return {
-            'last_seen': last_seen,
-            'discovery_time': discovery_time,
-            'uptime': current_time - discovery_time if discovery_time > 0 else None
+            'last_seen': self.module_last_seen.get(module_id),
+            'discovery_time': self.module_discovery_times.get(module_id),
+            'uptime': (time.monotonic() - discovered_mono
+                       if discovered_mono is not None else None),
         }

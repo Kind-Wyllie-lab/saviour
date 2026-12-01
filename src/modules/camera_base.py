@@ -41,6 +41,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from src.modules import crop_geometry, exposure_check
+from src.shared import frame_clock
 from src.shared.ratelimit_log import RateLimitedLogger
 
 
@@ -216,6 +217,12 @@ class CameraBase(Module):
         # Sum of dropped_before over _cadence_window, kept in step with it so
         # the preview's dropped-frames badge needn't re-sum every frame.
         self._cadence_dropped = 0
+        # Raw frame timestamps (ns) for the live FrameSync check: the newest
+        # ~10 s are fitted to a frame clock (src/shared/frame_clock.py) for
+        # each heartbeat, so the controller can compare a sync client's frame
+        # phase with its server's while recording. maxlen covers 10 s at
+        # 200 fps.
+        self._frame_clock_ts = collections.deque(maxlen=2048)
 
         # Configure camera -- skipped entirely if no sensor was found above.
         # A configure-time failure (sensor present but unhappy, e.g. a bad
@@ -1535,6 +1542,23 @@ class CameraBase(Module):
             ), stats
         return "ok", f"{measured_fps:.1f} fps, gap CV {rate_cv:.3f}", stats
 
+    def frame_clock_status(self) -> dict | None:
+        """This camera's frame clock over the last ~10 s, for the heartbeat
+        (ModuleHealthSnapshot.frame_clock): the fitted time of the newest
+        frame, the frame period and the camera's own timing jitter, plus its
+        FrameSync role. The controller places sync clients on the server's
+        grid with it (controller/framesync_live.py). None when no frames have
+        arrived in the last few seconds."""
+        ts = list(self._frame_clock_ts)
+        if not ts or time.time_ns() - ts[-1] > 3_000_000_000:
+            return None
+        fit = frame_clock.fit_frame_clock(
+            ts, window_s=self.config.get("recording._cadence_window_secs", 10.0))
+        if fit is None:
+            return None
+        fit["sync_mode"] = self.config.get("camera.sync_mode", "none") or "none"
+        return fit
+
 
     """Timestamping frames"""
     # Cached wall-clock minus monotonic offset in nanoseconds.
@@ -1755,6 +1779,7 @@ class CameraBase(Module):
             else:
                 delta_ms = dropped_before = ""
             self._csv_prev_ns = timestamp
+            self._frame_clock_ts.append(timestamp)
 
             # Use cached config values — read once per config change, not per frame
             monochrome        = self._cb_monochrome

@@ -85,6 +85,19 @@ class ModuleFacade:
             return None
         return getattr(self.module, "_monitor_clip_pct", None)
 
+    def get_frame_clock(self) -> dict | None:
+        """Camera only: the fitted frame clock (CameraBase.
+        frame_clock_status) for the live FrameSync check. None for other
+        module types, cameras without it (basler), or no recent frames."""
+        fn = getattr(self.module, "frame_clock_status", None)
+        if fn is None:
+            return None
+        try:
+            return fn()
+        except Exception as e:  # never let it drop a heartbeat
+            self.module.logger.debug(f"frame_clock_status failed: {e}")
+            return None
+
     def get_frame_clip_pct(self) -> float | None:
         """Camera only: rolling % of the frame clipped white / crushed black
         (whichever is worse). None for non-camera modules or before the

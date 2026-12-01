@@ -328,6 +328,16 @@ function mockSyncOverview(windowS = 3600) {
       pending_sync_mode: null,
       fps: 30, sensor_mode_index: 1,
       waiting_for_server: false, deferred: false,
+      phase: i === 0
+        ? { jitter_p95_us: 3.1, fps: 30.0 }
+        : { jitter_p95_us: 4.2, fps: 30.0, server: cameraIds[0],
+            offset_us: 412.5 + i * 37, period_ppm: 0.4 },
+      lock: i === 0 || !(state.health[id]?.recording)
+        ? null
+        : { session: "mock", server: cameraIds[0], state: i === 2 ? "drifted" : "locked",
+            offset_us: 412.5 + i * 37, change_us: i === 2 ? 1840 : 6.3,
+            drift_us_per_s: i === 2 ? 21.5 : 0.02, period_ppm: i === 2 ? 21.7 : 0.4,
+            jitter_p95_us: 4.2, updated: t1 },
     };
   });
   const ctrlHistory = [];

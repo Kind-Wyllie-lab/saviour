@@ -129,7 +129,7 @@ def cmd_frames(a) -> None:
     # errs[method][split][kp] -> list of px errors
     errs = {m: {s: {k: [] for k in names} for s in ("heldout", "train")}
             for m in ("exact", "windowed")}
-    exact_vs_windowed = []
+    exact_vs_windowed = {"conf_ge_thr": [], "conf_lt_thr": []}
     t_hailo, t_dec = [], {"exact": [], "windowed": []}
     sizes = set()
     per_row = []
@@ -164,7 +164,8 @@ def cmd_frames(a) -> None:
                 ex, ey, ec = (float(v) for v in res["exact"][i])
                 wx, wy, _ = (float(v) for v in res["windowed"][i])
                 row[f"{k}_conf"] = round(ec, 4)
-                exact_vs_windowed.append(float(np.hypot(ex - wx, ey - wy)))
+                band = "conf_ge_thr" if ec >= a.thr else "conf_lt_thr"
+                exact_vs_windowed[band].append(float(np.hypot(ex - wx, ey - wy)))
                 if not (xs and ys):
                     continue
                 gx, gy = float(xs), float(ys)
@@ -181,7 +182,8 @@ def cmd_frames(a) -> None:
                "timing_ms": {"hailo": stats_ms(t_hailo),
                              "decode_exact": stats_ms(t_dec["exact"]),
                              "decode_windowed": stats_ms(t_dec["windowed"])},
-               "exact_vs_windowed_px": summarise_errors(exact_vs_windowed),
+               "exact_vs_windowed_px": {"thr": a.thr, **{
+                   b: summarise_errors(v) for b, v in exact_vs_windowed.items()}},
                "accuracy": {}}
     for m in errs:
         summary["accuracy"][m] = {}
@@ -215,7 +217,11 @@ def cmd_frames(a) -> None:
     pk = summary["accuracy"]["exact"]["heldout"]["per_keypoint"]
     print("   " + ", ".join(f"{k} {v['median_px']:.1f}" for k, v in pk.items() if v["n"]))
     ew = summary["exact_vs_windowed_px"]
-    print(f"  exact vs windowed: median {ew['median_px']:.2f} px, p90 {ew['p90_px']:.2f} px")
+    for b, lab in (("conf_ge_thr", ">="), ("conf_lt_thr", "<")):
+        x = ew[b]
+        if x["n"]:
+            print(f"  exact vs windowed, conf {lab} {a.thr}: median "
+                  f"{x['median_px']:.2f} px, p90 {x['p90_px']:.2f} px (n={x['n']})")
     print(f"→ {a.out}/summary.json, per_image.csv")
 
 
@@ -332,7 +338,8 @@ def main() -> None:
             s.add_argument("--max-frames", type=int)
             s.add_argument("--decode", choices=("exact", "windowed"), default="windowed")
             s.add_argument("--overlay", action="store_true")
-            s.add_argument("--thr", type=float, default=0.4)
+        s.add_argument("--thr", type=float, default=0.4,
+                       help="confidence threshold for drawing / comparing keypoints")
     a = p.parse_args()
     (cmd_frames if a.cmd == "frames" else cmd_video)(a)
 

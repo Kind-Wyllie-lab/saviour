@@ -193,6 +193,14 @@
       {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "brightness": 1.5}},
       {"at_s": 1, "action": "leds", "params": {"strip": "left", "strips": ["left"], "color": "#00ff00"}},
       {"at_s": 6, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "duration_s": 0.001}}]}},
+    {"name": "leds white (RGBW)", "led_strips": {"cue": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": 1, "duration_s": 1}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#ff0000", "white": 0.5, "brightness": 0.5, "first": 3}},
+      {"at_s": 3, "action": "leds", "params": {"strip": "cue", "color": "#00ff00", "white": null, "last": 2}}]}},
+    {"name": "leds white errors", "led_strips": {"cue": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": 1.5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": -0.1}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": "full"}}]}},
     {"name": "leds skipped by the sound module", "module_type": "sound", "protocol": {"version": 1, "steps": [
       {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000"}},
       {"at_s": 1, "action": "play", "params": {"file": "x.wav", "duration_s": 1}}]}}

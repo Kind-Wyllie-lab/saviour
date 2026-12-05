@@ -961,9 +961,10 @@ class TTLModule(Module):
             "protocol": protocol,
             "edges": [e.to_dict() for e in edges],
             "led_cues": [c.to_dict() for c in led_cues],
-            "led_strips": {n: {"count": st.count, "bus": st.bus, "order": st.order,
-                               "label": st.label, "data_gpio":
-                               led_strip.BUSES[st.bus]["data_gpio"]}
+            "led_strips": {n: {"count": st.count, "driver": st.driver_kind,
+                               "bus": st.bus, "device": st.device, "order": st.order,
+                               "rgbw": st.rgbw, "label": st.label,
+                               "data_gpio": st.data_gpio}
                            for n, st in getattr(self, "led_strips", {}).items()},
         }
         stem = csv_filename[:-4] if csv_filename.endswith(".csv") else csv_filename
@@ -1161,8 +1162,9 @@ class TTLModule(Module):
 
     def _open_led_strips(self) -> None:
         """(Re)open every strip in ``ttl.led_strips``, all LEDs off. A strip
-        that can't open (bad settings, its bus's pins used as TTL pins, no
-        SPI device) is left out with the reason in _led_strip_errors."""
+        that can't open (bad settings, its pins used as TTL pins or by
+        another strip, no device node) is left out with the reason in
+        _led_strip_errors."""
         self._close_led_strips()
         errors: dict[str, str] = {}
         cfg = self.config.get("ttl.led_strips", {}) or {}
@@ -1174,31 +1176,46 @@ class TTLModule(Module):
                 pins.add(int(p))
             except (TypeError, ValueError):
                 pass
-        bus_owner: dict[str, str] = {}
+        device_owner: dict[str, str] = {}
+        gpio_owner: dict[int, str] = {}
         for name, sc in cfg.items():
             problems = led_strip.validate_config(name, sc)
             if problems:
                 errors[name] = "; ".join(problems)
                 continue
-            bus = led_strip.BUSES[sc["bus"]]
-            if sc["bus"] in bus_owner:
-                errors[name] = (f"LED strip {name!r}: bus {sc['bus']} is already "
-                                f"used by strip {bus_owner[sc['bus']]!r}")
+            res = led_strip.resources(sc)
+            what = (f"bus {sc['bus']}" if res["driver"] == "spi"
+                    else f"GPIO {res['data_gpio']}")
+            if res["device"] in device_owner:
+                errors[name] = (f"LED strip {name!r}: {res['device']} is already "
+                                f"used by strip {device_owner[res['device']]!r}")
                 continue
-            bus_owner[sc["bus"]] = name
-            clash = sorted(pins & set(bus["claims"]))
+            shared = sorted(g for g in res["claims"] if g in gpio_owner)
+            if shared:
+                errors[name] = (
+                    f"LED strip {name!r}: {what} needs GPIO "
+                    f"{', '.join(map(str, shared))}, already used by strip "
+                    f"{gpio_owner[shared[0]]!r}")
+                continue
+            clash = sorted(pins & set(res["claims"]))
             if clash:
                 errors[name] = (
-                    f"LED strip {name!r}: bus {sc['bus']} needs GPIO "
-                    f"{', '.join(map(str, bus['claims']))}, but GPIO "
+                    f"LED strip {name!r}: {what} needs GPIO "
+                    f"{', '.join(map(str, res['claims']))}, but GPIO "
                     f"{', '.join(map(str, clash))} {'is a TTL pin' if len(clash) == 1 else 'are TTL pins'}"
-                    f": move the pin or pick another bus")
+                    f": move the pin or pick "
+                    f"{'another bus' if res['driver'] == 'spi' else 'another GPIO'}")
                 continue
-            if not sc.get("mock") and not os.path.exists(bus["device"]):
+            device_owner[res["device"]] = name
+            gpio_owner.update({g: name for g in res["claims"]})
+            if not sc.get("mock") and not os.path.exists(res["device"]):
+                hint = (" (the strips' devices are numbered in the order of "
+                        "their ws2812-pio lines; num_leds must match the LED "
+                        "count)" if res["driver"] == "pio" else "")
                 errors[name] = (
-                    f"LED strip {name!r}: no {bus['device']}: add "
-                    f"{' and '.join(repr(x) for x in bus['boot_config'])} to "
-                    f"/boot/firmware/config.txt and reboot")
+                    f"LED strip {name!r}: no {res['device']}: add "
+                    f"{' and '.join(repr(x) for x in res['boot_config'])} to "
+                    f"/boot/firmware/config.txt and reboot{hint}")
                 continue
             try:
                 st = led_strip.LedStrip(name, sc)
@@ -1208,19 +1225,26 @@ class TTLModule(Module):
                 continue
             self.led_strips[name] = st
             self.logger.info(
-                f"LED strip {name!r}: {st.count} LEDs on {sc['bus']} (data GPIO "
-                f"{bus['data_gpio']}){' [mock]' if st.mock else ''}")
+                f"LED strip {name!r}: {st.count} "
+                f"{'RGBW' if st.rgbw else 'RGB'} LEDs on {self._led_where(st)} "
+                f"(data GPIO {st.data_gpio}){' [mock]' if st.mock else ''}")
         for msg in errors.values():
             self.logger.error(msg)
         self._led_strip_errors = errors
         self._publish_led_strip_status()
 
+    @staticmethod
+    def _led_where(st) -> str:
+        """"spi0" or "PIO /dev/leds0": how logs name a strip's driver."""
+        return st.bus if st.driver_kind == "spi" else f"PIO {st.device}"
+
     def _led_strip_info(self) -> dict:
         return {
             "strips": {
-                n: {"count": st.count, "bus": st.bus, "device": st.device,
-                    "data_gpio": led_strip.BUSES[st.bus]["data_gpio"],
-                    "order": st.order, "label": st.label, "mock": st.mock,
+                n: {"count": st.count, "driver": st.driver_kind, "bus": st.bus,
+                    "device": st.device, "data_gpio": st.data_gpio,
+                    "claims": st.claims, "order": st.order, "rgbw": st.rgbw,
+                    "label": st.label, "mock": st.mock,
                     "lit": st.lit(), "last_shown_ns": st.last_shown_ns}
                 for n, st in self.led_strips.items()},
             "errors": dict(self._led_strip_errors),
@@ -1234,6 +1258,7 @@ class TTLModule(Module):
             st.pop("lit", None)
             st.pop("last_shown_ns", None)
         info["buses"] = led_strip.BUSES
+        info["pio"] = led_strip.PIO
         try:
             self.config.set("led_strip_status", info, persist=False)
         except Exception as e:  # noqa: BLE001 -- reporting must not stop the module
@@ -1249,7 +1274,8 @@ class TTLModule(Module):
         if not strips:
             return True, "No LED strips"
         return True, "LED strips: " + ", ".join(
-            f"{n} ({st.count} on {st.bus}{', mock' if st.mock else ''})"
+            f"{n} ({st.count}{' RGBW' if st.rgbw else ''} on "
+            f"{self._led_where(st)}{', mock' if st.mock else ''})"
             for n, st in strips.items())
 
     def _open_led_file(self, ttl_filename: str) -> None:
@@ -1260,7 +1286,7 @@ class TTLModule(Module):
         try:
             self._led_file_handle = open(name, "w", buffering=1)
             self._led_file_handle.write(
-                "Timestamp_nanoseconds,strip,first,last,r,g,b,step,source,late_ms\n")
+                "Timestamp_nanoseconds,strip,first,last,r,g,b,step,source,late_ms,w\n")
             self.current_led_filename = name
             self.facade.add_session_file(name)
         except Exception as e:  # noqa: BLE001
@@ -1270,13 +1296,23 @@ class TTLModule(Module):
     def _write_led_event(self, ts_ns: int, strip: str, first: int, last, rgb,
                          step: str = "", source: str = "",
                          late_ms: float | None = None) -> None:
+        """One row of the LED CSV. *rgb*: (r, g, b) or (r, g, b, w), the
+        values the strip was sent (w last, after late_ms, so older parsers
+        that index columns still read the same fields)."""
+        w = rgb[3] if len(rgb) > 3 else 0
         with self._ttl_file_lock:
             handle = getattr(self, "_led_file_handle", None)
             if handle:
                 handle.write(
                     f"{ts_ns},{strip},{first},{'' if last is None else last},"
                     f"{rgb[0]},{rgb[1]},{rgb[2]},{step},{source},"
-                    f"{'' if late_ms is None else f'{late_ms:.3f}'}\n")
+                    f"{'' if late_ms is None else f'{late_ms:.3f}'},{w}\n")
+
+    @staticmethod
+    def _cue_color(st, cue) -> tuple[int, int, int, int]:
+        """What *cue* sends to strip *st*: (r, g, b, w), w = 0 on RGB."""
+        r, g, b, w = cue.rgbw()
+        return (r, g, b, w if st.rgbw else 0)
 
     def _leds_all_off(self, source: str, log: bool = True) -> None:
         """Every lit strip off, logged (when *log*) in the LED CSV."""
@@ -1317,7 +1353,8 @@ class TTLModule(Module):
                     st.load(pixels)
                     ts = st.show()
                     if log_events:
-                        self._write_led_event(ts, name, 1, st.count, (-1, -1, -1),
+                        self._write_led_event(ts, name, 1, st.count,
+                                              (-1, -1, -1, -1),
                                               source="protocol resume")
             i = start_index
             while i < len(cues):
@@ -1342,7 +1379,7 @@ class TTLModule(Module):
                     st = strips.get(c.strip)
                     if st is None:
                         continue
-                    st.set(c.first, c.last, c.rgb())
+                    st.set(c.first, c.last, c.rgbw())
                     if c.strip not in touched:
                         touched.append(c.strip)
                 for name in touched:
@@ -1355,7 +1392,8 @@ class TTLModule(Module):
                         status["led_fired"] += 1
                         if log_events:
                             self._write_led_event(
-                                ts, name, c.first, c.last, c.rgb(), step=c.step,
+                                ts, name, c.first, c.last,
+                                self._cue_color(strips[name], c), step=c.step,
                                 source="protocol off" if c.off else "protocol",
                                 late_ms=late_ms)
                     if late_ms > status["led_max_late_ms"]:
@@ -1393,7 +1431,8 @@ class TTLModule(Module):
 
     def test_led_strip(self, strip: str | None = None, color: str = "#ffffff",
                        brightness: float = 1.0, seconds: float = 2.0,
-                       first: int = 1, last: int | None = None) -> dict:
+                       first: int = 1, last: int | None = None,
+                       white: float = 0.0) -> dict:
         """Light *strip* (default: every strip) for *seconds*, then off: a
         bench check of the wiring. Refused while recording or while a
         protocol (or its test) runs."""
@@ -1416,7 +1455,7 @@ class TTLModule(Module):
                     "message": why or f"No LED strip {missing[0]!r} on this module"}
         errors: list[str] = []
         params = {"strips": names, "color": color, "brightness": brightness,
-                  "first": first, "last": last}
+                  "white": white, "first": first, "last": last}
         exp = session_protocol.expand(
             {"version": 1, "steps": [{"at_s": 0, "action": "leds", "params": params}]},
             module_type="ttl", led_strips=self._led_strip_counts())
@@ -1434,7 +1473,7 @@ class TTLModule(Module):
         shown: dict[str, int] = {}
         for c in exp.leds:
             st = self.led_strips[c.strip]
-            st.set(c.first, c.last, c.rgb())
+            st.set(c.first, c.last, c.rgbw())
             shown[c.strip] = st.show()
 
         def off_later() -> None:
@@ -1445,13 +1484,14 @@ class TTLModule(Module):
             target=off_later, daemon=True, name="ttl-led-test")
         self._led_test_thread.start()
         return {"result": "success", "strips": names, "seconds": seconds,
-                "rgb": list(exp.leds[0].rgb()), "shown_ns": shown}
+                "rgb": list(exp.leds[0].rgb()), "rgbw": list(exp.leds[0].rgbw()),
+                "shown_ns": shown}
 
     def led_strip_status(self) -> dict:
         """The strips: count, bus, data GPIO, how many LEDs are lit; and why
         any configured strip isn't open."""
         return {"result": "success", **self._led_strip_info(),
-                "buses": led_strip.BUSES}
+                "buses": led_strip.BUSES, "pio": led_strip.PIO}
 
 
     def _start_recording_all_input_pins(self):

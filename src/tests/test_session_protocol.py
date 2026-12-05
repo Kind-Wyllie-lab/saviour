@@ -267,7 +267,8 @@ def _py_result(case):
             "cues": [[round(c.t_s, 9), c.output, c.file, c.volume, c.duration_s,
                       c.length_s, c.step] for c in exp.cues],
             "leds": [[round(c.t_s, 9), c.strip, c.first, c.last, c.color, c.brightness,
-                      c.off, c.step, list(c.rgb())] for c in exp.leds],
+                      c.off, c.step, list(c.rgb()), c.white, list(c.rgbw())]
+                     for c in exp.leds],
             "ok": exp.ok, "errors": len(exp.errors), "warnings": len(exp.warnings),
             "end_state": exp.end_state, "duration": round(exp.duration_s, 9)}
 
@@ -275,7 +276,7 @@ def _py_result(case):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_twin_matches_python_on_every_fixture():
     script = f"""
-import {{ expand, ledRgb }} from {json.dumps("file://" + os.path.abspath(_JS))};
+import {{ expand, ledRgb, ledRgbw }} from {json.dumps("file://" + os.path.abspath(_JS))};
 import fs from "fs";
 const doc = JSON.parse(fs.readFileSync({json.dumps(os.path.abspath(_FIXTURES))}, "utf8"));
 const out = doc.cases.map((c) => {{
@@ -291,7 +292,7 @@ const out = doc.cases.map((c) => {{
            cues: r.cues.map((q) => [r9(q.t_s), q.output, q.file, q.volume, q.duration_s,
                                    q.length_s, q.step]),
            leds: r.leds.map((q) => [r9(q.t_s), q.strip, q.first, q.last, q.color, q.brightness,
-                                   q.off, q.step, ledRgb(q)]),
+                                   q.off, q.step, ledRgb(q), q.white, ledRgbw(q)]),
            ok: r.ok, errors: r.errors.length, warnings: r.warnings.length,
            end_state: r.endState, duration: r9(r.durationS) }};
 }});
@@ -557,3 +558,35 @@ class TestSquareWave:
         exp = expand({"version": 1, "steps": [{"at_s": 0, "action": "square", "params": {
             "pin": 17, "rate_hz": 2, "duty": 1, "count": 3}}]})
         assert exp.errors == ["step 0: duty must be below 1 (got 1)"]
+
+
+# ---------------------------------------------------------------------------
+# leds: the white element of RGBW strips
+# ---------------------------------------------------------------------------
+
+def test_leds_white_scaled_by_brightness_and_carried_into_frames():
+    from src.shared.session_protocol import led_frames
+
+    exp = expand({"version": 1, "steps": [
+        {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#ff0000",
+                                                 "white": 1, "brightness": 0.5,
+                                                 "last": 2, "duration_s": 1}},
+        {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#00ff00",
+                                                 "first": 3}}]},
+        module_type="ttl", led_strips={"cue": 4})
+    assert exp.ok, exp.errors
+    on, off, green = exp.leds
+    assert on.rgbw() == (128, 0, 0, 128) and on.rgb() == (128, 0, 0)
+    assert off.off and off.rgbw() == (0, 0, 0, 0)
+    assert green.white == 0 and green.rgbw() == (0, 255, 0, 0)
+    assert led_frames([on], {"cue": 4})["cue"] == [(128, 0, 0, 128)] * 2 + [(0, 0, 0, 0)] * 2
+    assert on.to_dict()["white"] == 1
+
+
+@pytest.mark.parametrize("white", [1.5, -0.1, "full", True])
+def test_leds_white_must_be_0_to_1(white):
+    exp = expand({"version": 1, "steps": [
+        {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000",
+                                                 "white": white}}]},
+        module_type="ttl", led_strips={"cue": 4})
+    assert not exp.ok and "white" in exp.errors[0] and exp.leds == []

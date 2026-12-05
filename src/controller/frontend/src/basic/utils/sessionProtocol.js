@@ -202,6 +202,12 @@ export function ledRgb(c) {
   return [1, 3, 5].map((i) => Math.floor(parseInt(c.color.slice(i, i + 2), 16) * b + 0.5));
 }
 
+/** ledRgb() plus an RGBW strip's white element: [r, g, b, w], 0-255. */
+export function ledRgbw(c) {
+  const b = c.off ? 0 : c.brightness;
+  return [...ledRgb(c), Math.floor((c.white ?? 0) * 255 * b + 0.5)];
+}
+
 export const cueEnd = (c) => c.t_s + (c.length_s ?? 0);
 
 /**
@@ -212,7 +218,7 @@ export const cueEnd = (c) => c.t_s + (c.length_s ?? 0);
  * ledStrips ({name: count | null}: the TTL module's LED strips).
  * Returns { edges: [{t_s, pin, level, step, action}],
  *           cues: [{t_s, output, file, volume, duration_s, length_s, step, action}],
- *           leds: [{t_s, strip, first, last, color, brightness, step, action, off, until_s}],
+ *           leds: [{t_s, strip, first, last, color, brightness, white, step, action, off, until_s}],
  *           errors, warnings, endState, ok, durationS, pins, outputs, strips }.
  */
 export function expand(protocol, { moduleId = null, allowedPins = null, moduleType = null,
@@ -432,6 +438,11 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
           errors.push(`step ${where}: brightness must be at most 1 (got ${fmtG(brightness)})`);
           brightness = null;
         }
+        let white = num(params.white ?? 0, "white", where, errors, { minimum: 0 });
+        if (white !== null && white > 1) {
+          errors.push(`step ${where}: white must be at most 1 (got ${fmtG(white)})`);
+          white = null;
+        }
         const first = int(params.first ?? 1, "first", where, errors, 1);
         let last = params.last ?? null;
         if (last !== null) {
@@ -450,7 +461,8 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
             warnings.push(`step ${where}: duration_s ${hold} is below ${MIN_WIDTH_S} s; timing may not hold`);
           }
         }
-        if (strips === null || color === null || brightness === null || first === null) continue;
+        if (strips === null || color === null || brightness === null || white === null
+          || first === null) continue;
         for (const strip of strips) {
           let count = ledStrips ? ledStrips[strip] : null;
           if (!isInt(count)) count = null;
@@ -460,11 +472,11 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
           }
           const end = last !== null ? last : count;
           const until = hold > 0 ? t0 + hold : null;
-          leds.push({ t_s: t0, strip, first, last: end, color, brightness, step: where, action,
-            off: false, until_s: until });
+          leds.push({ t_s: t0, strip, first, last: end, color, brightness, white, step: where,
+            action, off: false, until_s: until });
           if (until !== null) {
             leds.push({ t_s: until, strip, first, last: end, color: "#000000", brightness: 0,
-              step: where, action, off: true, until_s: null });
+              white: 0, step: where, action, off: true, until_s: null });
           }
         }
         continue;

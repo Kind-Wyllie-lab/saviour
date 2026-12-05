@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { cueEnd, expand, highSpans, ledRange, ledRgb } from "../../utils/sessionProtocol";
+import { cueEnd, expand, highSpans, ledRange, ledRgbw } from "../../utils/sessionProtocol";
 import { pinLabel } from "./pinNames";
 
 // Expand a protocol for the designer and previews: its TTL part against one
@@ -49,14 +49,18 @@ export function ledSpans(leds, { durationS = 0, endState = "all_inactive" } = {}
       const next = leds.slice(i + 1).find((d) => d.strip === c.strip && d.t_s > c.t_s + 1e-9 && overlaps(c, d));
       end = next ? next.t_s : (endState === "all_inactive" ? durationS : null);
     }
-    const [r, g, b] = ledRgb(c);
-    const dark = r + g + b === 0;
+    // The white element (RGBW strips) drawn as white added to the colour.
+    const [r, g, b, w] = ledRgbw(c);
+    const dark = r + g + b + w === 0;
+    const colorDark = r + g + b === 0;
+    const what = dark ? "Off"
+      : [colorDark ? null : c.color, w > 0 ? `white ${Math.round((c.white ?? 0) * 100)} %` : null].filter(Boolean).join(" + ");
     spans.push({
       row: `led:${c.strip}`,
       start: c.t_s,
       end: end !== null && end <= c.t_s ? c.t_s + 1e-3 : end,
-      color: `rgb(${r}, ${g}, ${b})`,
-      label: `${dark ? "Off" : c.color}${!dark && c.brightness < 1 ? ` at ${Math.round(c.brightness * 100)} %` : ""}, ${ledRange(c.first, c.last)} (step ${c.step})`,
+      color: `rgb(${Math.min(255, r + w)}, ${Math.min(255, g + w)}, ${Math.min(255, b + w)})`,
+      label: `${what}${!dark && c.brightness < 1 ? ` at ${Math.round(c.brightness * 100)} %` : ""}, ${ledRange(c.first, c.last)} (step ${c.step})`,
       step: c.step,
     });
   });

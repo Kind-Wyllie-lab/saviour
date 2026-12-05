@@ -155,8 +155,8 @@ function makeModules() {
         module: { name: "TTL box", group: "other" },
         led_strip_status: {
           strips: {
-            left: { count: 30, bus: "spi0", device: "/dev/spidev0.0", data_gpio: 10, order: "GRB", label: "Left cue light", mock: true },
-            right: { count: 30, bus: "spi3", device: "/dev/spidev3.0", data_gpio: 6, order: "GRB", label: "Right cue light", mock: true },
+            left: { count: 30, driver: "spi", bus: "spi0", device: "/dev/spidev0.0", data_gpio: 10, claims: [8, 10, 11], order: "GRB", rgbw: false, label: "Left cue light", mock: true },
+            right: { count: 30, driver: "pio", bus: null, device: "/dev/leds0", data_gpio: 4, claims: [4], order: "RGBW", rgbw: true, label: "Right cue light", mock: true },
           },
           errors: {},
         },
@@ -183,9 +183,10 @@ function makeModules() {
           // Two LED strips (plans/ttl-led-strip.md), simulated.
           led_strips: {
             left: { bus: "spi0", count: 30, order: "GRB", label: "Left cue light", mock: true },
-            right: { bus: "spi3", count: 30, order: "GRB", label: "Right cue light", mock: true },
+            right: { driver: "pio", gpio: 4, device: "/dev/leds0", count: 30, rgbw: true, label: "Right cue light", mock: true },
           },
-          _led_strip_orders: ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR"],
+          _led_strip_orders: ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR",
+                              "GRBW", "RGBW", "BRGW", "RBGW", "GBRW", "BGRW"],
           protocol: {
             version: 1, name: "habituation then tones", seed: 1234, end_state: "all_inactive",
             steps: [

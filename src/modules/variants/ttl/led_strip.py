@@ -1,27 +1,48 @@
 """
-Addressable LED strips (WS2812B / "NeoPixel") on the TTL module's Pi 5,
-driven over SPI: plans/ttl-led-strip.md.
+Addressable LED strips ("NeoPixels": WS2812B RGB, SK6812 RGBW) on the TTL
+module's Pi 5: plans/ttl-led-strip.md.
 
-The Pi 5's RP1 has no PWM/DMA path for rpi_ws281x, so each strip gets an SPI
-bus and the SPI hardware shapes the 800 kHz waveform: every data bit is four
-SPI bits at 3.2 MHz (0 -> 1000, 1 -> 1100: high 312 / 625 ns of 1.25 us),
-followed by a low tail longer than the strip's latch time. Only MOSI carries
-the data; the bus's clock (and any CS/MISO pins its overlay claims) can't be
-TTL pins.
+Two ways to drive a strip:
+
+- ``pio`` (preferred): the Pi 5 kernel's ``ws2812-pio`` overlay runs the
+  waveform on the RP1's PIO block. Any GPIO 0-27, up to four strips
+  (``/dev/leds0``-``/dev/leds3``, numbered in the order of the overlay lines
+  in config.txt), RGBW with ``rgbw=on``. A frame is 4 bytes an LED, R, G, B,
+  W, the whole strip in one write; the driver reorders them for the wire,
+  shapes the bits and latches. Only the data GPIO is claimed.
+- ``spi``: each strip gets an SPI bus and the SPI hardware shapes the
+  800 kHz waveform: every data bit is four SPI bits at 3.2 MHz (0 -> 1000,
+  1 -> 1100: high 312 / 625 ns of 1.25 us, inside both WS2812B and SK6812
+  timing), followed by a low tail longer than the strip's latch time. Only
+  MOSI carries the data; the bus's clock (and any CS/MISO pins its overlay
+  claims) can't be TTL pins.
 
 Config (``ttl.led_strips.<name>``)::
 
-    {"bus": "spi0", "count": 60, "order": "GRB", "label": "Left cue light",
-     "mock": false}
+    {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 60,
+     "rgbw": true, "label": "Left cue light", "mock": false}
+    {"driver": "spi", "bus": "spi0", "count": 60, "order": "GRB",
+     "label": "Left cue light", "mock": false}
 
-``bus`` is a key of ``BUSES`` (the overlay line it needs is in the table and
-on the TTL card); ``order`` is the strip's byte order (WS2812B: GRB);
+``driver`` defaults to ``spi`` (strips set up before PIO existed). ``count``
+must match the overlay's ``num_leds`` for a PIO strip. ``order`` is an SPI
+strip's byte order on the wire (WS2812B: GRB; SK6812 RGBW: GRBW); ``rgbw``
+says a PIO strip has a white element (its overlay line needs ``rgbw=on``).
 ``mock`` runs the strip without hardware (frames recorded, not sent).
+
+Pixels are (r, g, b, w), 0-255; RGB strips drop w.
+
+Signature of a strip read as the wrong kind (bench, 2026-12-05): an RGBW
+strip driven with 3 bytes an LED passes "all white" but shows a shifting
+multicolour pattern for a solid colour; a wrong RGB order gives a uniform
+wrong colour instead.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import re
 import threading
 import time
 
@@ -30,10 +51,12 @@ import time
 # WS2812B's 1.25 +/- 0.6 us.
 SPI_HZ = 3_200_000
 # Low tail after the data: 140 bytes = 350 us, past the newer WS2812B's
-# 280 us latch (the older ones need 50 us). A zero byte goes first too, so the
-# first bit isn't shaped by whatever MOSI idled at.
+# 280 us latch (the older ones need 50 us, SK6812 80 us). A zero byte goes
+# first too, so the first bit isn't shaped by whatever MOSI idled at.
 _TAIL = bytes(140)
 _HEAD = bytes(1)
+
+DRIVERS = ("pio", "spi")
 
 # Each SPI bus a strip can use: device node, the GPIO the strip's data line
 # goes to, every GPIO the overlay claims (none of them can be a TTL pin) and
@@ -48,7 +71,17 @@ BUSES: dict[str, dict] = {
     "spi5": {"device": "/dev/spidev5.0", "data_gpio": 14, "claims": [12, 13, 14, 15],
              "boot_config": ["dtoverlay=spi5-1cs-pi5"]},
 }
-ORDERS = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")
+
+# PIO strips: the RP1's PIO has four state machines, one a strip.
+PIO = {
+    "gpios": [0, 27],
+    "devices": [f"/dev/leds{i}" for i in range(4)],
+}
+_PIO_DEVICE = re.compile(r"^/dev/leds[0-3]$")
+
+RGB_ORDERS = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")
+RGBW_ORDERS = tuple(o + "W" for o in RGB_ORDERS)
+ORDERS = RGB_ORDERS + RGBW_ORDERS
 MAX_COUNT = 1000
 
 # One SPI byte for two data bits (high nibble first): 0 -> 1000, 1 -> 1100.
@@ -57,17 +90,70 @@ _ENCODE = [bytes(_NIBBLE[(b >> s) & 0b11] for s in (6, 4, 2, 0)) for b in range(
 
 _SPIDEV_BUFSIZ = "/sys/module/spidev/parameters/bufsiz"
 
+OFF = (0, 0, 0, 0)
 
-def encode(pixels: list[tuple[int, int, int]], order: str = "GRB") -> bytes:
-    """The SPI bytes for *pixels* ([(r, g, b)], 0-255) in the strip's byte
-    *order*: head, 12 bytes an LED, latch tail."""
-    idx = ["RGB".index(ch) for ch in order]
+
+def _rgbw(px) -> tuple[int, int, int, int]:
+    """A pixel as (r, g, b, w): an (r, g, b) gets w = 0."""
+    return (px[0], px[1], px[2], px[3] if len(px) > 3 else 0)
+
+
+def encode(pixels, order: str = "GRB") -> bytes:
+    """The SPI bytes for *pixels* ([(r, g, b[, w])], 0-255) in the strip's
+    byte *order* (an RGBW order sends w as well): head, 12 (RGB) or 16
+    (RGBW) bytes an LED, latch tail."""
+    idx = ["RGBW".index(ch) for ch in order]
     out = bytearray(_HEAD)
     for px in pixels:
+        px = _rgbw(px)
         for i in idx:
             out += _ENCODE[px[i]]
     out += _TAIL
     return bytes(out)
+
+
+def decode(data: bytes, order: str = "GRB") -> list[tuple]:
+    """encode() backwards (for tests and the mock): [(r, g, b)] for an RGB
+    order, [(r, g, b, w)] for an RGBW one."""
+    body = data[len(_HEAD):len(data) - len(_TAIL)]
+    rev = {v: k for k, v in _NIBBLE.items()}
+    vals = []
+    for i in range(0, len(body), 4):
+        b = 0
+        for byte in body[i:i + 4]:
+            b = (b << 2) | rev[byte]
+        vals.append(b)
+    idx = ["RGBW".index(ch) for ch in order]
+    n = len(order)
+    out = []
+    for i in range(0, len(vals), n):
+        px = [0] * n
+        for j, k in enumerate(idx):
+            px[k] = vals[i + j]
+        out.append(tuple(px))
+    return out
+
+
+def pio_frame(pixels) -> bytes:
+    """A ``ws2812-pio`` frame: R, G, B, W an LED (the driver reorders them
+    for the wire and drops W unless the overlay has ``rgbw=on``)."""
+    out = bytearray()
+    for px in pixels:
+        out += bytes(_rgbw(px))
+    return bytes(out)
+
+
+def pio_decode(data: bytes) -> list[tuple[int, int, int, int]]:
+    """pio_frame() backwards."""
+    return [tuple(data[i:i + 4]) for i in range(0, len(data), 4)]
+
+
+def pio_boot_line(gpio, count, rgbw: bool) -> str:
+    """The config.txt line for a PIO strip. brightness=255: full scale, so
+    the values logged are the values sent (any lower value scales every
+    channel)."""
+    return (f"dtoverlay=ws2812-pio,gpio={gpio},num_leds={count},brightness=255"
+            + (",rgbw=on" if rgbw else ""))
 
 
 def spidev_bufsiz(path: str = _SPIDEV_BUFSIZ) -> int | None:
@@ -79,23 +165,69 @@ def spidev_bufsiz(path: str = _SPIDEV_BUFSIZ) -> int | None:
         return None
 
 
+def driver_of(cfg: dict) -> str:
+    """A strip's driver: ``pio`` or ``spi`` (the default, for older settings)."""
+    return cfg.get("driver") or "spi"
+
+
+def is_rgbw(cfg: dict) -> bool:
+    """Whether the strip has a white element."""
+    if driver_of(cfg) == "pio":
+        return bool(cfg.get("rgbw", False))
+    return str(cfg.get("order", "GRB")).endswith("W")
+
+
+def _is_int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def validate_config(name: str, cfg) -> list[str]:
     """Problems with one ``ttl.led_strips`` entry (empty = fine)."""
     if not isinstance(cfg, dict):
         return [f"LED strip {name!r}: settings must be an object"]
     problems = []
-    if cfg.get("bus") not in BUSES:
-        problems.append(f"LED strip {name!r}: bus must be one of "
-                        f"{', '.join(BUSES)} (got {cfg.get('bus')!r})")
+    driver = driver_of(cfg)
+    if driver not in DRIVERS:
+        return [f"LED strip {name!r}: driver must be one of {', '.join(DRIVERS)} "
+                f"(got {driver!r})"]
+    if driver == "spi":
+        if cfg.get("bus") not in BUSES:
+            problems.append(f"LED strip {name!r}: bus must be one of "
+                            f"{', '.join(BUSES)} (got {cfg.get('bus')!r})")
+        if cfg.get("order", "GRB") not in ORDERS:
+            problems.append(f"LED strip {name!r}: order must be one of "
+                            f"{', '.join(ORDERS)} (got {cfg.get('order')!r})")
+    else:
+        lo, hi = PIO["gpios"]
+        gpio = cfg.get("gpio")
+        if not _is_int(gpio) or not lo <= gpio <= hi:
+            problems.append(f"LED strip {name!r}: gpio must be {lo}-{hi} "
+                            f"(got {gpio!r})")
+        device = cfg.get("device")
+        if not isinstance(device, str) or not _PIO_DEVICE.match(device):
+            problems.append(f"LED strip {name!r}: device must be one of "
+                            f"{', '.join(PIO['devices'])} (got {device!r})")
+        if not isinstance(cfg.get("rgbw", False), bool):
+            problems.append(f"LED strip {name!r}: rgbw must be true or false "
+                            f"(got {cfg.get('rgbw')!r})")
     count = cfg.get("count")
-    if isinstance(count, bool) or not isinstance(count, int) \
-            or not 1 <= count <= MAX_COUNT:
+    if not _is_int(count) or not 1 <= count <= MAX_COUNT:
         problems.append(f"LED strip {name!r}: count must be 1-{MAX_COUNT} LEDs "
                         f"(got {count!r})")
-    if cfg.get("order", "GRB") not in ORDERS:
-        problems.append(f"LED strip {name!r}: order must be one of "
-                        f"{', '.join(ORDERS)} (got {cfg.get('order')!r})")
     return problems
+
+
+def resources(cfg: dict) -> dict:
+    """What a (valid) strip uses: driver, device node, data GPIO, every GPIO
+    it claims and the config.txt lines it needs."""
+    if driver_of(cfg) == "pio":
+        return {"driver": "pio", "device": cfg["device"], "data_gpio": cfg["gpio"],
+                "claims": [cfg["gpio"]],
+                "boot_config": [pio_boot_line(cfg["gpio"], cfg["count"],
+                                              is_rgbw(cfg))]}
+    bus = BUSES[cfg["bus"]]
+    return {"driver": "spi", "device": bus["device"], "data_gpio": bus["data_gpio"],
+            "claims": list(bus["claims"]), "boot_config": list(bus["boot_config"])}
 
 
 class SpiDriver:
@@ -124,6 +256,37 @@ class SpiDriver:
             pass
 
 
+class PioDriver:
+    """Writes R, G, B, W frames to a ``ws2812-pio`` node (/dev/ledsN), kept
+    open. Every frame goes in one write at offset 0 (a single byte there
+    would set the overlay's brightness instead; a frame is never one byte)."""
+
+    def __init__(self, device: str):
+        self._fd = os.open(device, os.O_WRONLY)
+        self._positional = True
+        self.bufsiz = None
+
+    def write(self, data: bytes) -> None:
+        if self._positional:
+            try:
+                n = os.pwrite(self._fd, data, 0)
+            except OSError as e:
+                if e.errno != errno.ESPIPE:
+                    raise
+                self._positional = False    # a stream device: plain writes
+                n = os.write(self._fd, data)
+        else:
+            n = os.write(self._fd, data)
+        if n != len(data):
+            raise OSError(f"short write to the LED strip ({n} of {len(data)} bytes)")
+
+    def close(self) -> None:
+        try:
+            os.close(self._fd)
+        except OSError:
+            pass
+
+
 class MockDriver:
     """Keeps every frame written (with its time) instead of sending it."""
 
@@ -142,44 +305,38 @@ class MockDriver:
         self.closed = True
 
 
-def decode(data: bytes, order: str = "GRB") -> list[tuple[int, int, int]]:
-    """encode() backwards (for tests and the mock): [(r, g, b)]."""
-    body = data[len(_HEAD):len(data) - len(_TAIL)]
-    rev = {v: k for k, v in _NIBBLE.items()}
-    vals = []
-    for i in range(0, len(body), 4):
-        b = 0
-        for byte in body[i:i + 4]:
-            b = (b << 2) | rev[byte]
-        vals.append(b)
-    idx = ["RGB".index(ch) for ch in order]
-    out = []
-    for i in range(0, len(vals), 3):
-        rgb = [0, 0, 0]
-        for j, k in enumerate(idx):
-            rgb[k] = vals[i + j]
-        out.append(tuple(rgb))
-    return out
-
-
 class LedStrip:
     """One strip: its current colors and the driver that shows them."""
 
     def __init__(self, name: str, cfg: dict, *, driver=None):
         self.name = name
-        self.bus = cfg["bus"]
+        self.driver_kind = driver_of(cfg)
         self.count = int(cfg["count"])
-        self.order = cfg.get("order", "GRB")
+        self.rgbw = is_rgbw(cfg)
         self.label = (cfg.get("label") or "").strip()
         self.mock = bool(cfg.get("mock", False))
-        self.device = BUSES[self.bus]["device"]
-        self.pixels: list[tuple[int, int, int]] = [(0, 0, 0)] * self.count
+        res = resources(cfg)
+        self.device = res["device"]
+        self.data_gpio = res["data_gpio"]
+        self.claims = res["claims"]
+        if self.driver_kind == "pio":
+            self.bus = None
+            self.order = "RGBW" if self.rgbw else "RGB"   # what is written
+        else:
+            self.bus = cfg["bus"]
+            self.order = cfg.get("order", "GRB")
+        self.pixels: list[tuple[int, int, int, int]] = [OFF] * self.count
         self._lock = threading.Lock()
-        frame_bytes = len(encode([(0, 0, 0)] * self.count, self.order))
         if driver is None:
-            driver = MockDriver(self.device) if self.mock else SpiDriver(self.device)
+            if self.mock:
+                driver = MockDriver(self.device)
+            elif self.driver_kind == "pio":
+                driver = PioDriver(self.device)
+            else:
+                driver = SpiDriver(self.device)
         bufsiz = getattr(driver, "bufsiz", None)
-        if bufsiz is not None and frame_bytes > bufsiz:
+        frame_bytes = len(self._frame())
+        if self.driver_kind == "spi" and bufsiz is not None and frame_bytes > bufsiz:
             driver.close()
             raise ValueError(
                 f"LED strip {name!r}: {self.count} LEDs need {frame_bytes} bytes in "
@@ -188,35 +345,55 @@ class LedStrip:
         self.driver = driver
         self.last_shown_ns: int | None = None
 
-    def set(self, first: int, last: int | None, rgb: tuple[int, int, int]) -> None:
-        """LEDs *first*..*last* (from 1, inclusive; None = to the end) to *rgb*;
-        shown on the next show()."""
+    def _frame(self) -> bytes:
+        if self.driver_kind == "pio":
+            return pio_frame(self.pixels)
+        return encode(self.pixels, self.order)
+
+    def decode_frame(self, data: bytes) -> list[tuple[int, int, int, int]]:
+        """A frame this strip's driver was sent, back to (r, g, b, w) pixels
+        (w = 0 for an RGB SPI strip): for tests and the mock."""
+        if self.driver_kind == "pio":
+            return pio_decode(data)
+        return [_rgbw(px) for px in decode(data, self.order)]
+
+    def set(self, first: int, last: int | None, color) -> None:
+        """LEDs *first*..*last* (from 1, inclusive; None = to the end) to
+        *color* ((r, g, b) or (r, g, b, w); an RGB strip drops w); shown on
+        the next show()."""
+        px = self._own(color)
         hi = self.count if last is None else min(last, self.count)
         with self._lock:
             for i in range(max(first, 1) - 1, hi):
-                self.pixels[i] = rgb
+                self.pixels[i] = px
 
-    def fill(self, rgb: tuple[int, int, int]) -> None:
-        self.set(1, None, rgb)
+    def fill(self, color) -> None:
+        self.set(1, None, color)
 
-    def load(self, pixels: list[tuple[int, int, int]]) -> None:
+    def load(self, pixels) -> None:
         with self._lock:
-            self.pixels = list(pixels[:self.count]) + \
-                [(0, 0, 0)] * max(0, self.count - len(pixels))
+            self.pixels = [self._own(p) for p in pixels[:self.count]] + \
+                [OFF] * max(0, self.count - len(pixels))
 
     def show(self) -> int:
         """Send the current colors; returns time.time_ns() when the write
-        returned (the LEDs latch the new colors within the tail, 350 us)."""
+        returned (SPI: the LEDs latch the new colors within the tail,
+        350 us; PIO: not yet measured)."""
         with self._lock:
-            data = encode(self.pixels, self.order)
+            data = self._frame()
         self.driver.write(data)
         self.last_shown_ns = time.time_ns()
         return self.last_shown_ns
 
+    def _own(self, color) -> tuple[int, int, int, int]:
+        """*color* as this strip shows it: (r, g, b, w), w = 0 on RGB."""
+        px = _rgbw(color)
+        return px if self.rgbw else (px[0], px[1], px[2], 0)
+
     def lit(self) -> int:
         """How many LEDs are on."""
         with self._lock:
-            return sum(1 for p in self.pixels if p != (0, 0, 0))
+            return sum(1 for p in self.pixels if p != OFF)
 
     def close(self) -> None:
         self.driver.close()

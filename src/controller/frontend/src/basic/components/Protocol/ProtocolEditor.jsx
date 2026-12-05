@@ -182,9 +182,9 @@ function PlayFields({ step, sound, onChange, fixedOutput = false }) {
 }
 
 
-// An LED step's fields: colour, brightness, which LEDs (blank = the whole
-// strip) and how long (blank = until another step changes them).
-// strip: the track ({ count }).
+// An LED step's fields: colour, white (RGBW strips, or a step that already
+// sets it), brightness, which LEDs (blank = the whole strip) and how long
+// (blank = until another step changes them). strip: the track ({ count, rgbw }).
 function LedFields({ step, strip, onChange }) {
   const p = step.params ?? {};
   const setParam = (k, v) => {
@@ -195,12 +195,20 @@ function LedFields({ step, strip, onChange }) {
   };
   const color = /^#[0-9a-fA-F]{6}$/.test(p.color ?? "") ? p.color.toLowerCase() : "#ffffff";
   const pct = p.brightness === undefined ? 100 : Math.round(Number(p.brightness) * 1000) / 10;
+  const whitePct = p.white === undefined ? "" : Math.round(Number(p.white) * 1000) / 10;
+  const showWhite = !!strip?.rgbw || (p.white !== undefined && Number(p.white) !== 0);
   return (
     <>
       <label className="pe-field" title="The colour the LEDs light in">
         <span className="pe-field-label">Colour</span>
         <input type="color" className="pe-color" value={color} onChange={(e) => setParam("color", e.target.value)} />
       </label>
+      {showWhite && (
+        <NumField label="White" unit="%" value={Number.isFinite(whitePct) ? whitePct : p.white} width="4.5em" placeholder="0"
+          title={strip?.rgbw ? "The RGBW strip's white element, scaled by brightness like the colour"
+            : "This strip isn't RGBW, so white is ignored"}
+          onChange={(v) => setParam("white", v === "" || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) * 10) / 1000)} />
+      )}
       <NumField label="Brightness" unit="%" value={Number.isFinite(pct) ? pct : p.brightness} width="4.5em"
         title="Scales the colour. Anything below full (100 %, or a channel below 255) is made by the LEDs' own PWM, which can flicker or band on camera at short exposures"
         onChange={(v) => setParam("brightness", v === "" || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) * 10) / 1000)} />
@@ -258,8 +266,9 @@ function tracksFor(outputs, pinConfigs, ledStrips) {
     ...(outputs.leds ?? []).map((n) => {
       const st = ledStrips?.[n];
       const label = st?.label || n;
-      return { key: `led:${n}`, kind: "led", n, label, count: st?.count ?? null,
-        sub: ["LED strip", label !== n ? n : null, Number.isInteger(st?.count) ? `${st.count} LEDs` : null].filter(Boolean).join(" · ") };
+      return { key: `led:${n}`, kind: "led", n, label, count: st?.count ?? null, rgbw: !!st?.rgbw,
+        sub: ["LED strip", label !== n ? n : null,
+          Number.isInteger(st?.count) ? `${st.count} ${st.rgbw ? "RGBW " : ""}LEDs` : null].filter(Boolean).join(" · ") };
     }),
     ...outputs.sound.map((o) => ({ key: `snd:${o}`, kind: "snd", n: o, label: `Sound ${o}`, sub: `stereo output ${o} · channels ${chans(o)}` })),
   ];

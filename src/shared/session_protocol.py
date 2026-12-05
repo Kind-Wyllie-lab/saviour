@@ -73,7 +73,9 @@ Format (v1)::
   ``{"strip": "left", "color": "#ff0000", "brightness": 1, "first": 1,
   "last": 10, "duration_s": 2}``. ``strip`` names one of the module's
   ``ttl.led_strips`` (``strips``, a list, drives several with one step);
-  ``color`` is ``#rrggbb``; ``brightness`` scales it (0-1, default 1);
+  ``color`` is ``#rrggbb``; ``white`` drives an RGBW strip's white element
+  (0-1, default 0; RGB strips ignore it); ``brightness`` scales both (0-1,
+  default 1);
   ``first``/``last`` pick LEDs, numbered from 1, inclusive (default: the
   whole strip). ``duration_s`` turns those LEDs off again after that long
   (off, not back to what they were); absent or 0 leaves them lit until a
@@ -154,7 +156,8 @@ class LedCue:
     """Set LEDs *first*..*last* (from 1, inclusive; *last* None = to the end
     of the strip) of *strip* to *color* x *brightness* at session time *t_s*.
     *off*: the end of a step's ``duration_s`` (color black). *until_s*: when
-    a step with a ``duration_s`` turns them off again (None on the rest)."""
+    a step with a ``duration_s`` turns them off again (None on the rest).
+    *white*: an RGBW strip's white element (0-1, before brightness)."""
     t_s: float
     strip: str
     first: int
@@ -165,6 +168,7 @@ class LedCue:
     action: str = "leds"
     off: bool = False
     until_s: float | None = None
+    white: float = 0.0
 
     def rgb(self) -> tuple[int, int, int]:
         """The color the LEDs get, brightness applied (0-255 a channel)."""
@@ -172,9 +176,15 @@ class LedCue:
         return tuple(int(int(self.color[i:i + 2], 16) * b + 0.5)
                      for i in (1, 3, 5))
 
+    def rgbw(self) -> tuple[int, int, int, int]:
+        """rgb() plus the white element (0-255), brightness applied."""
+        b = 0.0 if self.off else self.brightness
+        return (*self.rgb(), int(self.white * 255 * b + 0.5))
+
     def to_dict(self) -> dict:
         return {"t_s": round(self.t_s, 6), "strip": self.strip, "first": self.first,
                 "last": self.last, "color": self.color, "brightness": self.brightness,
+                "white": self.white,
                 "off": self.off, "step": self.step, "action": self.action}
 
 
@@ -598,6 +608,13 @@ def expand(protocol: dict, *, module_id: str | None = None,
                     errors.append(f"step {where}: brightness must be at most 1 "
                                   f"(got {brightness:g})")
                     brightness = None
+                white = params.get("white")
+                white = _num(0 if white is None else white, "white", where, errors,
+                             minimum=0)
+                if white is not None and white > 1:
+                    errors.append(f"step {where}: white must be at most 1 "
+                                  f"(got {white:g})")
+                    white = None
                 first = params.get("first")
                 first = _int(1 if first is None else first, "first", where, errors, 1)
                 last = params.get("last")
@@ -620,7 +637,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
                         warnings.append(f"step {where}: duration_s {hold} is below "
                                         f"{MIN_WIDTH_S} s; timing may not hold")
                 if strips is None or color is None or brightness is None \
-                        or first is None:
+                        or white is None or first is None:
                     continue
                 for strip in strips:
                     count = (led_strips or {}).get(strip)
@@ -634,7 +651,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
                     end = last if last is not None else count
                     until = t0 + hold if hold > 0 else None
                     leds.append(LedCue(t0, strip, first, end, color, brightness,
-                                       where, action, until_s=until))
+                                       where, action, until_s=until, white=white))
                     if until is not None:
                         leds.append(LedCue(until, strip, first, end, "#000000", 0.0,
                                            where, action, off=True))
@@ -815,18 +832,18 @@ def module_tags(protocol) -> set[str]:
 
 
 def led_frames(cues: list[LedCue], counts: dict[str, int]) -> dict[str, list]:
-    """Each strip's colors after *cues* (in order): name -> [(r, g, b)] * count.
-    Strips in *counts* only; LEDs past a strip's count are ignored."""
-    frames = {name: [(0, 0, 0)] * n for name, n in counts.items()}
+    """Each strip's colors after *cues* (in order): name -> [(r, g, b, w)] *
+    count. Strips in *counts* only; LEDs past a strip's count are ignored."""
+    frames = {name: [(0, 0, 0, 0)] * n for name, n in counts.items()}
     for c in cues:
         frame = frames.get(c.strip)
         if frame is None:
             continue
         lo = c.first - 1
         hi = len(frame) if c.last is None else min(c.last, len(frame))
-        rgb = c.rgb()
+        rgbw = c.rgbw()
         for i in range(lo, hi):
-            frame[i] = rgb
+            frame[i] = rgbw
     return frames
 
 

@@ -34,8 +34,17 @@ class TestEncode:
 
     @pytest.mark.parametrize("order", ls.ORDERS)
     def test_round_trip_in_every_order(self, order):
-        px = [(1, 2, 3), (255, 0, 128), (17, 34, 51)]
-        assert ls.decode(ls.encode(px, order), order) == px
+        px = [(1, 2, 3, 4), (255, 0, 128, 9), (17, 34, 51, 255)]
+        want = px if order.endswith("W") else [p[:3] for p in px]
+        assert ls.decode(ls.encode(px, order), order) == want
+
+    def test_rgbw_is_four_bytes_an_led_on_the_wire_in_grbw(self):
+        data = ls.encode([(0, 0, 0, 255)], "GRBW")   # W last: 0xFF
+        body = data[1:-len(ls._TAIL)]
+        assert len(body) == 16
+        assert body[:12] == bytes([0x88] * 12) and body[12:] == bytes([0xCC] * 4)
+        # an RGB order drops w
+        assert len(ls.encode([(0, 0, 0, 255)], "GRB")) == 1 + 12 + len(ls._TAIL)
 
     def test_validate_config(self):
         assert ls.validate_config("a", {"bus": "spi0", "count": 60}) == []
@@ -56,8 +65,8 @@ class TestLedStrip:
         assert st.lit() == 2 and ts == st.last_shown_ns
         assert ls.decode(st.driver.frames[-1][1]) == [
             (0, 0, 0), (10, 20, 30), (10, 20, 30), (0, 0, 0), (0, 0, 0)]
-        st.set(4, None, (1, 1, 1))
-        assert st.pixels[3:] == [(1, 1, 1), (1, 1, 1)]
+        st.set(4, None, (1, 1, 1, 9))          # an RGB strip drops w
+        assert st.pixels[3:] == [(1, 1, 1, 0), (1, 1, 1, 0)]
 
     def test_frame_too_big_for_one_transfer_is_refused(self):
         drv = ls.MockDriver()
@@ -244,7 +253,8 @@ class TestLedProtocol:
         assert m.protocol_status()["resumed"]
         assert m.protocol_status()["led_missed"] == 2
         px = m.led_strips["left"].pixels
-        assert px[0] == (255, 0, 0) and px[1] == (0, 255, 0) and px[4] == (0, 0, 255)
+        assert px[0] == (255, 0, 0, 0) and px[1] == (0, 255, 0, 0)
+        assert px[4] == (0, 0, 255, 0)
         assert _led_rows(csv_path)[0][8] == "protocol resume"
 
     def test_bench_test_of_an_led_only_protocol(self, tmp_path):
@@ -284,3 +294,173 @@ class TestTestLedStrip:
         r = m.led_strip_status()
         assert list(r["strips"]) == ["right"] and "left" in r["errors"]
         assert r["buses"]["spi0"]["data_gpio"] == 10
+
+
+# ---------------------------------------------------------------------------
+# PIO strips (ws2812-pio) and RGBW (bench findings 2026-12-05)
+# ---------------------------------------------------------------------------
+
+PIO_STRIP = {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 3,
+             "rgbw": True}
+
+
+class TestPioConfig:
+    def test_validate(self):
+        assert ls.validate_config("a", PIO_STRIP) == []
+        bad = {"driver": "pio", "gpio": 28, "device": "/dev/leds4", "count": 3,
+               "rgbw": "yes"}
+        problems = ls.validate_config("a", bad)
+        assert len(problems) == 3
+        assert any("gpio must be 0-27" in p for p in problems)
+        assert ls.validate_config("a", {"driver": "dma", "count": 3})
+        # no bus or order needed for PIO; no driver key means SPI
+        assert ls.validate_config("a", {"bus": "spi0", "count": 3, "order": "GRBW"}) == []
+
+    def test_resources_and_boot_line(self):
+        res = ls.resources(PIO_STRIP)
+        assert res["claims"] == [4] and res["data_gpio"] == 4
+        assert res["boot_config"] == [
+            "dtoverlay=ws2812-pio,gpio=4,num_leds=3,brightness=255,rgbw=on"]
+        rgb = ls.resources({**PIO_STRIP, "rgbw": False})
+        assert not rgb["boot_config"][0].endswith("rgbw=on")
+        assert ls.is_rgbw(PIO_STRIP) and ls.is_rgbw({"bus": "spi0", "order": "GRBW"})
+        assert not ls.is_rgbw({"bus": "spi0", "count": 3})
+
+
+class TestPioStrip:
+    def test_frames_are_rgbw_bytes_with_no_spi_encoding(self):
+        st = ls.LedStrip("a", {**PIO_STRIP, "mock": True})
+        st.set(2, 2, (255, 0, 0))
+        st.set(3, 3, (0, 0, 0, 255))
+        st.show()
+        data = st.driver.frames[-1][1]
+        assert data == bytes([0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255])
+        assert st.decode_frame(data) == [(0, 0, 0, 0), (255, 0, 0, 0), (0, 0, 0, 255)]
+        assert st.lit() == 2 and st.bus is None and st.data_gpio == 4
+
+    def test_rgb_pio_strip_still_writes_four_bytes_but_drops_w(self):
+        st = ls.LedStrip("a", {**PIO_STRIP, "rgbw": False, "mock": True})
+        st.fill((1, 2, 3, 200))
+        st.show()
+        assert st.driver.frames[-1][1] == bytes([1, 2, 3, 0] * 3)
+
+    @pytest.mark.skipif(not hasattr(ls.os, "pwrite"), reason="no os.pwrite")
+    def test_driver_writes_each_frame_whole_at_offset_zero(self, tmp_path):
+        dev = tmp_path / "leds0"
+        dev.write_bytes(b"")
+        drv = ls.PioDriver(str(dev))
+        drv.write(bytes([1, 2, 3, 4] * 3))
+        drv.write(bytes([9, 9, 9, 9] * 3))
+        drv.close()
+        assert dev.read_bytes() == bytes([9, 9, 9, 9] * 3)
+
+    def test_driver_falls_back_to_plain_writes_on_a_stream_device(self, tmp_path):
+        import errno
+        dev = tmp_path / "leds0"
+        dev.write_bytes(b"")
+        drv = ls.PioDriver(str(dev))
+
+        def espipe(*a):
+            raise OSError(errno.ESPIPE, "Illegal seek")
+
+        with patch.object(ls.os, "pwrite", espipe, create=True):
+            drv.write(b"\x01\x02\x03\x04")
+            drv.write(b"\x05\x06\x07\x08")
+        drv.close()
+        assert dev.read_bytes() == b"\x01\x02\x03\x04\x05\x06\x07\x08"
+        assert drv._positional is False
+
+
+PIO_STRIPS = {"cue": {**PIO_STRIP, "mock": True, "count": 4, "label": "Cue"},
+              "rgb": {"driver": "pio", "gpio": 5, "device": "/dev/leds1", "count": 2,
+                      "mock": True}}
+
+
+class TestPioInTheModule:
+    def test_open_and_report(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips=PIO_STRIPS)
+        assert set(m.led_strips) == {"cue", "rgb"} and m._led_strip_errors == {}
+        ok, msg = m._check_led_strips()
+        assert ok and "cue (4 RGBW on PIO /dev/leds0, mock)" in msg
+        reported = [c for c in m.config.set.call_args_list
+                    if c.args[0] == "led_strip_status"][-1].args[1]
+        assert reported["strips"]["cue"]["driver"] == "pio"
+        assert reported["strips"]["cue"]["rgbw"] is True
+        assert reported["strips"]["cue"]["data_gpio"] == 4
+        assert reported["pio"]["devices"][0] == "/dev/leds0"
+
+    def test_gpio_used_as_a_ttl_pin_refuses_the_strip(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips=PIO_STRIPS, pins=(4, 17))
+        assert "cue" not in m.led_strips and "rgb" in m.led_strips
+        assert "GPIO 4 is a TTL pin" in m._led_strip_errors["cue"]
+        assert "another GPIO" in m._led_strip_errors["cue"]
+
+    def test_pio_gpio_inside_an_spi_bus_is_refused(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips={
+            "spi": {"bus": "spi3", "count": 3, "mock": True},   # claims 4-7
+            "pio": {**PIO_STRIP, "mock": True}})
+        assert list(m.led_strips) == ["spi"]
+        assert "already used by strip 'spi'" in m._led_strip_errors["pio"]
+
+    def test_one_strip_per_device(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips={
+            "a": {**PIO_STRIP, "mock": True},
+            "b": {**PIO_STRIP, "gpio": 12, "mock": True}})
+        assert list(m.led_strips) == ["a"]
+        assert "/dev/leds0 is already used" in m._led_strip_errors["b"]
+
+    def test_missing_device_names_the_overlay_line(self, tmp_path):
+        with patch.object(ttl_module.os.path, "exists", return_value=False):
+            m, _, _ = _ttl_with_strips(tmp_path, strips={"a": PIO_STRIP})
+        why = m._led_strip_errors["a"]
+        assert "dtoverlay=ws2812-pio,gpio=4,num_leds=3,brightness=255,rgbw=on" in why
+        assert "num_leds must match" in why
+
+    def test_white_reaches_rgbw_strips_and_the_csv(self, tmp_path):
+        t0 = time.time() + 0.05
+        m, _, csv_path = _ttl_with_strips(tmp_path, strips=PIO_STRIPS, protocol=_proto(
+            {"at_s": 0, "action": "leds", "params": {"strips": ["cue", "rgb"],
+                                                     "color": "#ff0000", "white": 1,
+                                                     "brightness": 0.5}},
+            end_state="hold"), start_at=t0)
+        TestLedProtocol()._run(m, csv_path)
+        assert m.led_strips["cue"].pixels == [(128, 0, 0, 128)] * 4
+        assert m.led_strips["rgb"].pixels == [(128, 0, 0, 0)] * 2
+        frame = m.led_strips["cue"].driver.frames[-1][1]
+        assert frame == bytes([128, 0, 0, 128] * 4)
+        header = csv_path.with_name(csv_path.stem + "_leds.csv").read_text() \
+            .splitlines()[0]
+        assert header.endswith(",late_ms,w")
+        rows = {r[1]: r for r in _led_rows(csv_path)}
+        assert rows["cue"][4:7] == ["128", "0", "0"] and rows["cue"][10] == "128"
+        assert rows["rgb"][10] == "0"            # what an RGB strip was sent
+        record = json.loads(csv_path.with_name(csv_path.stem + "_protocol.json")
+                            .read_text())
+        assert record["led_strips"]["cue"]["driver"] == "pio"
+        assert record["led_cues"][0]["white"] == 1
+
+    def test_resume_restores_white(self, tmp_path):
+        t0 = time.time() - 10
+        m, _, csv_path = _ttl_with_strips(tmp_path, strips=PIO_STRIPS, protocol=_proto(
+            {"at_s": 1, "action": "leds", "params": {"strip": "cue", "color": "#000000",
+                                                     "white": 1, "last": 2}},
+            {"at_s": 10.5, "action": "leds", "params": {"strip": "cue",
+                                                        "color": "#00ff00",
+                                                        "first": 4}},
+            end_state="hold"))
+        m.recording.session_protocol_start_at = t0
+        TestLedProtocol()._run(m, csv_path)
+        px = m.led_strips["cue"].pixels
+        assert px[:2] == [(0, 0, 0, 255)] * 2 and px[3] == (0, 255, 0, 0)
+        resume = _led_rows(csv_path)[0]
+        assert resume[8] == "protocol resume" and resume[10] == "-1"
+
+    def test_bench_light_with_white(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips=PIO_STRIPS)
+        m.is_recording = False
+        r = m.test_led_strip("cue", color="#000000", white=1, seconds=0.05)
+        assert r["result"] == "success" and r["rgbw"] == [0, 0, 0, 255]
+        assert m.led_strips["cue"].lit() == 4
+        m._led_test_thread.join(2)
+        assert m.led_strips["cue"].lit() == 0
+        assert "white must be at most 1" in m.test_led_strip("cue", white=2)["message"]

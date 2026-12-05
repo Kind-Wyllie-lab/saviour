@@ -14,18 +14,24 @@ export function scheduledPins(module) {
     .sort((a, b) => a - b);
 }
 
-/** A TTL module's LED strips: { name: { count, label, bus, data_gpio, open,
- *  error } }. From the `led_strip_status` section the module reports: open
- *  strips (open: true) and configured ones it couldn't open (open: false,
- *  error: why); a module that hasn't reported one is taken at its
- *  `ttl.led_strips` settings (open: null). */
+/** A TTL module's LED strips: { name: { count, label, driver, bus,
+ *  data_gpio, rgbw, open, error } }. From the `led_strip_status` section the
+ *  module reports: open strips (open: true) and configured ones it couldn't
+ *  open (open: false, error: why); a module that hasn't reported one is
+ *  taken at its `ttl.led_strips` settings (open: null). */
 export function ledStripsOf(module) {
   const cfg = module?.config ?? {};
   const settings = cfg.ttl?.led_strips && typeof cfg.ttl.led_strips === "object" ? cfg.ttl.led_strips : {};
   const status = cfg.led_strip_status;
   const out = {};
-  const base = (n, s) => ({ count: Number.isInteger(s?.count) ? s.count : null, label: s?.label || "",
-    bus: s?.bus ?? null, data_gpio: s?.data_gpio ?? null });
+  // A reported strip says rgbw; settings say it as rgbw (PIO) or an RGBW
+  // colour order (SPI).
+  const base = (n, s) => {
+    const driver = s?.driver || "spi";
+    return { count: Number.isInteger(s?.count) ? s.count : null, label: s?.label || "", driver,
+      bus: s?.bus ?? null, data_gpio: s?.data_gpio ?? (driver === "pio" ? s?.gpio ?? null : null),
+      rgbw: typeof s?.rgbw === "boolean" ? s.rgbw : String(s?.order ?? "").endsWith("W") };
+  };
   if (status && status.strips && typeof status.strips === "object") {
     for (const [n, s] of Object.entries(status.strips)) out[n] = { ...base(n, s), open: true };
     for (const [n, why] of Object.entries(status.errors ?? {})) {

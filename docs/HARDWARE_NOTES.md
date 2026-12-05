@@ -61,6 +61,45 @@ Checked 2026-11-24 from the overlays shipped with Raspberry Pi OS (Bookworm,
 - Nothing in `setup.sh` / `saviour-config` writes an audio overlay yet: it
   is set by hand in `/boot/firmware/config.txt`.
 
+## Addressable LED strips ("NeoPixels") on a Pi 5 (`ttl` module)
+
+Bench test 2026-12-05 on a bare Pi 5 (not a SAVIOUR module), strip powered
+from the Pi's 5 V pin, data on GPIO4, short leads, no level shifter.
+
+- **The strip we have is RGBW (SK6812-style), not WS2812B.** It reads
+  32 bits per LED (G, R, B, W on the wire). Driven with 24 bits per LED,
+  each LED takes in part of the next one's data. **The signature:** "fill
+  white" looks right (every byte the same, so misalignment is invisible),
+  but solid red/green/blue shows a multicolour pattern that shifts one LED
+  per colour change; pixel 1 alone red is red, pixel 2 alone red shows
+  **green**. A wrong colour *order* (RGB vs GRB) gives a *uniform* wrong
+  colour instead.
+- **The kernel's `ws2812-pio` overlay works** and is what the TTL module
+  now uses by default (`driver: "pio"`). It runs on the RP1's PIO block,
+  so timing is in hardware; no SPI; any GPIO 0-27; up to 4 strips (one PIO
+  state machine each); RGBW with `rgbw=on`. Line:
+  `dtoverlay=ws2812-pio,gpio=4,num_leds=60,brightness=255,rgbw=on`
+  (`sudo dtoverlay ws2812-pio ...` loads it without a reboot). It makes
+  `/dev/leds0` (root-only; `saviour.service` runs as root).
+- **Writing:** 4 bytes per LED, R, G, B, W, the whole strip in one write;
+  the driver reorders for the wire, shapes the bits and latches. A single
+  byte at offset 0 sets brightness instead.
+- **Brightness:** below 255 scales every channel (with gamma, per the bench
+  notes), i.e. dimming by the LEDs' own PWM, and the values logged would not
+  be the values emitted. The TTL module's suggested line uses
+  `brightness=255`; dimming goes through the protocol's `brightness`, which
+  is logged. (The bench notes also call `brightness=0` a pass-through; not
+  confirmed, and it may mean "off".)
+- **3.3 V data with no level shifter worked** on short leads. Treat that as
+  marginal (SK6812 wants ~0.7 × VDD ≈ 3.5 V); keep the 74AHCT125, ~330 Ω
+  series and 1000 µF at the strip on the rig, plus a separate 5 V supply
+  for more than a handful of LEDs.
+- **Not yet measured:** how long a write to `/dev/leds0` blocks and when the
+  LEDs latch relative to its return (SPI is ~2 ms for 60 LEDs); what the
+  driver does when a frame is shorter or longer than `num_leds`; whether
+  `/dev/ledsN` really follows the order of the overlay lines; behaviour
+  through a level shifter; the real LED count.
+
 ## Module offline detection
 
 - Modules do **not** send a graceful mDNS goodbye on ungraceful disconnection (power loss, switch unplug). The heartbeat timeout (90 s, `HEARTBEAT_TIMEOUT_SECS` in `modules.py`) is the only mechanism for these. `last_heartbeat_time` must be non-zero before the timeout fires, so newly registered modules with no heartbeat yet are not immediately evicted.

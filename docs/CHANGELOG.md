@@ -26,6 +26,12 @@ future condensing pass, the same way this batch was moved.
   /dev/leds0). A change flags `/run/reboot-required`. The module's "no
   /dev/ledsN" error and the card's boot-config note name the command.
   Tests in `test_ttl_led_strip.py::TestBootConfig`.
+- **Fix: LED strips vanished on every TTL module restart.** The startup
+  config load pruned `ttl.led_strips.<name>` as a stale key, because
+  `ttl_config.json` ships `led_strips: {}`; any strip added on the card was
+  gone after a restart (seen on `ttl_2904`: "Pruning stale config key:
+  ttl.led_strips.led"). `ttl.led_strips` is now a user-keyed map like
+  `ttl.pins` (`config.py` `_USER_KEYED_MAPS`).
 
 ## 2026-12-05
 

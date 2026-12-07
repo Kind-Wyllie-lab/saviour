@@ -272,6 +272,16 @@ class TestPruneStaleKeys:
         self.cfg._prune_stale_keys(target, reference)
         assert target == {}
 
+    def test_user_keyed_maps_not_pruned(self):
+        """ttl.led_strips is {} in ttl_config.json; a strip the user added
+        (on the card or by saviour-config) used to be dropped at startup."""
+        strip = {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 60}
+        target    = {"ttl": {"pins": {"5": {"mode": "input"}}, "led_strips": {"led": strip}}}
+        reference = {"ttl": {"pins": {"19": {}}, "led_strips": {}}}
+        self.cfg._prune_stale_keys(target, reference)
+        assert target["ttl"]["led_strips"] == {"led": strip}
+        assert "5" in target["ttl"]["pins"]
+
     def test_prunes_entire_stale_section(self):
         target    = {"camera": {"fps": 30}, "old_section": {"x": 1}}
         reference = {"camera": {"fps": 30}}

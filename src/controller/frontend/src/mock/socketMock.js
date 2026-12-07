@@ -742,7 +742,15 @@ const ROUTER = {
         r.holdUntil = t + APA_LEASE_MS;
         break;
       case "deactivate_shock": r.shockActivated = false; r.pulseOnUntil = 0; break;
-      case "test_led_strip": break; // the strips are simulated: nothing to light
+      case "test_led_strip": // the strips are simulated: nothing to light, but reply
+      case "stop_led_test": {
+        const p = payload.params ?? {};
+        setTimeout(() => this._fire("led_test_result", {
+          module_id: payload.module_id, command: payload.type, result: "success",
+          strips: p.strip ? [p.strip] : [], seconds: p.seconds ?? 2,
+        }), 150);
+        break;
+      }
       case "start_motor": r.rotating = true; break;
       case "stop_motor": r.rotating = false; break;
       case "reset_pulse_counter": if (!r.shockActivated) { r.attempted = 0; r.delivered = 0; } break;

@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-07
 
+- **LED strip Test panel** on the TTL card's LED strips tab: strip (all or
+  one), Show (whole strip, last LED only to check the LED count, first LED
+  only to check the data line), For (1-30 s), brightness, colour chips (red,
+  green, blue, RGB white, the white LED on RGBW strips, custom), **Light**
+  and **Off**, and the module's reply (lit / refused and why) under it. New
+  module command `stop_led_test` (refused while recording or during a
+  protocol test); `web.py` forwards `test_led_strip` / `stop_led_test`
+  replies as `led_test_result`. Replaces the per-strip colour + "Light 2 s"
+  row and the test white / brightness fields under Advanced.
 - **TTL LED strips: saviour-config writes the boot config.** A strip's
   `ws2812-pio` (or SPI) overlay line used to be added to
   `/boot/firmware/config.txt` by hand. `saviour-config` now keeps those lines

@@ -471,3 +471,47 @@
 .led-strip__meta { margin-top: 8px; font-size: 0.75rem; opacity: 0.65; }
 .led-strips__wiring ul { margin: 6px 0 0; padding-left: 18px; font-size: 0.8rem; opacity: 0.8; }
 .led-strips__wiring li { margin-bottom: 4px; }
+
+/* LED strips: Test panel */
+.led-test {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--accent-color);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent-color) 5%, var(--card-bg-color));
+}
+.led-test__row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.led-test__title { font-weight: 600; align-self: center; margin-right: 4px; }
+.led-test__colors { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.led-test__chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 0.82em;
+  cursor: pointer;
+}
+.led-test__chip:hover { border-color: var(--accent-color); }
+.led-test__chip--on { border-color: var(--accent-color); box-shadow: 0 0 0 1px var(--accent-color); }
+.led-test__chip input[type="color"] { width: 18px; height: 18px; padding: 0; border: none; background: none; cursor: pointer; }
+.led-test__dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--border-color); }
+.led-test__actions { display: flex; gap: 6px; margin-left: auto; }
+.led-test__go,
+.led-test__off {
+  padding: 6px 16px;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.led-test__go { border: none; background: var(--accent-color); color: #fff; }
+.led-test__off { border: 1px solid var(--border-color); background: transparent; color: var(--text-color); }
+.led-test__go:disabled,
+.led-test__off:disabled { opacity: 0.45; cursor: not-allowed; }
+.led-test__note { font-size: 0.8em; color: var(--secondary-text-color); }
+.led-test__note--bad { color: var(--recording-color); }

@@ -5214,6 +5214,16 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                             "result": status.get("result"),
                             "message": status.get("message", ""),
                         })
+                    elif command in ("test_led_strip", "stop_led_test"):
+                        # The TTL card's LED strip Test panel.
+                        self.socketio.emit("led_test_result", {
+                            "module_id": module_id,
+                            "command": command,
+                            "result": status.get("result"),
+                            "message": status.get("message", ""),
+                            "strips": status.get("strips"),
+                            "seconds": status.get("seconds"),
+                        })
                     elif command == "play_sound":
                         # The sound card's output Test buttons.
                         self.socketio.emit("sound_test_result", {

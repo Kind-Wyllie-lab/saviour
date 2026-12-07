@@ -96,9 +96,20 @@ from the Pi's 5 V pin, data on GPIO4, short leads, no level shifter.
   for more than a handful of LEDs.
 - **Not yet measured:** how long a write to `/dev/leds0` blocks and when the
   LEDs latch relative to its return (SPI is ~2 ms for 60 LEDs); what the
-  driver does when a frame is shorter or longer than `num_leds`; whether
-  `/dev/ledsN` really follows the order of the overlay lines; behaviour
+  driver does when a frame is shorter or longer than `num_leds`; behaviour
   through a level shifter; the real LED count.
+
+- **`/dev/ledsN` does not follow the order of the overlay lines** (rig
+  `ttl_2904`, 2026-12-07): with `gpio=4` written first and `gpio=17`
+  second, the kernel logged `GPIO 17 as /dev/leds0` and `GPIO 4 as
+  /dev/leds1`. Nodes are numbered in probe order, which followed the device
+  tree (later overlays' nodes first). The module now takes each strip's node
+  from the kernel's `Instantiated N LEDs on GPIO g as /dev/x` line.
+- **The driver drops frames silently:** `write()` copies the frame and returns;
+  a work item sends it, and if `pio_sm_xfer_data` fails the frame is skipped
+  with no error (`drivers/misc/ws2812-pio-rp1.c`). So "off" in software isn't
+  proof; Off blanks every strip twice, and writes to different strips are
+  spaced 4 ms apart.
 
 ## Module offline detection
 

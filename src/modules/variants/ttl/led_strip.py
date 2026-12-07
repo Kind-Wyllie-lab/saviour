@@ -256,10 +256,50 @@ class SpiDriver:
             pass
 
 
+# The kernel names the nodes in probe order, which is not the order of the
+# overlay lines (on ttl_2904, 2026-12-07: the gpio=4 line came first but got
+# /dev/leds1). Its log says which GPIO each node drives.
+_PIO_LOG_RE = re.compile(r"Instantiated (\d+) LEDs on GPIO (\d+) as (/dev/\S+)")
+
+
+def parse_pio_log(text: str) -> dict[int, dict]:
+    """{gpio: {"device", "count"}} from the ws2812-pio-rp1 probe lines in a
+    kernel log (the last line for a GPIO wins)."""
+    out: dict[int, dict] = {}
+    for count, gpio, device in _PIO_LOG_RE.findall(text or ""):
+        out[int(gpio)] = {"device": device, "count": int(count)}
+    return out
+
+
+def kernel_pio_devices() -> dict[int, dict]:
+    """The ws2812-pio nodes the running kernel made, by GPIO (this boot's
+    kernel log; needs root for dmesg). {} if it can't be read."""
+    import subprocess
+    for cmd in (["journalctl", "-k", "-b", "-o", "cat", "--no-pager", "-g", "ws2812"],
+                ["dmesg"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        found = parse_pio_log(r.stdout)
+        if found:
+            return found
+    return {}
+
+
 class PioDriver:
     """Writes R, G, B, W frames to a ``ws2812-pio`` node (/dev/ledsN), kept
     open. Every frame goes in one write at offset 0 (a single byte there
-    would set the overlay's brightness instead; a frame is never one byte)."""
+    would set the overlay's brightness instead; a frame is never one byte).
+
+    The kernel driver copies the frame and sends it from a work item; if the
+    PIO transfer fails it drops the frame without an error. Writes to
+    different strips are spaced by MIN_GAP_S (one frame of 60 RGBW LEDs is
+    ~2.4 ms plus the latch) so two transfers aren't started together."""
+
+    MIN_GAP_S = 0.004
+    _gap_lock = threading.Lock()
+    _last_write = 0.0
 
     def __init__(self, device: str):
         self._fd = os.open(device, os.O_WRONLY)
@@ -267,6 +307,16 @@ class PioDriver:
         self.bufsiz = None
 
     def write(self, data: bytes) -> None:
+        with PioDriver._gap_lock:
+            wait = PioDriver._last_write + PioDriver.MIN_GAP_S - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                self._write(data)
+            finally:
+                PioDriver._last_write = time.monotonic()
+
+    def _write(self, data: bytes) -> None:
         if self._positional:
             try:
                 n = os.pwrite(self._fd, data, 0)

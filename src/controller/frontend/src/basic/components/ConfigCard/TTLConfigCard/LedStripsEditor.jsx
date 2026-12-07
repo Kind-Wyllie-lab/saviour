@@ -112,16 +112,14 @@ function LedTestPanel({ id, strips, names, status, savedStrips, why }) {
   const blocked = why || (!targets.length ? "No saved, running strip to test" : null);
 
   const light = () => {
-    targets.forEach((n) => {
-      const count = Number(status.strips[n]?.count ?? strips[n]?.count) || 1;
-      const range = pattern === "last" ? { first: count, last: count } : pattern === "first" ? { first: 1, last: 1 } : {};
-      socket.emit("send_command", {
-        module_id: id, type: "test_led_strip",
-        params: { strip: n, color: p.color, white: isRgbw(strips[n]) ? p.white : 0,
-          brightness: brightness / 100, seconds, ...range },
-      });
+    // One command for every strip: a second test_led_strip would end the first.
+    const allRgbw = targets.every((n) => isRgbw(strips[n]));
+    socket.emit("send_command", {
+      module_id: id, type: "test_led_strip",
+      params: { strip: targets, color: p.color, white: anyRgbw ? p.white : 0,
+        brightness: brightness / 100, seconds, ...(pattern === "all" ? {} : { only: pattern }) },
     });
-    setReply(null);
+    setReply(p.white && !allRgbw ? { ok: true, text: "RGB strips have no white LED: they stay dark." } : null);
     setLit({ until: Date.now() + seconds * 1000 });
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setLit(null), seconds * 1000);

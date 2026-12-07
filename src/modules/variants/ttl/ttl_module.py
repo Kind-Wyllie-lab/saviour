@@ -1210,11 +1210,28 @@ class TTLModule(Module):
                 pass
         device_owner: dict[str, str] = {}
         gpio_owner: dict[int, str] = {}
+        kernel_pio = None
         for name, sc in cfg.items():
             problems = led_strip.validate_config(name, sc)
             if problems:
                 errors[name] = "; ".join(problems)
                 continue
+            if sc.get("driver") == "pio" and not sc.get("mock"):
+                # The node the kernel made for this GPIO, whatever the
+                # config's device says (nodes are numbered in probe order).
+                if kernel_pio is None:
+                    kernel_pio = self._kernel_pio_devices()
+                actual = kernel_pio.get(sc.get("gpio"))
+                if actual and actual["device"] != sc.get("device"):
+                    self.logger.info(
+                        f"LED strip {name!r}: GPIO {sc.get('gpio')} is "
+                        f"{actual['device']} (config said {sc.get('device')})")
+                    sc = {**sc, "device": actual["device"]}
+                if actual and actual["count"] != sc.get("count"):
+                    self.logger.warning(
+                        f"LED strip {name!r}: the kernel has {actual['count']} "
+                        f"LEDs on GPIO {sc.get('gpio')}, config says "
+                        f"{sc.get('count')}: reboot to apply the new count")
             res = led_strip.resources(sc)
             what = (f"bus {sc['bus']}" if res["driver"] == "spi"
                     else f"GPIO {res['data_gpio']}")
@@ -1246,9 +1263,9 @@ class TTLModule(Module):
                                 f"written; reboot the module to start it")
                 continue
             if not sc.get("mock") and not os.path.exists(res["device"]):
-                hint = (" (the strips' devices are numbered in the order of "
-                        "their ws2812-pio lines; num_leds must match the LED "
-                        "count)" if res["driver"] == "pio" else "")
+                hint = (" (the kernel numbers the nodes in probe order; the "
+                        "module finds each strip's node by GPIO; num_leds must "
+                        "match the LED count)" if res["driver"] == "pio" else "")
                 errors[name] = (
                     f"LED strip {name!r}: no {res['device']}: add "
                     f"{' and '.join(repr(x) for x in res['boot_config'])} to "
@@ -1353,15 +1370,24 @@ class TTLModule(Module):
         r, g, b, w = cue.rgbw()
         return (r, g, b, w if st.rgbw else 0)
 
-    def _leds_all_off(self, source: str, log: bool = True) -> None:
-        """Every lit strip off, logged (when *log*) in the LED CSV."""
+    def _kernel_pio_devices(self) -> dict:
+        return led_strip.kernel_pio_devices()
+
+    def _leds_all_off(self, source: str, log: bool = True, force: bool = False) -> None:
+        """Every lit strip off, logged (when *log*) in the LED CSV. *force*:
+        blank every strip, lit or not, twice (the kernel driver can drop a
+        frame without telling us, so the software's idea of "off" may be
+        wrong; the Off button and the end of a test use this)."""
         for name, st in list(getattr(self, "led_strips", {}).items()):
             try:
-                if not st.lit():
+                was_lit = st.lit()
+                if not was_lit and not force:
                     continue
                 st.fill((0, 0, 0))
                 ts = st.show()
-                if log:
+                if force:
+                    ts = st.show()
+                if log and was_lit:
                     self._write_led_event(ts, name, 1, st.count, (0, 0, 0),
                                           source=source)
             except Exception as e:  # noqa: BLE001
@@ -1471,9 +1497,10 @@ class TTLModule(Module):
     def test_led_strip(self, strip: str | None = None, color: str = "#ffffff",
                        brightness: float = 1.0, seconds: float = 2.0,
                        first: int = 1, last: int | None = None,
-                       white: float = 0.0) -> dict:
+                       white: float = 0.0, only: str | None = None) -> dict:
         """Light *strip* (default: every strip) for *seconds*, then off: a
-        bench check of the wiring. Refused while recording or while a
+        bench check of the wiring. *only*: "first" or "last" lights just that
+        LED of each strip (data line / LED count check). Refused while recording or while a
         protocol (or its test) runs."""
         if self.is_recording:
             return {"result": "error",
@@ -1486,19 +1513,29 @@ class TTLModule(Module):
             reasons = "; ".join(self._led_strip_errors.values())
             return {"result": "error",
                     "message": "No LED strip is open" + (f" ({reasons})" if reasons else "")}
-        names = list(self.led_strips) if not strip else [strip]
+        names = list(self.led_strips) if not strip else (
+            [str(n) for n in strip] if isinstance(strip, (list, tuple)) else [strip])
         missing = [n for n in names if n not in self.led_strips]
         if missing:
             why = self._led_strip_errors.get(missing[0])
             return {"result": "error",
                     "message": why or f"No LED strip {missing[0]!r} on this module"}
-        errors: list[str] = []
-        params = {"strips": names, "color": color, "brightness": brightness,
-                  "white": white, "first": first, "last": last}
+        base = {"color": color, "brightness": brightness, "white": white}
+        if only in ("first", "last"):
+            counts = self._led_strip_counts()
+            steps = [{"at_s": 0, "action": "leds", "params": {
+                **base, "strip": n,
+                "first": 1 if only == "first" else counts.get(n, 1),
+                "last": 1 if only == "first" else counts.get(n, 1)}} for n in names]
+        elif only:
+            return {"result": "error", "message": f"only must be 'first' or 'last' (got {only!r})"}
+        else:
+            steps = [{"at_s": 0, "action": "leds",
+                      "params": {**base, "strips": names, "first": first, "last": last}}]
         exp = session_protocol.expand(
-            {"version": 1, "steps": [{"at_s": 0, "action": "leds", "params": params}]},
+            {"version": 1, "steps": steps},
             module_type="ttl", led_strips=self._led_strip_counts())
-        errors = exp.errors
+        errors: list[str] = list(exp.errors)
         try:
             seconds = float(seconds)
         except (TypeError, ValueError):
@@ -1517,7 +1554,7 @@ class TTLModule(Module):
 
         def off_later() -> None:
             stop.wait(seconds)
-            self._leds_all_off("test", log=False)
+            self._leds_all_off("test", log=False, force=True)
 
         self._led_test_thread = threading.Thread(
             target=off_later, daemon=True, name="ttl-led-test")
@@ -1535,7 +1572,7 @@ class TTLModule(Module):
         if thread is not None and thread.is_alive():
             return {"result": "error", "message": "A protocol test is running: stop it first"}
         self._stop_led_test()
-        self._leds_all_off("test", log=False)
+        self._leds_all_off("test", log=False, force=True)
         return {"result": "success", "stopped": True}
 
     def led_strip_status(self) -> dict:

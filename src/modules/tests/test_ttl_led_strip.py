@@ -582,3 +582,81 @@ class TestModuleWritesBootConfig:
                 patch.object(ttl_module.os, "geteuid", return_value=1000):
             _ttl_with_strips(tmp_path, strips=strips)
         assert boot.read_text() == "[all]\n"
+
+
+# ---------------------------------------------------------------------------
+# Kernel node numbering, forced off, write spacing (rig 2026-12-07: GPIO 17
+# came up as /dev/leds0 and GPIO 4 as /dev/leds1, the reverse of the lines)
+# ---------------------------------------------------------------------------
+
+KERNEL_LOG = (
+    "rp1-pio 1f00178000.pio: Created instance as pio0\n"
+    "ws2812-pio-rp1 ws2812_pio@11: Instantiated 60 LEDs on GPIO 17 as /dev/leds0\n"
+    "ws2812-pio-rp1 ws2812_pio@4: Instantiated 60 LEDs on GPIO 4 as /dev/leds1\n")
+
+
+class TestKernelPioNodes:
+    def test_parse_log(self):
+        assert ls.parse_pio_log(KERNEL_LOG) == {
+            17: {"device": "/dev/leds0", "count": 60},
+            4: {"device": "/dev/leds1", "count": 60}}
+        assert ls.parse_pio_log("") == {}
+
+    def test_strips_open_the_node_the_kernel_made_for_their_gpio(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, strips={}, pins=())
+        values = {"ttl.active_logic": "active_high", "ttl.led_strips": {
+            "a": {**PIO_STRIP, "count": 60, "device": "/dev/leds0"},
+            "b": {**PIO_STRIP, "gpio": 17, "count": 60, "device": "/dev/leds1"}}}
+        m.config.get.side_effect = lambda k, d=None: values.get(k, d)
+        m._kernel_pio_devices = lambda: ls.parse_pio_log(KERNEL_LOG)
+        opened = {}
+        def fake_strip(name, cfg):
+            opened[name] = cfg["device"]
+            return MagicMock(count=60, rgbw=True, mock=False, data_gpio=cfg["gpio"])
+        with patch.object(ttl_module.os.path, "exists", return_value=True), \
+                patch.object(ttl_module.led_strip, "LedStrip", side_effect=fake_strip):
+            m._open_led_strips()
+        assert opened == {"a": "/dev/leds1", "b": "/dev/leds0"}
+
+
+class TestForcedOff:
+    def test_off_blanks_a_strip_the_software_thinks_is_off(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        m.is_recording = False
+        st = m.led_strips["left"]
+        writes = []
+        st.show = lambda: writes.append(st.lit()) or 0
+        assert st.lit() == 0
+        assert m.stop_led_test()["result"] == "success"
+        assert writes == [0, 0]          # blanked twice although "already off"
+
+    def test_all_strips_lit_together(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, pins=())
+        m.is_recording = False
+        r = m.test_led_strip(None, color="#00ff00", seconds=10)
+        assert r["result"] == "success" and set(r["strips"]) == {"left", "right"}
+        assert all(st.lit() for st in m.led_strips.values())
+        m.stop_led_test()
+        assert not any(st.lit() for st in m.led_strips.values())
+
+    def test_only_last_led_of_each_strip(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path, pins=())
+        m.is_recording = False
+        assert m.test_led_strip(None, only="last", seconds=10)["result"] == "success"
+        for st in m.led_strips.values():
+            assert st.lit() == 1 and st.pixels[-1] != ls.OFF
+        m.stop_led_test()
+        assert "only must be" in m.test_led_strip(None, only="middle")["message"]
+
+
+class TestPioWriteSpacing:
+    def test_writes_to_different_nodes_are_spaced(self, tmp_path):
+        a, b = tmp_path / "a", tmp_path / "b"
+        a.write_bytes(b""), b.write_bytes(b"")
+        da, db = ls.PioDriver(str(a)), ls.PioDriver(str(b))
+        t0 = time.monotonic()
+        for _ in range(3):
+            da.write(b"\0" * 8)
+            db.write(b"\0" * 8)
+        assert time.monotonic() - t0 >= 5 * ls.PioDriver.MIN_GAP_S * 0.9
+        da.close(), db.close()

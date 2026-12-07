@@ -13,6 +13,20 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-07
 
+- **Fix: LED strip 2 (GPIO 17) wouldn't turn off.**
+  - **Swapped devices.** The kernel had made GPIO 17 `/dev/leds0` and
+    GPIO 4 `/dev/leds1`, the reverse of what the config assumed (the order
+    of the boot lines). So each strip's settings drove the other strip. The
+    module now opens the node the kernel log names for each strip's GPIO,
+    and warns when the kernel's LED count differs from the config.
+  - **One command for all strips.** "All strips" sent one test per strip,
+    so each ended the one before it; it is now one command (`strip` may be
+    a list, `only: first|last` per strip).
+  - **Off always blanks.** It used to skip strips the software thought were
+    already off. It now blanks every strip, twice, because the driver
+    silently drops a frame whose PIO transfer fails.
+  - **Spaced writes.** Writes to different strips are now 4 ms apart
+    (`PioDriver.MIN_GAP_S`).
 - **LED strip Test panel** on the TTL card's LED strips tab: strip (all or
   one), Show (whole strip, last LED only to check the LED count, first LED
   only to check the data line), For (1-30 s), brightness, colour chips (red,

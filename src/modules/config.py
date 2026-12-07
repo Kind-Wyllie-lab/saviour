@@ -233,7 +233,9 @@ class Config:
     # prune treat them as one value: filled in when missing, never merged or
     # pruned key by key. Before this, every TTL restart deleted pins added
     # beyond the defaults (19, 26) and re-added a deleted default pin.
-    _USER_KEYED_MAPS = frozenset({"ttl.pins"})
+    # Maps whose keys the user names (a GPIO, a strip name): the static
+    # config can't list them, so they're never pruned or default-merged into.
+    _USER_KEYED_MAPS = frozenset({"ttl.pins", "ttl.led_strips"})
 
     def _merge_defaults(self, target: dict[str, Any], defaults: dict[str, Any],
                         path: str = "") -> None:

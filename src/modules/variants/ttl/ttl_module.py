@@ -1160,6 +1160,36 @@ class TTLModule(Module):
                 self.logger.debug(f"LED strip {name}: close failed ({e})")
         self.led_strips = {}
 
+    # The boot config the strips need (led_strip.sync_boot_config), written
+    # by the module itself when its strips change, and a flag on /run (gone
+    # after a reboot) while a written change hasn't taken effect yet.
+    BOOT_CONFIG_TXT = "/boot/firmware/config.txt"
+    LED_REBOOT_FLAG = "/run/saviour/led-strips-reboot-required"
+
+    def _sync_led_boot_config(self, strips: dict) -> None:
+        """Bring config.txt's LED strip lines in line with *strips*. Only as
+        root on a Pi (saviour.service runs as root); never fatal."""
+        if not os.path.exists(self.BOOT_CONFIG_TXT) or os.geteuid() != 0:
+            return
+        try:
+            lines = led_strip.sync_boot_config(strips, self.BOOT_CONFIG_TXT)
+        except Exception as e:  # noqa: BLE001 -- a strip problem mustn't stop the module
+            self.logger.error(f"LED strips: could not update {self.BOOT_CONFIG_TXT}: {e}")
+            return
+        if lines is None:
+            return
+        self.logger.info(f"LED strips: wrote {self.BOOT_CONFIG_TXT} "
+                         f"({'; '.join(lines) or 'no lines'}); reboot to apply")
+        try:
+            os.makedirs(os.path.dirname(self.LED_REBOOT_FLAG), exist_ok=True)
+            with open(self.LED_REBOOT_FLAG, "w") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            self.logger.warning(f"LED strips: could not write {self.LED_REBOOT_FLAG}: {e}")
+
+    def _led_reboot_required(self) -> bool:
+        return os.path.exists(self.LED_REBOOT_FLAG)
+
     def _open_led_strips(self) -> None:
         """(Re)open every strip in ``ttl.led_strips``, all LEDs off. A strip
         that can't open (bad settings, its pins used as TTL pins or by
@@ -1170,6 +1200,7 @@ class TTLModule(Module):
         cfg = self.config.get("ttl.led_strips", {}) or {}
         if not isinstance(cfg, dict):
             cfg = {}
+        self._sync_led_boot_config(cfg)
         pins = set()
         for p in (self.pin_configs or {}):
             try:
@@ -1208,6 +1239,11 @@ class TTLModule(Module):
                 continue
             device_owner[res["device"]] = name
             gpio_owner.update({g: name for g in res["claims"]})
+            if not sc.get("mock") and not os.path.exists(res["device"]) \
+                    and self._led_reboot_required():
+                errors[name] = (f"LED strip {name!r}: the boot config for it is "
+                                f"written; reboot the module to start it")
+                continue
             if not sc.get("mock") and not os.path.exists(res["device"]):
                 hint = (" (the strips' devices are numbered in the order of "
                         "their ws2812-pio lines; num_leds must match the LED "
@@ -1249,6 +1285,7 @@ class TTLModule(Module):
                     "lit": st.lit(), "last_shown_ns": st.last_shown_ns}
                 for n, st in self.led_strips.items()},
             "errors": dict(self._led_strip_errors),
+            "reboot_required": self._led_reboot_required(),
         }
 
     def _publish_led_strip_status(self) -> None:

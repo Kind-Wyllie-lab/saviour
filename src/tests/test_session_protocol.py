@@ -590,3 +590,46 @@ def test_leds_white_must_be_0_to_1(white):
                                                  "white": white}}]},
         module_type="ttl", led_strips={"cue": 4})
     assert not exp.ok and "white" in exp.errors[0] and exp.leds == []
+
+
+class TestLedFlash:
+    """``flash``: LEDs on for ``duty`` of each cycle, like a square wave."""
+
+    def test_flashes_by_count(self):
+        exp = expand({"version": 1, "steps": [{"at_s": 1, "action": "flash", "params": {
+            "strip": "led", "color": "#ff0000", "rate_hz": 2, "count": 3}}]},
+            led_strips={"led": 60})
+        assert exp.ok, exp.errors
+        assert [(c.t_s, c.off) for c in exp.leds] == [
+            (1.0, False), (1.25, True), (1.5, False), (1.75, True),
+            (2.0, False), (2.25, True)]
+        assert all(c.action == "flash" for c in exp.leds)
+
+    def test_duration_and_duty(self):
+        exp = expand({"version": 1, "steps": [{"at_s": 0, "action": "flash", "params": {
+            "strip": "led", "color": "#ffffff", "rate_hz": 4, "duty": 0.1,
+            "duration_s": 1}}]}, led_strips={"led": 8})
+        ons = [c for c in exp.leds if not c.off]
+        assert len(ons) == 4 and abs(ons[0].until_s - 0.025) < 1e-9
+
+    def test_overlapping_step_is_an_error(self):
+        exp = expand({"version": 1, "steps": [
+            {"at_s": 0, "action": "flash", "params": {
+                "strip": "led", "color": "#ffffff", "rate_hz": 1, "count": 3}},
+            {"at_s": 1.6, "action": "leds", "params": {"strip": "led", "color": "#00ff00",
+                                                     "duration_s": 0.3}}]},
+            led_strips={"led": 8})
+        assert exp.ok, exp.errors      # 1.6-1.9 s falls between flashes
+
+        exp = expand({"version": 1, "steps": [
+            {"at_s": 0, "action": "flash", "params": {
+                "strip": "led", "color": "#ffffff", "rate_hz": 1, "count": 3}},
+            {"at_s": 1.1, "action": "leds", "params": {"strip": "led", "color": "#00ff00"}}]},
+            led_strips={"led": 8})
+        assert any("overlap" in e for e in exp.errors)
+
+    def test_fast_flash_warns(self):
+        exp = expand({"version": 1, "steps": [{"at_s": 0, "action": "flash", "params": {
+            "strip": "led", "color": "#ffffff", "rate_hz": 40, "count": 2}}]},
+            led_strips={"led": 8})
+        assert exp.ok and any("keep up" in w for w in exp.warnings)

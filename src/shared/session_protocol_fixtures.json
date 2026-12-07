@@ -201,6 +201,17 @@
       {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": 1.5}},
       {"at_s": 1, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": -0.1}},
       {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": "full"}}]}},
+    {"name": "leds flash", "led_strips": {"left": 30, "right": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "count": 4}},
+      {"at_s": 5, "action": "flash", "params": {"strips": ["left", "right"], "color": "#ff0000", "white": 0.5, "rate_hz": 4, "duty": 0.25, "duration_s": 1.1, "first": 2, "last": 5}},
+      {"at_s": 0.1, "action": "leds", "params": {"strip": "right", "color": "#00ff00", "duration_s": 1}},
+      {"at_s": 8, "action": "flash", "params": {"strip": "right", "color": "#0000ff", "rate_hz": 40, "count": 3}}]}},
+    {"name": "leds flash errors", "led_strips": {"left": 10}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 1, "count": 5}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "left", "color": "#00ff00"}},
+      {"at_s": 10, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "duty": 1, "count": 2}},
+      {"at_s": 12, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "count": 2}},
+      {"at_s": 14, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "count": 2, "duration_s": 1}}]}},
     {"name": "leds skipped by the sound module", "module_type": "sound", "protocol": {"version": 1, "steps": [
       {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000"}},
       {"at_s": 1, "action": "play", "params": {"file": "x.wav", "duration_s": 1}}]}}

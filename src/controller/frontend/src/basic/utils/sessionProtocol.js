@@ -9,7 +9,7 @@
 export const SUPPORTED_VERSION = 1;
 export const END_STATES = ["all_inactive", "hold"];
 export const TTL_ACTIONS = ["set", "pulse", "train", "square"];
-export const LED_ACTIONS = ["leds"];
+export const LED_ACTIONS = ["leds", "flash"];
 export const SOUND_ACTIONS = ["play"];
 export const ACTIONS = [...TTL_ACTIONS, ...LED_ACTIONS, ...SOUND_ACTIONS];
 export const MODULE_TYPES = ["ttl", "sound"];
@@ -21,6 +21,7 @@ export const MAX_VOLUME = 4.0;
 export const LATE_THRESHOLD_S = 0.005;
 export const MIN_WIDTH_S = 0.005;
 export const MAX_RATE_HZ = 50.0;
+export const MAX_LED_RATE_HZ = 25.0;
 export const MAX_EDGES = 200_000;
 
 // What each action takes, for the editor.
@@ -221,6 +222,37 @@ export const cueEnd = (c) => c.t_s + (c.length_s ?? 0);
  *           leds: [{t_s, strip, first, last, color, brightness, white, step, action, off, until_s}],
  *           errors, warnings, endState, ok, durationS, pins, outputs, strips }.
  */
+// A flash step's [on time, period, flashes], or null after an error: the
+// twin of _flash_timing in src/shared/session_protocol.py.
+function flashTiming(params, where, errors, warnings) {
+  const rate = num(params.rate_hz, "rate_hz", where, errors, { minimum: 0, exclusiveMin: true });
+  let duty = num(params.duty ?? 0.5, "duty", where, errors, { minimum: 0, exclusiveMin: true });
+  if (duty !== null && duty >= 1) {
+    errors.push(`step ${where}: duty must be below 1 (got ${fmtG(duty)})`);
+    duty = null;
+  }
+  let count;
+  if ("duration_s" in params) {
+    if ("count" in params) {
+      errors.push(`step ${where}: give count or duration_s, not both`);
+      return null;
+    }
+    const dur = num(params.duration_s, "duration_s", where, errors, { minimum: 0, exclusiveMin: true });
+    count = dur === null || rate === null ? null : Math.max(1, Math.ceil(dur * rate - 1e-9));
+  } else {
+    count = int(params.count, "count", where, errors, 1);
+  }
+  if (rate === null || duty === null || count === null) return null;
+  if (rate > MAX_LED_RATE_HZ) {
+    warnings.push(`step ${where}: rate_hz ${fmtG(rate)} is above ${MAX_LED_RATE_HZ} Hz; a strip may not keep up`);
+  }
+  const width = duty / rate;
+  if (width < MIN_WIDTH_S) {
+    warnings.push(`step ${where}: on time ${fmtG(width)} s is below ${MIN_WIDTH_S} s; timing may not hold`);
+  }
+  return [width, 1 / rate, count];
+}
+
 export function expand(protocol, { moduleId = null, allowedPins = null, moduleType = null,
   soundFiles = null, outputs = null, stretchable = null, ledStrips = null } = {}) {
   const out = { edges: [], cues: [], leds: [], errors: [], warnings: [], endState: "all_inactive" };
@@ -430,7 +462,7 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
           length_s: lengths.length ? Math.min(...lengths) : null, step: where, action });
         continue;
       }
-      if (action === "leds") {
+      if (LED_ACTIONS.includes(action)) {
         const strips = stripsOf(params, where, errors, ledStrips);
         const color = colorOf(params.color, where, errors);
         let brightness = num(params.brightness ?? 1, "brightness", where, errors, { minimum: 0 });
@@ -453,12 +485,20 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
             continue;
           }
         }
-        let hold = params.duration_s ?? 0;
-        if (hold !== 0) {
-          hold = num(hold, "duration_s", where, errors, { minimum: 0 });
-          if (hold === null) continue;
-          if (hold > 0 && hold < MIN_WIDTH_S) {
-            warnings.push(`step ${where}: duration_s ${hold} is below ${MIN_WIDTH_S} s; timing may not hold`);
+        let hold;
+        let flashes = null;
+        if (action === "flash") {
+          flashes = flashTiming(params, where, errors, warnings);
+          if (flashes === null) continue;
+          hold = flashes[0];
+        } else {
+          hold = params.duration_s ?? 0;
+          if (hold !== 0) {
+            hold = num(hold, "duration_s", where, errors, { minimum: 0 });
+            if (hold === null) continue;
+            if (hold > 0 && hold < MIN_WIDTH_S) {
+              warnings.push(`step ${where}: duration_s ${hold} is below ${MIN_WIDTH_S} s; timing may not hold`);
+            }
           }
         }
         if (strips === null || color === null || brightness === null || white === null
@@ -471,12 +511,20 @@ export function expand(protocol, { moduleId = null, allowedPins = null, moduleTy
             continue;
           }
           const end = last !== null ? last : count;
-          const until = hold > 0 ? t0 + hold : null;
-          leds.push({ t_s: t0, strip, first, last: end, color, brightness, white, step: where,
-            action, off: false, until_s: until });
-          if (until !== null) {
-            leds.push({ t_s: until, strip, first, last: end, color: "#000000", brightness: 0,
-              white: 0, step: where, action, off: true, until_s: null });
+          const [period, n] = flashes ? [flashes[1], flashes[2]] : [0, 1];
+          if (2 * n + total() > MAX_EDGES) {
+            errors.push(`step ${where}: too many LED changes (limit ${MAX_EDGES})`);
+            return;
+          }
+          for (let k = 0; k < n; k++) {
+            const on = t0 + k * period;
+            const until = hold > 0 ? on + hold : null;
+            leds.push({ t_s: on, strip, first, last: end, color, brightness, white, step: where,
+              action, off: false, until_s: until });
+            if (until !== null) {
+              leds.push({ t_s: until, strip, first, last: end, color: "#000000", brightness: 0,
+                white: 0, step: where, action, off: true, until_s: null });
+            }
           }
         }
         continue;

@@ -38,6 +38,29 @@ future condensing pass, the same way this batch was moved.
   (`led_strip_status`, `sound_hardware`, `motor_learned_output`) are now
   taken from the module's reply instead of diffed
   (`Modules._MODULE_REPORTED_SECTIONS`).
+- **LED strips: Flash steps, a simpler card, boot config written by the
+  module.** A new `flash` protocol action (TTL module) flashes a strip's
+  LEDs like a square wave on a pin: `rate_hz`, `duty` (default 0.5) and
+  `count` or `duration_s`, with the colour / white / brightness / LED range
+  of a Light step; it expands to on/off LED cues, so overlap checks and
+  `_leds.csv` work unchanged; above 25 Hz it warns (twins in
+  `session_protocol.py` / `sessionProtocol.js`, fixtures "leds flash" +
+  errors, `TestLedFlash`). The designer offers Light LEDs / Flash on a strip
+  line and switches between them keeping the colour and range. The TTL
+  card's LED strips tab was redone: one card per strip (name, data pin with
+  pins taken by TTL lines or other strips marked, LED count, RGB/RGBW type,
+  status, Light 2 s), driver / colour order / device / simulated / test
+  brightness under Advanced, "+ Add LED strip" names it itself (up to 4 on
+  PIO, devices kept /dev/leds0 upwards), boot lines no longer shown. On
+  save the module writes the strips' boot lines into config.txt itself (as
+  root; simulated strips need none) and reports `reboot_required` (flag on
+  /run) until it restarts; the card shows a Reboot module button.
+- **Protocols: Test block.** With a trial block (or a step in one) picked on
+  the timeline, the test controls add "Test trial block N": that block alone,
+  moved to 0 s, run on the rig like Test routine; the timeline cursor runs
+  at the block's place in the routine (`useProtocolTest` `cursor`). Also
+  fixed: a test with only LED steps was never sent to the TTL module
+  (`start` looked at pin edges only).
 
 ## 2026-12-05
 

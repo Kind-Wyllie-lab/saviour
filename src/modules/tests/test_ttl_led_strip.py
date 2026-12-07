@@ -516,3 +516,49 @@ class TestBootConfig:
         assert ls._main(["boot-sync", str(conf), str(boot)]) == 0
         assert ls._main(["boot-sync", str(conf), str(boot), "--none"]) == 3
         assert boot.read_text() == "[all]\n"
+
+
+class TestModuleWritesBootConfig:
+    """The module writes the strips' boot lines itself (as root) and reports
+    a reboot as needed until the Pi restarts (flag on /run)."""
+
+    def _paths(self, tmp_path):
+        boot = tmp_path / "config.txt"
+        boot.write_text("[all]\n")
+        return boot, tmp_path / "run" / "flag"
+
+    def test_new_strip_writes_lines_and_asks_for_a_reboot(self, tmp_path):
+        boot, flag = self._paths(tmp_path)
+        strips = {"cue": {"driver": "pio", "gpio": 4, "device": "/dev/leds0",
+                          "count": 60, "rgbw": True}}
+        real_exists = ttl_module.os.path.exists
+        with patch.object(ttl_module.TTLModule, "BOOT_CONFIG_TXT", str(boot)), \
+                patch.object(ttl_module.TTLModule, "LED_REBOOT_FLAG", str(flag)), \
+                patch.object(ttl_module.os, "geteuid", return_value=0), \
+                patch.object(ttl_module.os.path, "exists",
+                             side_effect=lambda p: False if p.startswith("/dev/leds")
+                             else real_exists(p)):
+            m, _, _ = _ttl_with_strips(tmp_path, strips=strips)
+            assert "gpio=4,num_leds=60,brightness=255,rgbw=on" in boot.read_text()
+            assert m._led_reboot_required()
+            assert "reboot the module" in m._led_strip_errors["cue"]
+            info = m._led_strip_info()
+            assert info["reboot_required"] is True
+
+    def test_simulated_strips_need_no_boot_lines(self, tmp_path):
+        boot, flag = self._paths(tmp_path)
+        with patch.object(ttl_module.TTLModule, "BOOT_CONFIG_TXT", str(boot)), \
+                patch.object(ttl_module.TTLModule, "LED_REBOOT_FLAG", str(flag)), \
+                patch.object(ttl_module.os, "geteuid", return_value=0):
+            m, _, _ = _ttl_with_strips(tmp_path, strips=PIO_STRIPS)
+        assert boot.read_text() == "[all]\n" and not flag.exists()
+        assert set(m.led_strips) == {"cue", "rgb"}
+
+    def test_not_root_leaves_the_file_alone(self, tmp_path):
+        boot, flag = self._paths(tmp_path)
+        strips = {"cue": {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 6}}
+        with patch.object(ttl_module.TTLModule, "BOOT_CONFIG_TXT", str(boot)), \
+                patch.object(ttl_module.TTLModule, "LED_REBOOT_FLAG", str(flag)), \
+                patch.object(ttl_module.os, "geteuid", return_value=1000):
+            _ttl_with_strips(tmp_path, strips=strips)
+        assert boot.read_text() == "[all]\n"

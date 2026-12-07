@@ -413,13 +413,13 @@ _PIO_LINE = re.compile(r"^\s*dtoverlay\s*=\s*ws2812-pio\b")
 def boot_lines(strips) -> list[str]:
     """The config.txt lines every valid strip in *strips* (``ttl.led_strips``)
     needs. PIO strips come in /dev/ledsN order: the kernel numbers the
-    devices by the order of their overlay lines. Invalid strips are left out
-    (the module reports them)."""
+    devices by the order of their overlay lines. Invalid and simulated
+    strips are left out (the module reports the invalid ones)."""
     if not isinstance(strips, dict):
         return []
     pio, spi = [], []
     for name, sc in strips.items():
-        if validate_config(name, sc):
+        if validate_config(name, sc) or sc.get("mock"):
             continue
         res = resources(sc)
         if res["driver"] == "pio":
@@ -452,6 +452,22 @@ def rewrite_boot_config(text: str, lines: list[str]) -> str:
     if lines:
         out += ["", BOOT_BLOCK_BEGIN, "[all]", *lines, BOOT_BLOCK_END]
     return "\n".join(out) + "\n"
+
+
+def sync_boot_config(strips, boot_txt: str) -> list[str] | None:
+    """Write the managed block for *strips* into *boot_txt*; returns the
+    lines written, or None when the file already had them."""
+    lines = boot_lines(strips)
+    with open(boot_txt) as f:
+        old = f.read()
+    new = rewrite_boot_config(old, lines)
+    if new == old:
+        return None
+    tmp = boot_txt + ".saviour-tmp"
+    with open(tmp, "w") as f:
+        f.write(new)
+    os.replace(tmp, boot_txt)
+    return lines
 
 
 def add_pio_strip(cfg: dict, name: str, gpio: int, count: int, rgbw: bool,
@@ -505,16 +521,10 @@ def _main(argv: list[str]) -> int:
 
     cmd = argv[0] if argv else ""
     if cmd == "boot-sync" and len(argv) >= 3:
-        lines = [] if "--none" in argv[3:] else boot_lines(strips_of(load(argv[1])))
-        with open(argv[2]) as f:
-            old = f.read()
-        new = rewrite_boot_config(old, lines)
-        if new == old:
+        strips = {} if "--none" in argv[3:] else strips_of(load(argv[1]))
+        lines = sync_boot_config(strips, argv[2])
+        if lines is None:
             return 0
-        tmp = argv[2] + ".saviour-tmp"
-        with open(tmp, "w") as f:
-            f.write(new)
-        os.replace(tmp, argv[2])
         print("\n".join(lines) if lines else "(LED strip lines removed)")
         return 3
     if cmd == "add-pio" and len(argv) >= 6:

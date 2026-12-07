@@ -82,6 +82,18 @@ future condensing pass, the same way this batch was moved.
   Protocol output lines and LED strips) and a Sound card (the sound
   module(s) by name; outputs, played on every sound module), each with how
   many are in use, dashed when no such module is connected.
+- **Protocol steps as a flow.** The folded step list (steps grouped by line)
+  became an always-visible vertical flow, Scratch-style: "Recording starts"
+  at the top, steps as cards in time order (time, line colour-coded by kind,
+  a line of words such as "Single pulse 0.05 s", LED colour swatch), trial
+  blocks as C-shaped blocks around their own steps (start, trials, spacing in
+  words; "+ Step" inside), "+ Step" (a menu of the protocol's lines by
+  module) and "+ Trial block" between items (shown on hover, timed after the
+  item above) and at the end, then the end time. Clicking a card opens its
+  editor in place; clicking a step or trial mark on the timeline opens and
+  scrolls to the same card, so the panels under the timeline and the
+  "Timeline / + Trial block" header row are gone. Edit as JSON and Clear sit
+  in the flow's header.
 
 ## 2026-12-05
 

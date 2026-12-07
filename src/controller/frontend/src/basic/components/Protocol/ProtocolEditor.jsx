@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ProtocolTimeline from "../ProtocolTimeline/ProtocolTimeline";
 import { fmtTime, stepPins } from "../../utils/sessionProtocol";
 import useProtocolExpansion from "./useProtocolExpansion";
@@ -506,115 +506,266 @@ function StepLine({ step, num, track, sound, inBlock, onChange, onRemove }) {
   );
 }
 
-// The steps of one list (the protocol's top level, or one trial block),
-// grouped by line, numbered per line. steps: the list; onSteps: its new
-// value. Steps the table can't place (a nested repeat, a step on several
-// pins left in the JSON) are listed at the end, editable as JSON.
-function TrackGroups({ steps, tracks, sound, inBlock, onSteps, flags = {} }) {
-  const canPlay = (sound?.modules ?? []).length > 0;
-  const add = (track, action) => {
-    const mine = steps.filter((s) => trackOf(s) === track.key);
-    const last = mine.length ? Number(mine[mine.length - 1].at_s) || 0 : null;
-    const at = last === null ? (inBlock ? 0 : 0.1) : last + 1;
-    const step = newStep(action, [track.n], at, sound);
-    if (action === "play") step.params = { ...step.params, output: track.n };
-    onSteps([...steps, step]);
-  };
-  const others = steps.map((s, i) => [s, i])
-    .filter(([s]) => !trackOf(s) && !(s?.action === "repeat" && !inBlock));
+// A trial block's own settings: start, trials, spacing.
+function BlockFields({ step, onChange }) {
+  const set = (patch) => onChange({ ...step, ...patch });
   return (
-    <div className="pe-tracks">
-      {tracks.map((t) => {
-        const mine = steps.map((s, i) => [s, i]).filter(([s]) => trackOf(s) === t.key);
-        return (
-          <div key={t.key} className={`pe-track${mine.length ? "" : " pe-track--empty"}`}>
-            <div className="pe-track-head">
-              <span className="pe-track-name">{t.label}</span>
-              <span className="pe-track-sub">{t.sub}</span>
-              {flags[t.key] && <span className="pe-track-flag" title={flags[t.key]}>⚠ {flags[t.key]}</span>}
-              <span className="pe-track-add">
-                {(t.kind === "ttl" ? TTL_ACTIONS : t.kind === "led" ? LED_ACTIONS : ["play"]).map((a) => (
-                  <button key={a} type="button" className="pe-add" disabled={a === "play" && !canPlay}
-                    title={a === "play" && !canPlay ? "No sound module connected" : undefined}
-                    onClick={() => add(t, a)}>
-                    + {ACTION_LABELS[a]}
-                  </button>
-                ))}
-              </span>
-            </div>
-            {mine.map(([s, i], k) => (
-              <StepLine key={i} step={s} num={k + 1} track={t} sound={sound} inBlock={inBlock}
-                onChange={(ns) => onSteps(steps.map((x, j) => (j === i ? ns : x)))}
-                onRemove={() => onSteps(steps.filter((_, j) => j !== i))} />
-            ))}
-          </div>
-        );
-      })}
-      {others.map(([s, i]) => (
-        <div key={`o${i}`} className="pe-step pe-step--locked">
-          <span>
-            {s?.action === "repeat" ? "A repeat inside a trial block" : `A ${String(s?.action)} step the table can't place`}
-            {" "}at {s?.at_s ?? 0} s: edit it in the JSON view.
-          </span>
-          <button type="button" className="pe-remove" onClick={() => onSteps(steps.filter((_, j) => j !== i))}
-            title="Remove step">✕</button>
-        </div>
-      ))}
+    <div className="pe-block-fields">
+      <NumField label="Starts at" unit="s" value={step.at_s} onChange={(v) => set({ at_s: v })}
+        title="Seconds from session start to the first trial" />
+      <NumField label="Trials" int min={1} value={step.times} onChange={(v) => set({ times: v })} width="4.5em" />
+      <label className="pe-field">
+        <span className="pe-field-label">Spacing</span>
+        <select value={"spread_s" in step ? "spread" : "regular"}
+          onChange={(e) => onChange(toSpacing(step, e.target.value))}>
+          <option value="regular">Regular gaps</option>
+          <option value="spread">Random</option>
+        </select>
+      </label>
+      {"spread_s" in step ? (
+        <>
+          <NumField label="Within" unit="s" value={step.spread_s} onChange={(v) => set({ spread_s: v })} width="5.5em"
+            title="Every trial starts within this many seconds of the block's start, at random times" />
+          <NumField label="Min gap" unit="s" value={step.min_gap_s ?? 0} onChange={(v) => set({ min_gap_s: v })} width="5em"
+            title="Shortest time from one trial's start to the next" />
+          <NumField label="Max gap" unit="s" value={step.max_gap_s} width="5em" placeholder="none"
+            title="Longest time from one trial's start to the next. Blank: no limit."
+            onChange={(v) => {
+              if (v === "") {
+                // eslint-disable-next-line no-unused-vars -- dropping the key
+                const { max_gap_s, ...rest } = step;
+                onChange(rest);
+              } else set({ max_gap_s: v });
+            }} />
+        </>
+      ) : (
+        <>
+          <NumField label="Every" unit="s" value={step.every_s} onChange={(v) => set({ every_s: v })} width="5.5em"
+            title="Gap from one trial's start to the next, before jitter" />
+          <NumField label="+ jitter" value={step.jitter_s?.[0]} width="4.5em"
+            title="Extra random gap per trial, drawn between these two values"
+            onChange={(v) => set({ jitter_s: [v, step.jitter_s?.[1] ?? 0] })} />
+          <NumField label="to" unit="s" value={step.jitter_s?.[1]} width="4.5em"
+            onChange={(v) => set({ jitter_s: [step.jitter_s?.[0] ?? 0, v] })} />
+        </>
+      )}
     </div>
   );
 }
 
-// A trial block: a repeat with its spacing, and inside it each line's steps,
-// timed from the start of each trial. Random gaps are drawn once per trial,
-// so every line moves together.
-function TrialBlock({ step, num, tracks, sound, onChange, onRemove, flags }) {
-  const set = (patch) => onChange({ ...step, ...patch });
+const fmtS = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? `${Math.round(n * 1000) / 1000} s` : `${v ?? "?"} s`;
+};
+
+// One line of plain words for a step: "Single pulse 0.05 s".
+function stepSummary(step) {
+  const p = step?.params ?? {};
+  const len = "duration_s" in p ? `for ${fmtS(p.duration_s)}` : p.count !== undefined ? `× ${p.count}` : "";
+  switch (step?.action) {
+    case "set": return `Set ${p.level === "low" ? "low" : "high"}${Number(p.duration_s) > 0 ? ` for ${fmtS(p.duration_s)}` : ""}`;
+    case "pulse": return `Single pulse ${fmtS(p.width_s)}`;
+    case "train": return `Pulse train ${p.rate_hz} Hz, ${fmtS(p.width_s)} wide ${len}`;
+    case "square": return `Square wave ${p.rate_hz} Hz, ${Math.round((p.duty ?? 0.5) * 100)} % on ${len}`;
+    case "play": return `Play ${p.file || "(no sound picked)"}${Number(p.duration_s) > 0 ? ` for ${fmtS(p.duration_s)}` : ""}`;
+    case "leds": return `Light${Number(p.duration_s) > 0 ? ` for ${fmtS(p.duration_s)}` : " until changed"}`;
+    case "flash": return `Flash ${p.rate_hz} Hz ${len}`;
+    default: return String(step?.action ?? "step");
+  }
+}
+
+// What a new step on *track* looks like.
+function stepFor(track, at, sound) {
+  const action = track.kind === "ttl" ? "pulse" : track.kind === "led" ? "leds" : "play";
+  const step = newStep(action, track.kind === "snd" ? [] : [track.n], at, sound);
+  if (track.kind === "snd") step.params = { ...step.params, output: track.n };
+  return step;
+}
+
+// "+ Step" / "+ Trial block": a menu of the protocol's lines, by module.
+function AddMenu({ tracks, onStep, onBlock, compact = false }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const groups = [["ttl", "TTL lines"], ["led", "LED strips"], ["snd", "Sound outputs"]]
+    .map(([k, title]) => [title, tracks.filter((t) => t.kind === k)]).filter(([, l]) => l.length);
   return (
-    <div className="pe-block">
-      <div className="pe-block-head">
-        <span className="pe-block-name">Trial block {num}</span>
-        <NumField label="Starts at" unit="s" value={step.at_s} onChange={(v) => set({ at_s: v })}
-          title="Seconds from session start to the first trial" />
-        <NumField label="Trials" int min={1} value={step.times} onChange={(v) => set({ times: v })} width="4.5em" />
-        <label className="pe-field">
-          <span className="pe-field-label">Spacing</span>
-          <select value={"spread_s" in step ? "spread" : "regular"}
-            onChange={(e) => onChange(toSpacing(step, e.target.value))}>
-            <option value="regular">Regular gaps</option>
-            <option value="spread">Random</option>
-          </select>
-        </label>
-        {"spread_s" in step ? (
-          <>
-            <NumField label="Within" unit="s" value={step.spread_s} onChange={(v) => set({ spread_s: v })} width="5.5em"
-              title="Every trial starts within this many seconds of the block's start, at random times (seeded: the Random gap pattern number picks them)" />
-            <NumField label="Min gap" unit="s" value={step.min_gap_s ?? 0} onChange={(v) => set({ min_gap_s: v })} width="5em"
-              title="Shortest time from one trial's start to the next" />
-            <NumField label="Max gap" unit="s" value={step.max_gap_s} width="5em" placeholder="none"
-              title="Longest time from one trial's start to the next. Blank: no limit."
-              onChange={(v) => {
-                if (v === "") {
-                  // eslint-disable-next-line no-unused-vars -- dropping the key
-                  const { max_gap_s, ...rest } = step;
-                  onChange(rest);
-                } else set({ max_gap_s: v });
-              }} />
-          </>
-        ) : (
-          <>
-            <NumField label="Every" unit="s" value={step.every_s} onChange={(v) => set({ every_s: v })} width="5.5em"
-              title="Gap from one trial's start to the next, before jitter" />
-            <NumField label="+ jitter" value={step.jitter_s?.[0]} width="4.5em"
-              title="Extra random gap per trial, drawn between these two values (seeded)"
-              onChange={(v) => set({ jitter_s: [v, step.jitter_s?.[1] ?? 0] })} />
-            <NumField label="to" unit="s" value={step.jitter_s?.[1]} width="4.5em"
-              onChange={(v) => set({ jitter_s: [step.jitter_s?.[0] ?? 0, v] })} />
-          </>
-        )}
-        <button type="button" className="pe-remove" onClick={onRemove} title="Remove the trial block">✕</button>
+    <div className={`pe-flow-add${compact ? " pe-flow-add--compact" : ""}`} ref={ref}>
+      <button type="button" className="pe-flow-add-btn" disabled={!tracks.length}
+        title={tracks.length ? "Add a step on one of the protocol's lines" : "Pick the hardware first (Hardware, above)"}
+        onClick={() => setOpen(!open)}>+ Step</button>
+      {onBlock && (
+        <button type="button" className="pe-flow-add-btn" disabled={!tracks.length}
+          title="Trials repeated with regular or random gaps; the steps inside are timed from each trial's start"
+          onClick={onBlock}>+ Trial block</button>
+      )}
+      {open && (
+        <div className="pe-flow-menu" role="menu">
+          {groups.map(([title, list]) => (
+            <div key={title} className="pe-flow-menu-group">
+              <div className="pe-flow-menu-title">{title}</div>
+              {list.map((t) => (
+                <button key={t.key} type="button" role="menuitem" className={`pe-flow-menu-item pe-kind--${t.kind}`}
+                  onClick={() => { setOpen(false); onStep(t); }}>
+                  <span className="pe-flow-dot" />{t.label}<span className="pe-flow-menu-sub">{t.sub}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// One step as a card: collapsed, a line of words; picked, its editor.
+function FlowStep({ step, track, num, sound, inBlock, open, onPick, onChange, onRemove, cardRef }) {
+  const kind = track?.kind ?? "other";
+  const color = LED_ACTIONS.includes(step?.action) && /^#[0-9a-f]{6}$/i.test(step?.params?.color ?? "") ? step.params.color : null;
+  return (
+    <div ref={cardRef} className={`pe-flow-step pe-kind--${kind}${open ? " pe-flow-step--open" : ""}`}>
+      <button type="button" className="pe-flow-step-head" onClick={onPick} aria-expanded={open}>
+        <span className="pe-flow-time">{inBlock ? "+" : ""}{fmtS(step?.at_s ?? 0)}</span>
+        <span className="pe-flow-dot" />
+        <span className="pe-flow-line">{track ? track.label : "Several lines"}</span>
+        {color && <span className="pe-flow-swatch" style={{ background: color }} />}
+        <span className="pe-flow-what">{track ? stepSummary(step) : "edit it in the JSON view"}</span>
+        <span className="pe-flow-chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && track && (
+        <StepLine step={step} num={num} track={track} sound={sound} inBlock={inBlock}
+          onChange={onChange} onRemove={onRemove} />
+      )}
+      {open && !track && (
+        <div className="pe-flow-locked">
+          This step drives several lines: change it in the JSON view.
+          <button type="button" className="pe-remove" onClick={onRemove} title="Remove step">✕</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The protocol as a vertical flow, Scratch-style: steps in time order as
+// cards, trial blocks as C-shaped blocks around their steps, "+ Step" /
+// "+ Trial block" between them. picked (shared with the timeline) is the
+// card that's open.
+function ProtocolFlow({ steps, tracks, sound, picked, setPicked, update, blockNum, names, endS, declared }) {
+  const openRef = useRef(null);
+  useEffect(() => {
+    openRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [picked]);
+  const trackOfStep = (s) => tracks.find((t) => t.key === trackOf(s)) ?? null;
+  const numOf = (path) => Number(/step (\d+)$/.exec(names[path] ?? "")?.[1]) || 1;
+  const order = (list) => list.map((s, i) => [s, i]).sort((a, b) => (Number(a[0]?.at_s) || 0) - (Number(b[0]?.at_s) || 0));
+  const top = order(steps);
+  const blockEnd = (b) => {
+    const n = Math.max(1, Number(b.times) || 1);
+    const span = "spread_s" in b ? Number(b.spread_s) || 0 : (n - 1) * ((Number(b.every_s) || 0) + (Number(b.jitter_s?.[1]) || 0));
+    return (Number(b.at_s) || 0) + span;
+  };
+  const endOf = (s) => (s?.action === "repeat" ? blockEnd(s) : Number(s?.at_s) || 0);
+  // Something new goes after *prev* (an item), before *next* if there's room.
+  const atAfter = (prev, next) => {
+    const a = prev ? endOf(prev) + 1 : 0.1;
+    const b = next ? Number(next.at_s) || 0 : Infinity;
+    return Math.round((a < b ? a : prev ? (endOf(prev) + b) / 2 : b / 2) * 1000) / 1000;
+  };
+  const setTop = (i, ns) => update({ steps: steps.map((x, j) => (j === i ? ns : x)) });
+  const addTop = (item) => { update({ steps: [...steps, item] }); return steps.length; };
+  const addStepAt = (track, at) => setPicked({ top: addTop(stepFor(track, at, sound)) });
+  const addBlockAt = (at) => {
+    const inner = tracks[0] ? [stepFor(tracks[0], 0, sound)] : [];
+    setPicked({ wholeBlock: addTop({ at_s: at, action: "repeat", times: 5, every_s: 30, jitter_s: [0, 0], steps: inner }) });
+  };
+  const isOpen = (p) => !!picked && Object.keys(p).every((k) => picked[k] === p[k])
+    && Object.keys(picked).length === Object.keys(p).length;
+  const toggle = (p) => setPicked(isOpen(p) ? null : p);
+  const gap = (prev, next, key) => (
+    <div key={key} className="pe-flow-gap">
+      <AddMenu compact tracks={tracks} onStep={(t) => addStepAt(t, atAfter(prev, next))}
+        onBlock={() => addBlockAt(atAfter(prev, next))} />
+    </div>
+  );
+
+  return (
+    <div className="pe-flow">
+      <div className="pe-flow-cap pe-flow-cap--start">▶ Recording starts · 0 s</div>
+      {top.length === 0 && (
+        <div className="pe-flow-empty">
+          {tracks.length ? "No steps yet: add one, or a trial block." : "Pick the hardware this protocol drives first (Hardware, above)."}
+        </div>
+      )}
+      {top.map(([s, i], k) => {
+        const prev = k > 0 ? top[k - 1][0] : null;
+        const items = [];
+        if (k > 0) items.push(gap(prev, s, `g${i}`));
+        if (s?.action === "repeat") {
+          const p = { wholeBlock: i };
+          const inner = order(s.steps ?? []);
+          const n = blockNum[i];
+          const spacing = "spread_s" in s
+            ? `${s.times} trials at random within ${fmtS(s.spread_s)}`
+            : `${s.times} trials every ${fmtS(s.every_s)}${Number(s.jitter_s?.[1]) > 0 ? ` (+${s.jitter_s[0] ?? 0}–${s.jitter_s[1]} s)` : ""}`;
+          items.push(
+            <div key={`b${i}`} className={`pe-flow-block${isOpen(p) ? " pe-flow-block--open" : ""}`}
+              ref={isOpen(p) ? openRef : undefined}>
+              <div className="pe-flow-block-head">
+                <button type="button" className="pe-flow-block-title" onClick={() => toggle(p)} aria-expanded={isOpen(p)}>
+                  <span className="pe-flow-time">{fmtS(s.at_s)}</span>
+                  <b>Trial block {n}</b>
+                  <span className="pe-flow-what">{spacing}</span>
+                  <span className="pe-flow-chev" aria-hidden="true">{isOpen(p) ? "▾" : "▸"}</span>
+                </button>
+                <button type="button" className="pe-remove" title="Remove the trial block"
+                  onClick={() => { update({ steps: steps.filter((_, j) => j !== i) }); setPicked(null); }}>✕</button>
+              </div>
+              {isOpen(p) && <BlockFields step={s} onChange={(ns) => setTop(i, ns)} />}
+              <div className="pe-flow-block-body">
+                {inner.length === 0 && <div className="pe-flow-empty">No steps in this block yet.</div>}
+                {inner.map(([st, j]) => {
+                  const ip = { block: i, inner: j };
+                  const setInner = (fn) => setTop(i, { ...s, steps: fn(s.steps ?? []) });
+                  return (
+                    <FlowStep key={j} step={st} track={trackOfStep(st)} num={numOf(`${i}.*.${j}`)} sound={sound} inBlock
+                      open={isOpen(ip)} onPick={() => toggle(ip)} cardRef={isOpen(ip) ? openRef : undefined}
+                      onChange={(ns) => setInner((l) => l.map((y, m) => (m === j ? ns : y)))}
+                      onRemove={() => { setInner((l) => l.filter((_, m) => m !== j)); setPicked(null); }} />
+                  );
+                })}
+                <AddMenu compact tracks={tracks} onStep={(t) => {
+                  const list = s.steps ?? [];
+                  const at = list.length ? Math.max(...list.map((x) => Number(x.at_s) || 0)) + 1 : 0;
+                  setTop(i, { ...s, steps: [...list, stepFor(t, at, sound)] });
+                  setPicked({ block: i, inner: list.length });
+                }} />
+              </div>
+              <div className="pe-flow-block-foot">each trial · block ends about {fmtS(blockEnd(s))}</div>
+            </div>,
+          );
+        } else {
+          const p = { top: i };
+          items.push(
+            <FlowStep key={`s${i}`} step={s} track={trackOfStep(s)} num={numOf(String(i))} sound={sound}
+              open={isOpen(p)} onPick={() => toggle(p)} cardRef={isOpen(p) ? openRef : undefined}
+              onChange={(ns) => setTop(i, ns)}
+              onRemove={() => { update({ steps: steps.filter((_, j) => j !== i) }); setPicked(null); }} />,
+          );
+        }
+        return items;
+      })}
+      <div className="pe-flow-gap pe-flow-gap--end">
+        <AddMenu tracks={tracks} onStep={(t) => addStepAt(t, atAfter(top.at(-1)?.[0] ?? null, null))}
+          onBlock={() => addBlockAt(atAfter(top.at(-1)?.[0] ?? null, null))} />
       </div>
-      <TrackGroups steps={step.steps ?? []} tracks={tracks} sound={sound} inBlock flags={flags}
-        onSteps={(s) => set({ steps: s })} />
+      <div className="pe-flow-cap pe-flow-cap--end">
+        ■ {declared ? `Ends at ${fmtTime(declared)}` : endS > 0 ? `Last step ends at ${fmtTime(endS, endS < 60)}` : "End"}
+      </div>
     </div>
   );
 }
@@ -779,8 +930,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
   // What's picked on the timeline: a step { top: i }, a step in a trial
   // block { block: b, inner: j }, or a whole block { wholeBlock: b }.
   const [picked, setPicked] = useState(null);
-  // The step list (table / JSON) under the timeline: folded by default.
-  const [listOpen, setListOpen] = useState(false);
   const [hwOpen, setHwOpen] = useState(false);
   const [allProblems, setAllProblems] = useState(false);
   const scheduled = useMemo(() => (scheduledPins ?? []).map(Number), [scheduledPins]);
@@ -888,19 +1037,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
     setPicked({ top: steps.length });
   };
   const pickBand = (band) => setPicked({ wholeBlock: band.block });
-  // A new trial block after the last step, with one step on the first line
-  // so it shows on the timeline straight away; opened for editing.
-  const addBlock = () => {
-    const t = tracks[0];
-    if (!t) return;
-    const inner = newStep(t.kind === "ttl" ? "pulse" : t.kind === "led" ? "leds" : "play",
-      t.kind === "snd" ? [] : [t.n], 0, sound);
-    if (t.kind === "snd") inner.params = { ...inner.params, output: t.n };
-    const at = result?.durationS > 0 ? Math.ceil(result.durationS / 10) * 10 + 10 : 10;
-    update({ steps: [...steps, { at_s: at, action: "repeat", times: 5, every_s: 30, jitter_s: [0, 0], steps: [inner] }] });
-    setPicked({ wholeBlock: steps.length });
-  };
-  const pickedBlock = picked?.wholeBlock !== undefined ? steps[picked.wholeBlock] : null;
   // Test block: the picked trial block (or the block of a picked step) on its
   // own, moved to 0 s, so a block late in the routine can be tried now.
   const testIdx = picked?.wholeBlock ?? picked?.block;
@@ -917,30 +1053,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
   const canCreate = (row) => typeof row.key === "number" || String(row.key).startsWith("snd:")
     || String(row.key).startsWith("led:");
 
-  // The picked step, where it lives, and how to change or remove it.
-  const pickedStep = !picked ? null
-    : picked.top !== undefined ? steps[picked.top]
-      : steps[picked.block]?.steps?.[picked.inner];
-  const pickedName = !picked ? ""
-    : picked.top !== undefined ? names[String(picked.top)]
-      : names[`${picked.block}.*.${picked.inner}`];
-  const pickedTrack = pickedStep ? tracks.find((t) => t.key === trackOf(pickedStep)) : null;
-  const pickedNum = pickedName ? Number(/step (\d+)$/.exec(pickedName)?.[1]) || 1 : 1;
-  const changePicked = (ns) => {
-    if (picked.top !== undefined) update({ steps: steps.map((x, j) => (j === picked.top ? ns : x)) });
-    else {
-      update({ steps: steps.map((x, j) => (j !== picked.block ? x
-        : { ...x, steps: x.steps.map((y, k) => (k === picked.inner ? ns : y)) })) });
-    }
-  };
-  const removePicked = () => {
-    if (picked.top !== undefined) update({ steps: steps.filter((_, j) => j !== picked.top) });
-    else {
-      update({ steps: steps.map((x, j) => (j !== picked.block ? x
-        : { ...x, steps: x.steps.filter((_, k) => k !== picked.inner) })) });
-    }
-    setPicked(null);
-  };
   const declared = Number.isFinite(Number(norm.duration_s)) && Number(norm.duration_s) > 0
     ? Number(norm.duration_s) : null;
 
@@ -962,7 +1074,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
 
   const errors = (result?.errors ?? []).map((m) => renameSteps(m, names));
   const warnings = (result?.warnings ?? []).map((m) => renameSteps(m, names));
-  const blocks = steps.map((s, i) => [s, i]).filter(([s]) => s?.action === "repeat");
   const unmet = Object.entries(flags);
 
   return (
@@ -1030,20 +1141,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
       )}
 
       <div className={`pe-timeline${result && !result.ok ? " pe-timeline--invalid" : ""}`}>
-        <div className="pe-timeline-title">
-          <span>
-            Timeline{result && !result.ok ? " (invalid protocol: may not match what would run)" : ""}
-          </span>
-          <button type="button" className="pe-add" disabled={!tracks.length}
-            title={tracks.length ? "Trials repeated with regular or random gaps; click inside a trial to add a step to every trial"
-              : "Pick the lines this protocol uses first"}
-            onClick={addBlock}>
-            + Trial block
-          </button>
-          <span className="pe-timeline-help" title="Click a row to add a step; inside a trial it joins that block (Shift: outside it). Click a trial mark to edit or test the block.">
-            ⓘ
-          </span>
-        </div>
         <ProtocolTimeline
           rows={rows}
           spans={spans}
@@ -1060,37 +1157,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           canCreate={canCreate}
           emptyText="Open Hardware (above) and pick the TTL lines, LED strips and sound outputs this protocol uses."
         />
-        {pickedStep && (
-          <div className="pe-picked">
-            <div className="pe-picked-head">
-              <span className="pe-picked-name">{pickedName ? pickedName[0].toUpperCase() + pickedName.slice(1) : "Step"}</span>
-              {picked.block !== undefined && (
-                <span className="pe-picked-hint">
-                  In a trial block: changes apply to every trial; times are from each trial&apos;s start.
-                </span>
-              )}
-              <button type="button" className="pe-remove" title="Close" onClick={() => setPicked(null)}>✕</button>
-            </div>
-            {pickedTrack ? (
-              <StepLine step={pickedStep} num={pickedNum} track={pickedTrack} sound={sound}
-                inBlock={picked.block !== undefined} onChange={changePicked} onRemove={removePicked} />
-            ) : (
-              <p className="pe-picked-hint">This step drives several lines: edit it in the step list below.</p>
-            )}
-          </div>
-        )}
-        {pickedBlock && (
-          <div className="pe-picked pe-picked--block">
-            <div className="pe-picked-head">
-              <span className="pe-picked-name">Trial block {blockNum[picked.wholeBlock]}</span>
-              <span className="pe-picked-hint">Its steps are timed from each trial&apos;s start.</span>
-              <button type="button" className="pe-remove" title="Close" onClick={() => setPicked(null)}>✕</button>
-            </div>
-            <TrialBlock step={pickedBlock} num={blockNum[picked.wholeBlock]} tracks={tracks} sound={sound} flags={flags}
-              onChange={(ns) => update({ steps: steps.map((x, j) => (j === picked.wholeBlock ? ns : x)) })}
-              onRemove={() => { update({ steps: steps.filter((_, j) => j !== picked.wholeBlock) }); setPicked(null); }} />
-          </div>
-        )}
       </div>
       {result && (
         <div className="pe-check">
@@ -1134,21 +1200,21 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
         protocol: blockProtocol, result: blockResult,
       } : null)}
 
-      <details className="pe-list" open={listOpen} onToggle={(e) => setListOpen(e.currentTarget.open)}>
-        <summary>
-          Step list{steps.length ? ` (${steps.length} step${steps.length === 1 ? "" : "s"} and blocks)` : ""}
-          <span className="pe-list-hint"> · the same steps as a table, or as JSON</span>
-        </summary>
-        <div className="pe-list-tools">
-          <button type="button" className="pe-small"
-            onClick={() => { if (jsonMode) setJsonMode(false); else openJson(); }}>
-            {jsonMode ? "Table view" : "Edit as JSON"}
-          </button>
-          {protocol && allowClear && (
-            <button type="button" className="pe-small pe-danger" onClick={() => onChange(null)}>
-              Clear protocol
+      <section className="pe-flow-wrap">
+        <div className="pe-flow-title">
+          <span>Steps</span>
+          <span className="pe-flow-title-hint">in time order; click one to edit it, or click the timeline</span>
+          <span className="pe-flow-tools">
+            <button type="button" className="pe-small"
+              onClick={() => { if (jsonMode) setJsonMode(false); else openJson(); }}>
+              {jsonMode ? "Back to steps" : "Edit as JSON"}
             </button>
-          )}
+            {protocol && allowClear && (
+              <button type="button" className="pe-small pe-danger" onClick={() => onChange(null)}>
+                Clear protocol
+              </button>
+            )}
+          </span>
         </div>
         {jsonMode ? (
           <div className="pe-json">
@@ -1156,37 +1222,10 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
             {jsonError && <div className="pe-msg pe-msg--error">JSON: {jsonError}</div>}
           </div>
         ) : (
-          <div className="pe-steps">
-            {tracks.length === 0 && (
-              <div className="pe-empty">Pick the hardware this protocol uses first (Hardware, above).</div>
-            )}
-            <TrackGroups steps={steps} tracks={tracks} sound={sound} inBlock={false} flags={flags}
-              onSteps={(s) => update({ steps: s })} />
-            {blocks.map(([s, i], k) => (
-              <TrialBlock key={i} step={s} num={k + 1} tracks={tracks} sound={sound} flags={flags}
-                onChange={(ns) => update({ steps: steps.map((x, j) => (j === i ? ns : x)) })}
-                onRemove={() => update({ steps: steps.filter((_, j) => j !== i) })} />
-            ))}
-            <div className="pe-add-row">
-              <button type="button" className="pe-add" disabled={!tracks.length}
-                title="Trials repeated with regular or random gaps; each line's steps inside are timed from each trial's start"
-                onClick={() => {
-                  const last = steps.length ? Math.max(...steps.map((x) => Number(x.at_s) || 0)) : 0;
-                  update({ steps: [...steps, { at_s: steps.length ? last + 10 : 0, action: "repeat", times: 5, every_s: 30, jitter_s: [0, 0], steps: [] }] });
-                }}>
-                + Trial block
-              </button>
-              {steps.length > 1 && (
-                <button type="button" className="pe-small" title="Order each line's steps by start time"
-                  onClick={() => update({ steps: [...steps].sort((a, b) => (Number(a.at_s) || 0) - (Number(b.at_s) || 0)) })}>
-                  Sort by time
-                </button>
-              )}
-            </div>
-          </div>
+          <ProtocolFlow steps={steps} tracks={tracks} sound={sound} picked={picked} setPicked={setPicked}
+            update={update} blockNum={blockNum} names={names} endS={result?.durationS ?? 0} declared={declared} />
         )}
-
-      </details>
+      </section>
     </div>
   );
 }

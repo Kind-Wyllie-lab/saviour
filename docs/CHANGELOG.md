@@ -78,6 +78,10 @@ future condensing pass, the same way this batch was moved.
   an "ⓘ How it runs" tooltip replacing the intro paragraph. Edit as JSON and
   Clear moved inside the step list; problems show three at a time with "Show
   all"; the designer header's sentence became a short "Checked against …".
+  The modal groups the hardware by module: a TTL module card (its name;
+  Protocol output lines and LED strips) and a Sound card (the sound
+  module(s) by name; outputs, played on every sound module), each with how
+  many are in use, dashed when no such module is connected.
 
 ## 2026-12-05
 

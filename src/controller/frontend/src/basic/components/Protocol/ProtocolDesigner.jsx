@@ -249,6 +249,7 @@ export default function ProtocolDesigner({
                   renderTest={renderTest}
                   cursorT={cursorT}
                   hardwareExtra={headerExtra}
+                  ttlLabel={moduleLabel}
                 />
               </>
             ) : (

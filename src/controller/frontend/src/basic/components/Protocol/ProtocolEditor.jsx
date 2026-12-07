@@ -669,7 +669,8 @@ function HardwareModal({ onClose, extra, unmet, tracks, children }) {
   );
 }
 
-function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasTtl, hasSound, ledStrips, onChange }) {
+function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasTtl, hasSound, ledStrips, onChange,
+  ttlLabel = null, soundModules = [] }) {
   const ttlChoices = [...new Set([...scheduled, ...outputs.ttl])].sort((a, b) => a - b);
   const sndChoices = Array.from({ length: Math.max(soundOutputs, ...outputs.sound, 0) }, (_, i) => i + 1);
   const ledChoices = [...new Set([...Object.keys(ledStrips ?? {}), ...(outputs.leds ?? [])])].sort();
@@ -691,49 +692,70 @@ function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasT
       </button>
     );
   };
+  const count = (kind) => (outputs[kind] ?? []).length;
+  const soundNames = soundModules.map((m) => m.name || m.id);
   return (
     <div className="pe-outputs">
-      <div className="pe-out-row">
-        <span className="pe-out-kind">TTL lines</span>
-        <div className="pe-pins">
-          {ttlChoices.map((p) => {
-            const label = pinLabel(pinConfigs, p);
-            const bad = !scheduled.includes(p) ? `GPIO ${p} isn't a Protocol output on the TTL module` : null;
-            return chip("ttl", p, label ?? `GPIO ${p}`, label ? String(p) : null, bad);
-          })}
-          {ttlChoices.length === 0 && (
-            <span className="pe-out-none">
-              {hasTtl ? "No Protocol outputs: set a pin's Use to Protocol output on the TTL card (Settings)." : "No TTL module connected."}
-            </span>
-          )}
-        </div>
-      </div>
-      {(ledChoices.length > 0 || hasTtl) && (
+      {/* The TTL module: its Protocol output lines and its LED strips. */}
+      <section className={`pe-hw-mod${hasTtl ? "" : " pe-hw-mod--missing"}`}>
+        <header className="pe-hw-mod-head">
+          <span className="pe-hw-mod-type">TTL module</span>
+          <span className="pe-hw-mod-name">{hasTtl ? (ttlLabel ?? "connected") : "none connected"}</span>
+          <span className="pe-hw-mod-count">{count("ttl") + count("leds") ? `${count("ttl") + count("leds")} in use` : ""}</span>
+        </header>
         <div className="pe-out-row">
-          <span className="pe-out-kind" title="Addressable LED strips on the TTL module (TTL card, LED strips tab)">LED strips</span>
+          <span className="pe-out-kind" title="Pins whose Use is Protocol output (TTL card, Pins tab)">TTL lines</span>
           <div className="pe-pins">
-            {ledChoices.map((n) => {
-              const st = ledStrips?.[n];
-              const bad = !st ? "No such LED strip on the TTL module"
-                : st.open === false ? (st.error || "The TTL module couldn't open this strip") : null;
-              return chip("leds", n, st?.label || n, Number.isInteger(st?.count) ? `${st.count}` : null, bad);
+            {ttlChoices.map((p) => {
+              const label = pinLabel(pinConfigs, p);
+              const bad = !scheduled.includes(p) ? `GPIO ${p} isn't a Protocol output on the TTL module` : null;
+              return chip("ttl", p, label ?? `GPIO ${p}`, label ? String(p) : null, bad);
             })}
-            {ledChoices.length === 0 && (
-              <span className="pe-out-none">No LED strips: add one on the TTL card (Settings, LED strips tab).</span>
+            {ttlChoices.length === 0 && (
+              <span className="pe-out-none">
+                {hasTtl ? "None: set a pin's Use to Protocol output on the TTL card." : "No TTL module connected."}
+              </span>
             )}
           </div>
         </div>
-      )}
-      <div className="pe-out-row">
-        <span className="pe-out-kind" title="Each output is a stereo pair of the card's channels">Sound outputs (stereo)</span>
-        <div className="pe-pins">
-          {sndChoices.map((o) => chip("sound", o, `Output ${o}`, `ch ${chans(o)}`,
-            o > soundOutputs ? "The sound module doesn't have this output" : null))}
-          {sndChoices.length === 0 && (
-            <span className="pe-out-none">{hasSound ? "The sound module reports no outputs." : "No sound module connected."}</span>
-          )}
+        {(ledChoices.length > 0 || hasTtl) && (
+          <div className="pe-out-row">
+            <span className="pe-out-kind" title="Addressable LED strips (TTL card, LED strips tab)">LED strips</span>
+            <div className="pe-pins">
+              {ledChoices.map((n) => {
+                const st = ledStrips?.[n];
+                const bad = !st ? "No such LED strip on the TTL module"
+                  : st.open === false ? (st.error || "The TTL module couldn't open this strip") : null;
+                return chip("leds", n, st?.label || n, Number.isInteger(st?.count) ? `${st.count} LEDs` : null, bad);
+              })}
+              {ledChoices.length === 0 && (
+                <span className="pe-out-none">None: add one on the TTL card&apos;s LED strips tab.</span>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Sound: output numbers, played on every sound module. */}
+      <section className={`pe-hw-mod${hasSound ? "" : " pe-hw-mod--missing"}`}>
+        <header className="pe-hw-mod-head">
+          <span className="pe-hw-mod-type">Sound module{soundNames.length > 1 ? "s" : ""}</span>
+          <span className="pe-hw-mod-name" title={soundNames.length > 1 ? "Each one plays these outputs" : undefined}>
+            {soundNames.length ? soundNames.join(", ") : "none connected"}
+          </span>
+          <span className="pe-hw-mod-count">{count("sound") ? `${count("sound")} in use` : ""}</span>
+        </header>
+        <div className="pe-out-row">
+          <span className="pe-out-kind" title="Each output is a stereo pair of the card's channels">Outputs</span>
+          <div className="pe-pins">
+            {sndChoices.map((o) => chip("sound", o, `Output ${o}`, `ch ${chans(o)}`,
+              o > soundOutputs ? "The sound module doesn't have this output" : null))}
+            {sndChoices.length === 0 && (
+              <span className="pe-out-none">{hasSound ? "The sound module reports no outputs." : "No sound module connected."}</span>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }
@@ -749,7 +771,8 @@ const TIMELINE_MIN_S = 600;
 // ledStrips: the TTL module's LED strips ({ name: { count, label, open,
 // error } }, protocolModules.ledStripsOf).
 export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinConfigs, moduleId,
-  soundModules = [], renderTest, cursorT = null, allowClear = true, intro, ledStrips = null, hardwareExtra = null }) {
+  soundModules = [], renderTest, cursorT = null, allowClear = true, intro, ledStrips = null, hardwareExtra = null,
+  ttlLabel = null }) {
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState(null);
@@ -1001,7 +1024,8 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
         <HardwareModal onClose={() => setHwOpen(false)} extra={hardwareExtra} unmet={unmet} tracks={tracks}>
           <OutputPicker outputs={outputs} used={used} scheduled={scheduled} pinConfigs={pinConfigs}
             soundOutputs={soundOutputs} hasTtl={!!moduleId} hasSound={soundModules.length > 0}
-            ledStrips={ledStrips} onChange={(o) => update({ outputs: o })} />
+            ledStrips={ledStrips} onChange={(o) => update({ outputs: o })}
+            ttlLabel={ttlLabel} soundModules={soundModules} />
         </HardwareModal>
       )}
 

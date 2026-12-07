@@ -11,6 +11,22 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-07
+
+- **TTL LED strips: saviour-config writes the boot config.** A strip's
+  `ws2812-pio` (or SPI) overlay line used to be added to
+  `/boot/firmware/config.txt` by hand. `saviour-config` now keeps those lines
+  in a managed block built from `ttl.led_strips` in the module's active
+  config (`led_strip.py boot-sync`): on becoming a TTL module (the role step
+  asks whether a strip is wired, its GPIO, LED count and RGBW, adds the
+  strip and drops a TTL pin on that GPIO), on every re-apply / Change type,
+  and on `sudo saviour-config --apply-led-strips` after a strip is edited on
+  the TTL card. Any other type removes the block; hand-written ws2812-pio
+  lines are commented out while the block has one (they would take
+  /dev/leds0). A change flags `/run/reboot-required`. The module's "no
+  /dev/ledsN" error and the card's boot-config note name the command.
+  Tests in `test_ttl_led_strip.py::TestBootConfig`.
+
 ## 2026-12-05
 
 - [x] **LED strips: PIO driver (`ws2812-pio`) and RGBW strips** (branch `feat/ttl-led-pio-rgbw`; plan `plans/ttl-led-strip.md`; bench findings in `docs/HARDWARE_NOTES.md` → Addressable LED strips; 14 new tests in `test_ttl_led_strip.py`, 2 new shared fixtures, 5 protocol tests; not yet on a module). A bench test on a bare Pi 5 found our strip is RGBW (SK6812-style, 32 bits an LED), which the 2026-12-01 driver (24 bits an LED) would have shown as a shifting multicolour pattern, and that the Pi 5 kernel's `ws2812-pio` overlay drives it well. `led_strip.py` now has a per-strip `driver`: **`pio`** (new default; `PioDriver` writes R, G, B, W frames to `/dev/ledsN`, kept open, each frame whole at offset 0 via `os.pwrite`, falling back to `write` on a stream node; any GPIO 0-27, up to four strips, only the data GPIO claimed; settings `gpio`, `device`, `rgbw`) or **`spi`** (as before, plus RGBW orders `GRBW` etc. at 16 SPI bytes an LED; no `driver` key = `spi`, so existing settings still open). Opening checks every claimed GPIO against TTL pins and other strips (a PIO strip inside an SPI bus's pins is refused) and one strip per device; a missing `/dev/ledsN` names the full overlay line (`dtoverlay=ws2812-pio,gpio=G,num_leds=N,brightness=255[,rgbw=on]`). Pixels are (r, g, b, w) end to end, w dropped on RGB strips. Protocol action `leds` gains **`white`** (0-1, scaled by `brightness`; Python + JS twin, `LedCue.rgbw()`, `led_frames` 4-tuples so a resume restores white); `test_led_strip` takes `white`; `_leds.csv` gains a `w` column appended after `late_ms` so existing columns keep their positions; `_protocol.json` records each strip's `driver`/`device`/`rgbw` and each cue's `white`; `led_strip_status` reports `driver`, `claims`, `rgbw` and the PIO table. UI: LED strips tab has a Driver choice (PIO: data GPIO, device, RGBW tick; SPI: bus, colour order incl. RGBW), clash lines against TTL pins and other strips, a W % field on the Light test for RGBW strips, the RGB-vs-RGBW signature in the wiring notes, and PIO boot lines listed in device order with `num_leds` from the count; designer Light LEDs steps get a White % field on RGBW strips and timeline bars add the white; the `dev:mock` TTL box has one PIO RGBW strip. Not yet measured: PIO write blocking/latch time, a `count` that doesn't match `num_leds`, `/dev/ledsN` numbering vs overlay order, overlay `brightness=0`. Built in all variants; not yet viewed in a browser.

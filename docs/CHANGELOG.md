@@ -32,6 +32,12 @@ future condensing pass, the same way this batch was moved.
   gone after a restart (seen on `ttl_2904`: "Pruning stale config key:
   ttl.led_strips.led"). `ttl.led_strips` is now a user-keyed map like
   `ttl.pins` (`config.py` `_USER_KEYED_MAPS`).
+- **Fix: adding a TTL LED strip showed config sync FAILED.** The module
+  rewrites its `led_strip_status` section when it opens the strip, so it
+  never matched the controller's target. Sections a module reports itself
+  (`led_strip_status`, `sound_hardware`, `motor_learned_output`) are now
+  taken from the module's reply instead of diffed
+  (`Modules._MODULE_REPORTED_SECTIONS`).
 
 ## 2026-12-05
 

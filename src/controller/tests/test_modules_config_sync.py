@@ -74,6 +74,21 @@ class TestConfigSyncTransitions:
         })
         assert mgr._config_states["camera_abc"].status == ConfigSyncStatus.SYNCED
 
+    def test_module_reported_sections_ignored_in_diff(self):
+        """led_strip_status is written by the TTL module when it opens a
+        strip: adding one must read SYNCED, not FAILED on that section."""
+        mgr = _make_modules()
+        _register(mgr, "ttl_1")
+        strip = {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 60}
+        mgr.received_module_config("ttl_1", {"ttl": {"led_strips": {}},
+                                             "led_strip_status": {"strips": {}}})
+        mgr.set_target_module_config("ttl_1", {"ttl": {"led_strips": {"led": strip}},
+                                               "led_strip_status": {"strips": {}}})
+        mgr.received_module_config("ttl_1", {
+            "ttl": {"led_strips": {"led": strip}},
+            "led_strip_status": {"strips": {"led": {"count": 60}}}})
+        assert mgr._config_states["ttl_1"].status == ConfigSyncStatus.SYNCED
+
     def test_unregistered_module_auto_registered(self):
         """received_module_config for an unknown module should auto-register it."""
         mgr = _make_modules()

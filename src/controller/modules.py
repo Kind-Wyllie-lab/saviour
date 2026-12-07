@@ -442,11 +442,25 @@ class Modules:
                 self._modules[module_id].config = config
         self.broadcast_updated_modules()
 
+    # Sections a module writes itself to report what it found (hardware,
+    # opened strips, learned values): applying a change can change them, so
+    # they're never part of the target. Adding a TTL LED strip showed as
+    # FAILED on led_strip_status.strips.* (ttl_2904, 2026-12-07).
+    _MODULE_REPORTED_SECTIONS = frozenset(
+        {"led_strip_status", "sound_hardware", "motor_learned_output"})
+
     def _resolve_sync_status(self, module_id: str, state) -> None:
         """Compare true vs target config and set SYNCED / FAILED. Caller
         holds _config_lock."""
         public_true = self._filter_private_keys(state.true_config or {})
-        diffs = self._diff_dicts(public_true, state.target_config)
+        target = state.target_config or {}
+        for sec in self._MODULE_REPORTED_SECTIONS:
+            if sec in public_true:
+                target[sec] = public_true[sec]
+            else:
+                target.pop(sec, None)
+        state.target_config = target
+        diffs = self._diff_dicts(public_true, target)
         state.diffs = diffs
         if diffs:
             self.logger.warning(f"Config mismatch for {module_id} after update: {diffs}")

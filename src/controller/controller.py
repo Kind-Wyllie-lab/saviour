@@ -159,6 +159,7 @@ class Controller(ABC):
         self._early_status_dropped = 0
         self.communication = Communication(
             status_callback=self._on_status, bind_host=self.listen_host)
+        self.communication.hello_callback = self._on_module_hello
         self.ptp = PTP(role=PTPRole.MASTER, config=self.config)
         self.web = Web(self.config)
         self.web.host = "0.0.0.0" if self.listen_host == "*" else self.listen_host
@@ -280,6 +281,16 @@ class Controller(ABC):
         self.logger.info(f"New list: {self.modules.get_modules().keys()}")
         self.communication.send_command(module_id, "shutdown", {})
 
+
+    def _on_module_hello(self, module_id: str) -> None:
+        """A known module said hello again: its service restarted (or its
+        socket reconnected) faster than the offline timeout, so the cached
+        config may be from its previous run (seen 2026-12-07: ttl_2904 came
+        back from a deploy with status keys the controller never saw). Ask
+        for it afresh (no cached config: the heartbeat trigger asks)."""
+        if self.modules.has_config(module_id):
+            self.logger.info(f"{module_id} reconnected: requesting its config")
+            self.communication.send_command(module_id, "get_config", {})
 
     def _on_status(self, topic: str, data: str) -> None:
         """Communication's status callback: held until start() (see __init__)."""

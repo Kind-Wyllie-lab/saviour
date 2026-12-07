@@ -38,6 +38,9 @@ class Communication:
         self.is_running = True
         self.status_callback = None
         self.data_callback = None
+        # Called with the module ID on every "hello" (a module's DEALER
+        # connecting: its service started, or it reconnected).
+        self.hello_callback: Callable[[str], None] | None = None
 
         # Tracks module IDs whose DEALER sockets have registered via "hello"
         self._connected_dealers: set[str] = set()
@@ -165,6 +168,12 @@ class Communication:
                 with self._dealers_lock:
                     self._connected_dealers.add(identity)
                 self.logger.info(f"Dealer registered: {identity}")
+                callback = getattr(self, "hello_callback", None)
+                if callback:
+                    try:
+                        callback(identity)
+                    except Exception as e:  # noqa: BLE001 -- a callback bug mustn't stop the listener
+                        self.logger.error(f"hello callback failed for {identity}: {e}")
             else:
                 self.logger.debug(f"Unexpected message from dealer {identity}: {payload}")
         except Exception as e:

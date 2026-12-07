@@ -69,6 +69,15 @@ future condensing pass, the same way this batch was moved.
   REST PATCH built on the stale copy). The controller now asks a module for
   its config whenever it says hello again (`Communication.hello_callback`
   → `Controller._on_module_hello`, only when a config is already cached).
+- **Protocol designer decluttered.** The output chips (TTL lines, LED
+  strips, sound outputs) moved into a **Hardware** modal, opened from a
+  button that sums up what the protocol drives and flags (⚠) what the rig
+  can't run; the Protocols page's rig line and TTL-module picker moved in
+  there too. One toolbar row above the timeline: Hardware, Duration, the
+  random-times control (only with jitter; its explanation is a tooltip) and
+  an "ⓘ How it runs" tooltip replacing the intro paragraph. Edit as JSON and
+  Clear moved inside the step list; problems show three at a time with "Show
+  all"; the designer header's sentence became a short "Checked against …".
 
 ## 2026-12-05
 

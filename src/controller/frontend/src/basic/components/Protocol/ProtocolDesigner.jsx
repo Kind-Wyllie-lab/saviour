@@ -165,10 +165,8 @@ export default function ProtocolDesigner({
         : { role: "dialog", "aria-modal": "true", "aria-label": "Protocol designer" })}>
         <header className="pdm-head">
           <h2>{asPage ? "Protocols" : "Protocol designer"}</h2>
-          <span className="pdm-head-sub">
-            Protocols are saved on the controller and picked for each session.
-            {moduleLabel ? ` Checked against ${moduleLabel}'s Protocol outputs.`
-              : " No TTL module in reach: checked for format only."}
+          <span className="pdm-head-sub" title={`Protocols are saved on the controller and picked for each session.${moduleLabel ? ` Checked against ${moduleLabel}'s Protocol outputs.` : " No TTL module in reach: checked for format only."}`}>
+            {moduleLabel ? `Checked against ${moduleLabel}` : "No TTL module: format check only"}
           </span>
           {!asPage && (
             <button type="button" className="pe-small" title="The same library and designer, checked against the whole rig"
@@ -178,7 +176,6 @@ export default function ProtocolDesigner({
           )}
           {!asPage && <button type="button" className="pdm-x" onClick={close} aria-label="Close">✕</button>}
         </header>
-        {headerExtra && <div className="pdm-head-extra">{headerExtra}</div>}
 
         <div className="pdm-body">
           <aside className="pdm-list">
@@ -251,6 +248,7 @@ export default function ProtocolDesigner({
                   intro={null}
                   renderTest={renderTest}
                   cursorT={cursorT}
+                  hardwareExtra={headerExtra}
                 />
               </>
             ) : (

@@ -17,7 +17,7 @@ import "./ProtocolEditor.css";
 // with params.pins is split on load, normaliseProtocol); a repeat inside a
 // trial block is edited in the JSON view.
 
-const ACTION_LABELS = { set: "Set level", pulse: "Single pulse", train: "Pulse train", square: "Square wave", play: "Play sound", leds: "Light LEDs", repeat: "Repeat" };
+const ACTION_LABELS = { set: "Set level", pulse: "Single pulse", train: "Pulse train", square: "Square wave", play: "Play sound", leds: "Light LEDs", flash: "Flash", repeat: "Repeat" };
 
 // sound: { modules: [{ id, name, files, outputs }] } -- the sound modules in
 // reach; files and outputs offered to a play step come from the one it names
@@ -48,6 +48,7 @@ function defaultParams(action, pins, sound) {
     case "square": return { ...pinParams(pins), rate_hz: 5, duty: 0.5, duration_s: 10 };
     // pins: the strip's name, for an LED step.
     case "leds": return { strip: pins?.[0], color: "#ffffff", duration_s: 1 };
+    case "flash": return { strip: pins?.[0], color: "#ffffff", rate_hz: 2, duty: 0.5, duration_s: 5 };
     default: return {};
   }
 }
@@ -185,7 +186,7 @@ function PlayFields({ step, sound, onChange, fixedOutput = false }) {
 // An LED step's fields: colour, white (RGBW strips, or a step that already
 // sets it), brightness, which LEDs (blank = the whole strip) and how long
 // (blank = until another step changes them). strip: the track ({ count, rgbw }).
-function LedFields({ step, strip, onChange }) {
+function LedFields({ step, strip, onChange, flash = false }) {
   const p = step.params ?? {};
   const setParam = (k, v) => {
     const next = { ...p };
@@ -217,10 +218,22 @@ function LedFields({ step, strip, onChange }) {
       <NumField label="to" int min={1} value={p.last} width="4em"
         placeholder={Number.isInteger(strip?.count) ? String(strip.count) : "end"}
         title="Last LED (inclusive); blank = to the end of the strip" onChange={(v) => setParam("last", v)} />
-      <NumField label="For" unit="s" value={p.duration_s} width="5em" placeholder="0"
-        title="Turn these LEDs off again after this long; 0 or blank = until another step changes them"
-        onChange={(v) => setParam("duration_s", v)} />
-      {!(Number(p.duration_s) > 0) && <span className="pe-hint-inline">until changed</span>}
+      {flash ? (
+        <>
+          <NumField label="Frequency" unit="Hz" value={p.rate_hz} width="4.5em"
+            title="Flashes per second" onChange={(v) => setParam("rate_hz", v)} />
+          <DutyCycle params={p} onDuty={(d) => setParam("duty", d)}
+            title="The share of each cycle the LEDs are lit (50 % = on and off for equal times)" />
+          <TrainLength params={p} unit="flashes" onParams={(params) => onChange({ ...step, params })} />
+        </>
+      ) : (
+        <>
+          <NumField label="For" unit="s" value={p.duration_s} width="5em" placeholder="0"
+            title="Turn these LEDs off again after this long; 0 or blank = until another step changes them"
+            onChange={(v) => setParam("duration_s", v)} />
+          {!(Number(p.duration_s) > 0) && <span className="pe-hint-inline">until changed</span>}
+        </>
+      )}
     </>
   );
 }
@@ -238,7 +251,7 @@ function usesJitter(steps) {
 function trackOf(step) {
   if (!step || typeof step !== "object") return null;
   if (step.action === "play") return `snd:${Number(step.params?.output) || 1}`;
-  if (step.action === "leds") {
+  if (LED_ACTIONS.includes(step.action)) {
     const p = step.params ?? {};
     const strips = Array.isArray(p.strips) ? p.strips : [p.strip];
     return strips.length === 1 && typeof strips[0] === "string" ? `led:${strips[0]}` : null;
@@ -251,6 +264,9 @@ function trackOf(step) {
 }
 
 const TTL_ACTIONS = ["set", "pulse", "train", "square"];
+const LED_ACTIONS = ["leds", "flash"];
+// The light settings a step keeps when it switches between Light and Flash.
+const LIGHT_KEYS = ["strip", "strips", "color", "white", "brightness", "first", "last"];
 
 // Sound output n is a stereo pair: channels 2n-1 and 2n (sound_hardware.py).
 const chans = (o) => `${2 * o - 1}-${2 * o}`;
@@ -361,11 +377,11 @@ function referenceLines(pinConfigs) {
 // (pin, sound output) is implied by the group it sits in.
 // A square wave's duty cycle: the share of each cycle it's on (duty, 0-1),
 // entered as a %; 50 % unless changed.
-function DutyCycle({ params, onDuty }) {
+function DutyCycle({ params, onDuty, title }) {
   const duty = params.duty === undefined ? 50 : Math.round(Number(params.duty) * 1000) / 10;
   return (
     <NumField label="On" unit="%" value={Number.isFinite(duty) ? duty : params.duty} width="4em"
-      title="Duty cycle: the share of each cycle the line is on (50 % = an even square wave)"
+      title={title ?? "Duty cycle: the share of each cycle the line is on (50 % = an even square wave)"}
       onChange={(v) => onDuty(v === "" || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) * 10) / 1000)} />
   );
 }
@@ -392,14 +408,14 @@ function TrainLength({ params, onParams, unit = "pulses" }) {
       <label className="pe-field">
         <span className="pe-field-label">For</span>
         <select value={byTime ? "time" : "count"} onChange={(e) => switchTo(e.target.value)}>
-          <option value="count">{unit === "cycles" ? "Cycles" : "Repeats"}</option>
+          <option value="count">{unit === "cycles" ? "Cycles" : unit === "flashes" ? "Flashes" : "Repeats"}</option>
           <option value="time">Duration</option>
         </select>
       </label>
       {byTime ? (
         <>
           <NumField label="" unit="s" value={params.duration_s} width="4.5em"
-            title="Every pulse that starts within this time"
+            title={`Every one of the ${unit} that starts within this time`}
             onChange={(v) => onParams({ ...params, duration_s: v })} />
           {pulses !== null && <span className="pe-unit" title={`${unit} in this step`}>= {pulses} {unit}</span>}
         </>
@@ -427,6 +443,20 @@ function StepLine({ step, num, track, sound, inBlock, onChange, onRemove }) {
             <select value={action ?? ""}
               onChange={(e) => onChange(newStep(e.target.value, [track.n], step?.at_s ?? 0, sound))}>
               {TTL_ACTIONS.map((a) => <option key={a} value={a}>{ACTION_LABELS[a]}</option>)}
+            </select>
+          </label>
+        )}
+        {track.kind === "led" && (
+          <label className="pe-field">
+            <span className="pe-field-label">Action</span>
+            <select value={action ?? ""}
+              onChange={(e) => {
+                const next = newStep(e.target.value, [track.n], step?.at_s ?? 0, sound);
+                const keep = Object.fromEntries(LIGHT_KEYS.filter((k) => k in (step.params ?? {}))
+                  .map((k) => [k, step.params[k]]));
+                onChange({ ...next, params: { ...next.params, ...keep } });
+              }}>
+              {LED_ACTIONS.map((a) => <option key={a} value={a}>{ACTION_LABELS[a]}</option>)}
             </select>
           </label>
         )}
@@ -469,7 +499,7 @@ function StepLine({ step, num, track, sound, inBlock, onChange, onRemove }) {
           </>
         )}
         {action === "play" && <PlayFields step={step} sound={sound} onChange={onChange} fixedOutput />}
-        {action === "leds" && <LedFields step={step} strip={track} onChange={onChange} />}
+        {LED_ACTIONS.includes(action) && <LedFields step={step} strip={track} onChange={onChange} flash={action === "flash"} />}
         <button type="button" className="pe-remove" onClick={onRemove} title="Remove step">✕</button>
       </div>
     </div>
@@ -503,7 +533,7 @@ function TrackGroups({ steps, tracks, sound, inBlock, onSteps, flags = {} }) {
               <span className="pe-track-sub">{t.sub}</span>
               {flags[t.key] && <span className="pe-track-flag" title={flags[t.key]}>⚠ {flags[t.key]}</span>}
               <span className="pe-track-add">
-                {(t.kind === "ttl" ? TTL_ACTIONS : t.kind === "led" ? ["leds"] : ["play"]).map((a) => (
+                {(t.kind === "ttl" ? TTL_ACTIONS : t.kind === "led" ? LED_ACTIONS : ["play"]).map((a) => (
                   <button key={a} type="button" className="pe-add" disabled={a === "play" && !canPlay}
                     title={a === "play" && !canPlay ? "No sound module connected" : undefined}
                     onClick={() => add(t, a)}>
@@ -799,6 +829,14 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
     setPicked({ wholeBlock: steps.length });
   };
   const pickedBlock = picked?.wholeBlock !== undefined ? steps[picked.wholeBlock] : null;
+  // Test block: the picked trial block (or the block of a picked step) on its
+  // own, moved to 0 s, so a block late in the routine can be tried now.
+  const testIdx = picked?.wholeBlock ?? picked?.block;
+  const testBlock = testIdx !== undefined && steps[testIdx]?.action === "repeat" ? steps[testIdx] : null;
+  const blockProtocol = useMemo(() => (testBlock ? { ...norm, steps: [{ ...testBlock, at_s: 0 }] } : null),
+    [norm, testBlock]);
+  const { result: blockResult } = useProtocolExpansion(blockProtocol, null, pinConfigs, moduleId, soundModules,
+    outputs.ttl, stripCheck, outputs.leds ?? []);
   const pickSpan = (span) => {
     const m = /^(\d+)(?:\.\d+\.(\d+))?$/.exec(String(span.step ?? ""));
     if (!m) return;
@@ -1019,7 +1057,10 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
         </div>
       )}
 
-      {renderTest && renderTest(result, norm)}
+      {renderTest && renderTest(result, norm, testBlock && blockResult ? {
+        label: `trial block ${blockNum[testIdx]}`, at_s: Number(testBlock.at_s) || 0,
+        protocol: blockProtocol, result: blockResult,
+      } : null)}
 
       <details className="pe-list" open={listOpen} onToggle={(e) => setListOpen(e.currentTarget.open)}>
         <summary>

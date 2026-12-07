@@ -78,14 +78,14 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
 
   // Test routine controls, for the Protocol tab and the designer. *protocol*
   // is what's shown there: the module's copy, or the designer's draft.
-  const renderProtocolTest = (result, protocol) => {
+  const renderProtocolTest = (result, protocol, block = null) => {
     // The module checks pins against its *saved* Scheduled pins; the steps
     // themselves can be unsaved edits.
     const scheduledIn = (pins) => Object.entries(pins ?? {})
       .filter(([, c]) => c?.mode === "scheduled").map(([p]) => Number(p))
       .sort((a, b) => a - b).join(",");
     const pinsUnsaved = scheduledIn(ttlCfg.pins) !== scheduledIn(module.config?.ttl?.pins);
-    const blocked = isRecording ? "Recording: the protocol is running as part of the session."
+    const why = (result) => (isRecording ? "Recording: the protocol is running as part of the session."
       : !module.online ? "The module is offline."
       : !loggedIn ? "Sign in as admin to run a test."
       : !result || (result.edges.length === 0 && (result.leds?.length ?? 0) === 0) ? "Add some steps first."
@@ -93,7 +93,8 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
       : result.pins.some((p) => !scheduledPinList.includes(p)) ? "Set the lines it uses to Protocol output first (Pins tab)."
       : (result.strips ?? []).some((n) => !(n in ledCounts(ledStripsOf(module)))) ? "Set up the LED strips it uses first (LED strips tab, then Save)."
       : pinsUnsaved ? "Save first: the module doesn't know about the Pins tab changes yet."
-      : null;
+      : null);
+    const blocked = why(result);
     return (
       <ProtocolTestControls
         test={protocolTest.test}
@@ -102,6 +103,9 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
         blocked={blocked}
         onStart={() => protocolTest.start(protocol)}
         onStop={protocolTest.stop}
+        block={block}
+        blockBlocked={block ? why(block.result) : null}
+        onStartBlock={block ? () => protocolTest.start(block.protocol, null, block.at_s) : null}
       />
     );
   };
@@ -279,7 +283,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                   library={protocolLibrary}
                   canEdit={loggedIn}
                   onOpenDesigner={(start, onPick) => setDesigner({ start, onPick })}
-                  cursorT={protocolTest.elapsed}
+                  cursorT={protocolTest.cursor}
                   renderTest={renderProtocolTest}
                 />
               )}
@@ -396,7 +400,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
           moduleId={id}
           canEdit={loggedIn}
           renderTest={renderProtocolTest}
-          cursorT={protocolTest.elapsed}
+          cursorT={protocolTest.cursor}
           useLabel="Check on this module"
           onUse={(protocol) => designer.onPick?.(protocol.name)}
           onClose={() => setDesigner(null)}

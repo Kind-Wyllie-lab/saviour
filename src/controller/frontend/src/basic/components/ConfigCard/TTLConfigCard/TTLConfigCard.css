@@ -367,21 +367,107 @@
 }
 
 /* LED strips tab (LedStripsEditor.jsx) */
-.ttl-led-test {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
+.led-strips { display: flex; flex-direction: column; gap: 12px; }
+.led-strips__intro { margin: 0; font-size: 0.85rem; opacity: 0.75; }
+.led-strips__empty { font-size: 0.85rem; opacity: 0.55; }
+.led-strips__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
 }
-.ttl-led-test input[type="color"] {
-  width: 2.6em;
-  height: 1.8em;
+.led-strips__reboot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--warning-color, #d9a441);
+  background: color-mix(in srgb, var(--warning-color, #d9a441) 12%, transparent);
+  font-size: 0.85rem;
+}
+.led-strips__reboot-btn, .led-strips__add {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-color);
+  background: transparent;
+  color: var(--accent-color);
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.led-strips__reboot-btn:hover:not(:disabled),
+.led-strips__add:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
+.led-strips__reboot-btn:disabled, .led-strips__add:disabled { opacity: 0.45; cursor: not-allowed; }
+.led-strips__add { align-self: flex-start; }
+
+.led-strip {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--border-color) 10%, transparent);
+}
+.led-strip__head { display: flex; align-items: center; gap: 8px; }
+.led-strip__swatch {
+  width: 12px; height: 12px; flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+}
+.led-strip__name {
+  flex: 1; min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.led-strip__name:hover { border-color: var(--border-color); }
+.led-strip__name:focus { outline: none; border-color: var(--accent-color); background: var(--bg-color); }
+.led-strip__status { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
+.led-strip__status--ok { color: var(--success-color, #3a9d5d); opacity: 1; }
+.led-strip__status--pending { color: var(--warning-color, #d9a441); opacity: 1; }
+.led-strip__status--bad { color: var(--recording-color, #d9534f); opacity: 1; cursor: help; }
+
+.led-strip__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+.led-strip__field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.led-strip__field > span {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.65;
+}
+.led-strip__field select,
+.led-strip__field input {
+  width: 100%; min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+}
+.led-strip__check { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; align-self: end; }
+.led-strip__problem {
+  padding: 6px 8px;
+  border-left: 3px solid var(--warning-color, #d9a441);
+  font-size: 0.8rem;
+}
+.led-strip__test { display: flex; align-items: center; gap: 8px; }
+.led-strip__test input[type="color"] {
+  width: 2.4em; height: 1.7em;
   padding: 0;
-  border: 1px solid var(--border-color, #888);
-  border-radius: 3px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
   background: none;
   cursor: pointer;
 }
-.ttl-led-wiring { margin: 4px 0 0; padding-left: 18px; }
-.ttl-led-wiring li { margin-bottom: 4px; }
-.ttl-led-boot { margin-right: 6px; }
+.led-strip__advanced > summary,
+.led-strips__wiring > summary { cursor: pointer; font-size: 0.8rem; opacity: 0.7; }
+.led-strip__advanced[open] > summary { margin-bottom: 8px; }
+.led-strip__meta { margin-top: 8px; font-size: 0.75rem; opacity: 0.65; }
+.led-strips__wiring ul { margin: 6px 0 0; padding-left: 18px; font-size: 0.8rem; opacity: 0.8; }
+.led-strips__wiring li { margin-bottom: 4px; }

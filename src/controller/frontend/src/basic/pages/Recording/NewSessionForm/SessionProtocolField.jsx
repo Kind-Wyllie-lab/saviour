@@ -39,12 +39,15 @@ export default function SessionProtocolField({ value, onChange, targetModules, d
   const soundRecords = useMemo(
     () => targetModules.filter((m) => String(m?.type ?? "") === "sound"), [targetModules]);
   const protocolTest = useProtocolTest(ttlModule?.id ?? "none", soundRecords.map((m) => m.id));
-  const renderTest = ttlModule || soundRecords.length ? (result, draft) => (
+  const why = (result) => rigTestBlocked({ result, ttl: ttlModule, sounds: soundRecords, loggedIn,
+    scheduled: ttlModule ? scheduledPins(ttlModule) : [] });
+  const renderTest = ttlModule || soundRecords.length ? (result, draft, block) => (
     <ProtocolTestControls test={protocolTest.test} elapsed={protocolTest.elapsed}
       running={protocolTest.running}
-      blocked={rigTestBlocked({ result, ttl: ttlModule, sounds: soundRecords, loggedIn,
-        scheduled: ttlModule ? scheduledPins(ttlModule) : [] })}
-      onStart={() => protocolTest.start(draft, result)} onStop={protocolTest.stop} />
+      blocked={why(result)}
+      onStart={() => protocolTest.start(draft, result)} onStop={protocolTest.stop}
+      block={block} blockBlocked={block ? why(block.result) : null}
+      onStartBlock={block ? () => protocolTest.start(block.protocol, block.result, block.at_s) : null} />
   ) : undefined;
 
   return (
@@ -105,7 +108,7 @@ export default function SessionProtocolField({ value, onChange, targetModules, d
           soundModules={soundModules}
           canEdit={loggedIn}
           renderTest={renderTest}
-          cursorT={protocolTest.elapsed}
+          cursorT={protocolTest.cursor}
           useLabel="Use for this session"
           onUse={(p) => onChange(p.name)}
           onSaved={(...args) => {

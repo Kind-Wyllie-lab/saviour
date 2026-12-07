@@ -82,6 +82,14 @@ Format (v1)::
   later step changes them. A step must not change LEDs that a step with a
   ``duration_s`` still holds lit.
 
+- ``flash`` (TTL module, LED strips): the LEDs flash on and off, like a
+  ``square`` wave on a pin: ``{"strip": "left", "color": "#ffffff",
+  "rate_hz": 2, "duty": 0.5, "count": 10}`` (or ``"duration_s": 5``
+  instead of ``count``: every flash that starts within it). ``color``,
+  ``white``, ``brightness``, ``first``/``last`` and ``strip``/``strips`` as
+  for ``leds``. On for ``duty`` of each cycle (default half); off between
+  flashes and after the last.
+
 ``expand`` returns every edge (TTL), cue (sound) and LED cue in time order
 with errors and warnings. A protocol with errors must not run.
 """
@@ -94,7 +102,7 @@ from dataclasses import dataclass, field
 SUPPORTED_VERSION = 1
 END_STATES = ("all_inactive", "hold")
 TTL_ACTIONS = ("set", "pulse", "train", "square")
-LED_ACTIONS = ("leds",)
+LED_ACTIONS = ("leds", "flash")
 SOUND_ACTIONS = ("play",)
 ACTIONS = TTL_ACTIONS + LED_ACTIONS + SOUND_ACTIONS
 MODULE_TYPES = ("ttl", "sound")
@@ -111,6 +119,9 @@ LATE_THRESHOLD_S = 0.005
 # Below these the editor warns: a Python thread can't hold them reliably.
 MIN_WIDTH_S = 0.005
 MAX_RATE_HZ = 50.0
+# A strip frame takes ~2.4 ms on the wire for 60 RGBW LEDs, plus the write:
+# flashing faster than this is warned about.
+MAX_LED_RATE_HZ = 25.0
 # Guard against a typo (count: 1e7) building a huge list on a module.
 MAX_EDGES = 200_000
 
@@ -370,6 +381,38 @@ def _color(value, where: str, errors: list[str]) -> str | None:
     return value.lower()
 
 
+def _flash_timing(params: dict, where: str, errors: list, warnings: list):
+    """A ``flash`` step's (on time, period, flashes), or None after an
+    error: rate_hz, duty (default 0.5, below 1) and count or duration_s."""
+    rate = _num(params.get("rate_hz"), "rate_hz", where, errors,
+                minimum=0, exclusive_min=True)
+    duty = _num(params.get("duty", 0.5), "duty", where, errors,
+                minimum=0, exclusive_min=True)
+    if duty is not None and duty >= 1:
+        errors.append(f"step {where}: duty must be below 1 (got {duty:g})")
+        duty = None
+    if "duration_s" in params:
+        if "count" in params:
+            errors.append(f"step {where}: give count or duration_s, not both")
+            return None
+        dur = _num(params.get("duration_s"), "duration_s", where, errors,
+                   minimum=0, exclusive_min=True)
+        count = (None if dur is None or rate is None
+                 else max(1, math.ceil(dur * rate - 1e-9)))
+    else:
+        count = _int(params.get("count"), "count", where, errors, 1)
+    if rate is None or duty is None or count is None:
+        return None
+    if rate > MAX_LED_RATE_HZ:
+        warnings.append(f"step {where}: rate_hz {rate:g} is above "
+                        f"{MAX_LED_RATE_HZ} Hz; a strip may not keep up")
+    width = duty / rate
+    if width < MIN_WIDTH_S:
+        warnings.append(f"step {where}: on time {width:g} s is below "
+                        f"{MIN_WIDTH_S} s; timing may not hold")
+    return width, 1.0 / rate, count
+
+
 def expand(protocol: dict, *, module_id: str | None = None,
            allowed_pins: set[int] | None = None,
            module_type: str | None = None,
@@ -597,7 +640,7 @@ def expand(protocol: dict, *, module_id: str | None = None,
                                 min(lengths) if lengths else None, where))
                 continue
 
-            if action == "leds":
+            if action in LED_ACTIONS:
                 strips = _strips(params, where, errors, led_strips)
                 color = _color(params.get("color"), where, errors)
                 # A null brightness/first means the default, as in the JS twin.
@@ -626,8 +669,14 @@ def expand(protocol: dict, *, module_id: str | None = None,
                         errors.append(f"step {where}: last ({last}) is before "
                                       f"first ({first})")
                         continue
-                hold = params.get("duration_s", 0)
-                if hold is None or (not isinstance(hold, bool) and hold == 0):
+                if action == "flash":
+                    # (on time, period, flashes), like a square wave.
+                    flashes = _flash_timing(params, where, errors, warnings)
+                    hold = None if flashes is None else flashes[0]
+                    if hold is None:
+                        continue
+                elif (hold := params.get("duration_s", 0)) is None or (
+                        not isinstance(hold, bool) and hold == 0):
                     hold = 0.0
                 else:
                     hold = _num(hold, "duration_s", where, errors, minimum=0)
@@ -649,12 +698,20 @@ def expand(protocol: dict, *, module_id: str | None = None,
                                       f"LEDs ({led_range(first, last)} asked for)")
                         continue
                     end = last if last is not None else count
-                    until = t0 + hold if hold > 0 else None
-                    leds.append(LedCue(t0, strip, first, end, color, brightness,
-                                       where, action, until_s=until, white=white))
-                    if until is not None:
-                        leds.append(LedCue(until, strip, first, end, "#000000", 0.0,
-                                           where, action, off=True))
+                    period, n = (flashes[1], flashes[2]) if action == "flash" \
+                        else (0.0, 1)
+                    if 2 * n + _total() > MAX_EDGES:
+                        errors.append(f"step {where}: too many LED changes "
+                                      f"(limit {MAX_EDGES})")
+                        return
+                    for k in range(n):
+                        on = t0 + k * period
+                        until = on + hold if hold > 0 else None
+                        leds.append(LedCue(on, strip, first, end, color, brightness,
+                                           where, action, until_s=until, white=white))
+                        if until is not None:
+                            leds.append(LedCue(until, strip, first, end, "#000000",
+                                               0.0, where, action, off=True))
                 continue
 
             pins = _pins(params, where, errors, allowed_pins)

@@ -60,6 +60,7 @@ function stable(v) {
 }
 
 const TTL_ACTIONS = new Set(["set", "pulse", "train", "square"]);
+const LED_ACTIONS = new Set(["leds", "flash"]);
 const intList = (xs) => [...new Set((Array.isArray(xs) ? xs : []).map(Number).filter(Number.isInteger))]
   .sort((x, y) => x - y);
 
@@ -77,7 +78,7 @@ function splitPins(steps) {
       const { pins, ...rest } = s.params;
       return pins.length ? pins.map((pin) => ({ ...s, params: { pin, ...rest } })) : [s];
     }
-    if (s && s.action === "leds" && Array.isArray(s.params?.strips)) {
+    if (s && LED_ACTIONS.has(s.action) && Array.isArray(s.params?.strips)) {
       const { strips, ...rest } = s.params;
       return strips.length ? strips.map((strip) => ({ ...s, params: { strip, ...rest } })) : [s];
     }
@@ -95,7 +96,7 @@ export function usedOutputs(steps) {
     if (!s) return;
     if (s.action === "repeat") walk(s.steps);
     else if (s.action === "play") sound.push(Number(s.params?.output) || 1);
-    else if (s.action === "leds") {
+    else if (LED_ACTIONS.has(s.action)) {
       const p = s.params ?? {};
       (Array.isArray(p.strips) ? p.strips : [p.strip]).forEach((x) => leds.push(x));
     } else if (TTL_ACTIONS.has(s.action)) {

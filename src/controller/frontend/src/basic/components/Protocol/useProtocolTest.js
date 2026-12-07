@@ -20,6 +20,9 @@ export default function useProtocolTest(ttlId, soundIds = []) {
   const [reports, setReports] = useState({}); // module_id -> latest report
   const [starting, setStarting] = useState(false);
   const [elapsed, setElapsed] = useState(null);
+  // Where the run sits on the designer's timeline: 0 for the whole routine,
+  // a trial block's start for Test block (which runs it from 0).
+  const [offset, setOffset] = useState(0);
   const startLocal = useRef(null);
 
   useEffect(() => {
@@ -86,9 +89,9 @@ export default function useProtocolTest(ttlId, soundIds = []) {
   // result: the designer's expansion, so only modules with steps are sent
   // the test (the TTL module when there are edges, sound modules when there
   // are sounds); without it, every module.
-  const start = (protocol, result = null) => {
+  const start = (protocol, result = null, at = 0) => {
     const ids = [
-      ...(ttlId && ttlId !== "none" && (!result || result.edges?.length) ? [ttlId] : []),
+      ...(ttlId && ttlId !== "none" && (!result || result.edges?.length || result.leds?.length) ? [ttlId] : []),
       ...(!result || result.cues?.length ? (soundIds ?? []) : []),
     ];
     if (!ids.length) return;
@@ -97,10 +100,13 @@ export default function useProtocolTest(ttlId, soundIds = []) {
     setTargets(ids);
     setStarting(true);
     setElapsed(null);
+    setOffset(at);
     socket.emit("test_protocol_rig", { protocol, module_ids: ids });
   };
   const stop = () => {
     socket.emit("stop_protocol_test_rig", { module_ids: targets });
   };
-  return { test, elapsed: running ? elapsed : null, running, start, stop };
+  const shown = running ? elapsed : null;
+  // cursor: seconds on the timeline (elapsed plus where the run starts).
+  return { test, elapsed: shown, cursor: shown === null ? null : shown + offset, running, start, stop };
 }

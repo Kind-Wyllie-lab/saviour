@@ -29,11 +29,15 @@ export default function Protocols() {
   // The Test routine runs the TTL part on the picked TTL module and the
   // sound part on every sound module, from one start time.
   const protocolTest = useProtocolTest(ttl?.id ?? "none", soundRecords.map((m) => m.id));
-  const renderTest = ttl || soundRecords.length ? (result, draft) => (
+  const why = (result) => rigTestBlocked({ result, ttl, sounds: soundRecords, loggedIn,
+    scheduled: ttl ? scheduledPins(ttl) : [] });
+  const renderTest = ttl || soundRecords.length ? (result, draft, block) => (
     <ProtocolTestControls test={protocolTest.test} elapsed={protocolTest.elapsed}
       running={protocolTest.running}
-      blocked={rigTestBlocked({ result, ttl, sounds: soundRecords, loggedIn, scheduled: ttl ? scheduledPins(ttl) : [] })}
-      onStart={() => protocolTest.start(draft, result)} onStop={protocolTest.stop} />
+      blocked={why(result)}
+      onStart={() => protocolTest.start(draft, result)} onStop={protocolTest.stop}
+      block={block} blockBlocked={block ? why(block.result) : null}
+      onStartBlock={block ? () => protocolTest.start(block.protocol, block.result, block.at_s) : null} />
   ) : undefined;
 
   const rig = (
@@ -70,7 +74,7 @@ export default function Protocols() {
         soundModules={soundModules}
         canEdit={loggedIn}
         renderTest={renderTest}
-        cursorT={protocolTest.elapsed}
+        cursorT={protocolTest.cursor}
       />
     </div>
   );

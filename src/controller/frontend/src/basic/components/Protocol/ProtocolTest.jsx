@@ -3,8 +3,11 @@ import { fmtTime } from "../../utils/sessionProtocol";
 // Test routine / Stop test controls and the result line; the state comes
 // from useProtocolTest (TTL and sound reports folded together).
 
-// blocked: why the test can't start now (null = it can).
-export function ProtocolTestControls({ test, elapsed, running, onStart, onStop, blocked }) {
+// blocked: why the test can't start now (null = it can). block: the trial
+// block picked in the designer ({ label, at_s }), run on its own from 0 s by
+// onStartBlock; blockBlocked: why it can't.
+export function ProtocolTestControls({ test, elapsed, running, onStart, onStop, blocked,
+  block = null, onStartBlock = null, blockBlocked = null }) {
   const duration = test?.duration_s;
   // No word from the module well past the end: say so, keep Stop available.
   const overdue = running && test?.state === "running" && elapsed !== null
@@ -52,6 +55,13 @@ export function ProtocolTestControls({ test, elapsed, running, onStart, onStop, 
           <button type="button" className="pe-small pe-test-start" onClick={onStart}
             disabled={!!blocked} title={blocked ?? "Run the protocol on the rig now (TTL lines and sounds), as it will run in a recording"}>
             ▶ Test routine
+          </button>
+        )}
+        {!running && block && onStartBlock && (
+          <button type="button" className="pe-small pe-test-start" onClick={onStartBlock}
+            disabled={!!blockBlocked}
+            title={blockBlocked ?? `Run only ${block.label} now, from its start (it's at ${fmtTime(block.at_s, block.at_s < 60)} in the routine)`}>
+            ▶ Test {block.label}
           </button>
         )}
         <span className={`pe-test-line${bad ? " pe-test-line--bad" : ""}`}>

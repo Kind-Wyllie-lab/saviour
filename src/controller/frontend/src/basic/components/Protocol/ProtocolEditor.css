@@ -724,3 +724,23 @@
 }
 .pe-flow-menu-item:hover { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
 .pe-flow-menu-sub { margin-left: auto; font-size: 0.85em; color: var(--secondary-text-color); }
+
+/* Test routine in the toolbar; a block's Test in its card header. */
+.pe-test-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pe-test-bar .pe-test-line {
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 34em;
+}
+.pe-test-bar .pe-test-line--bad { color: var(--recording-color); }
+.pe-bar-help { margin-left: auto; }
+.pe-test-block { margin-right: 6px; padding: 2px 10px; font-size: 0.8em; }

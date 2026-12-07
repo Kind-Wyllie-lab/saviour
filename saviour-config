@@ -6,6 +6,7 @@
 #        sudo saviour-config --regenerate-service     (rewrite the systemd unit only, e.g. after a code-layout change)
 #        sudo saviour-config --apply-firewall         (re-apply just the wlan0/WAN firewall + smb.conf interface binding)
 #        sudo saviour-config --apply-shell            (start pi's interactive shells in the checkout via ~/.bashrc)
+#        sudo saviour-config --apply-led-strips     (TTL module: write the LED strips' lines into config.txt from ttl.led_strips)
 #        sudo saviour-config --apply-ssh              (sync sshd's SSH CA trust: controller from /etc/saviour/ssh, module from its controller)
 #        sudo saviour-config --set-ssh-ca FILE|none   (controller: set/clear the deployment's SSH CA public key, apply + push)
 #        sudo saviour-config --set-ssh-krl FILE|none  (controller: set/clear the SSH revocation list, apply + push)
@@ -834,9 +835,10 @@ configure_device() {
     DEVICE_ROLE="$role"
     DEVICE_TYPE="$type"
 
-    local ttl_app=""
+    local ttl_app="" ttl_led=""
     if [ "$role" = "module" ] && [ "$type" = "ttl" ]; then
         ttl_app=$(select_ttl_application) || return
+        ttl_led=$(select_ttl_led_strip) || return
     fi
 
     # Step 3: check for changes. Re-selecting the current role/type is allowed
@@ -860,6 +862,7 @@ configure_device() {
     summary+="  Role     :  $role\n"
     summary+="  Type     :  $type\n"
     [ -n "$ttl_app" ] && summary+="  Used for :  $ttl_app\n"
+    [ -n "$ttl_led" ] && summary+="  LED strip:  GPIO ${ttl_led%% *}, $(echo "$ttl_led" | cut -d' ' -f2) LEDs, RGBW ${ttl_led##* }\n"
     summary+="  Hostname :  $new_hn\n"
     if [ "$role" = "controller" ]; then
         summary+="\nWill enable  : PTP grandmaster, Samba, DHCP, mDNS, iptables"
@@ -888,6 +891,18 @@ configure_device() {
         write_ttl_application "$ttl_app" \
             && log "TTL application set to $ttl_app" \
             || log "Could not write TTL application ($ttl_app)"
+    fi
+    if [ -n "$ttl_led" ]; then
+        local led_gpio led_count led_rgbw
+        read -r led_gpio led_count led_rgbw <<< "$ttl_led"
+        if python3 "$LED_STRIP_PY" add-pio "$MODULE_ACTIVE_CONFIG" led \
+                "$led_gpio" "$led_count" "$led_rgbw" "LED strip" >> "$LOG" 2>&1; then
+            log "TTL LED strip: GPIO $led_gpio, $led_count LEDs, RGBW $led_rgbw"
+            configure_ttl_led_strips
+        else
+            whiptail --title "LED strip" --msgbox \
+                "\nThe LED strip settings were refused (see $LOG); add it on the TTL card instead." 9 $W || true
+        fi
     fi
 
     # run_configuration() prints plain progress lines (see progress() above)
@@ -1823,6 +1838,61 @@ EOF
     run_logged systemctl enable saviour.service
 }
 
+# ── TTL LED strips (plans/ttl-led-strip.md) ───────────────────────────────────
+# A strip needs a line in /boot/firmware/config.txt (ws2812-pio for a PIO
+# strip, an SPI overlay otherwise) and a reboot. saviour-config keeps those
+# lines in a managed block, written from ttl.led_strips in the module's
+# active config: on becoming a TTL module, on any re-apply, and on
+# `saviour-config --apply-led-strips` after a strip is changed on the TTL card.
+# Any other type removes the block.
+LED_STRIP_PY="$DIR/src/modules/variants/ttl/led_strip.py"
+BOOT_CONFIG_TXT="/boot/firmware/config.txt"
+
+configure_ttl_led_strips() {
+    [ -f "$BOOT_CONFIG_TXT" ] || return 0
+    local none=""
+    [ "$DEVICE_ROLE" = "module" ] && [ "$DEVICE_TYPE" = "ttl" ] || none="--none"
+    local out rc
+    out=$(python3 "$LED_STRIP_PY" boot-sync "$MODULE_ACTIVE_CONFIG" "$BOOT_CONFIG_TXT" $none 2>&1)
+    rc=$?
+    if [ $rc -eq 3 ]; then
+        log "LED strip boot config updated: $out"
+        echo "    LED strip boot config updated (reboot needed):"
+        echo "$out" | sed 's/^/      /'
+        touch /run/reboot-required
+    elif [ $rc -ne 0 ]; then
+        log "LED strip boot config FAILED: $out"
+        echo "    (LED strip boot config not written — see $LOG)"
+    fi
+    return 0
+}
+
+# Interactive: is a strip wired to this TTL module? Prints "GPIO COUNT RGBW"
+# (RGBW = yes|no), nothing for no strip; returns 1 on Cancel.
+select_ttl_led_strip() {
+    local cur gpio=4 count=60 rgbw=yes default="--defaultno"
+    cur=$(python3 "$LED_STRIP_PY" current-pio "$MODULE_ACTIVE_CONFIG" 2>/dev/null)
+    if [ -n "$cur" ]; then
+        read -r gpio count rgbw <<< "$cur"
+        default=""
+    fi
+    # shellcheck disable=SC2086  # $default is empty or one flag
+    if ! whiptail --title "LED strip" $default --yesno \
+        "\nIs an addressable LED strip (NeoPixel: SK6812 RGBW or WS2812B) wired to this module?\n\nYes writes its driver into /boot/firmware/config.txt (ws2812-pio, any GPIO) and adds it to the TTL card's LED strips." \
+        13 $W; then
+        return 0
+    fi
+    gpio=$(wt --title "LED strip" --inputbox "\nData GPIO (BCM number, 0-27). It stops being a TTL pin." 10 $W "$gpio") || return 1
+    count=$(wt --title "LED strip" --inputbox "\nNumber of LEDs on the strip:" 10 $W "$count") || return 1
+    local rgbw_flag=""
+    [ "$rgbw" = "yes" ] || rgbw_flag="--defaultno"
+    # shellcheck disable=SC2086
+    if whiptail --title "LED strip" $rgbw_flag --yesno \
+        "\nDoes each LED have a white element (RGBW, e.g. SK6812)?\n\nNo = RGB (WS2812B). Read wrongly, solid colours show a shifting multicolour pattern." \
+        12 $W; then rgbw=yes; else rgbw=no; fi
+    echo "$gpio $count $rgbw"
+}
+
 configure_microphone() {
     progress "Configuring AudioMoth udev rules and PipeWire…"
     log "Configuring microphone module"
@@ -2275,6 +2345,7 @@ run_configuration() {
 
     [ "$DEVICE_TYPE" = "microphone" ] && configure_microphone
     [ "$DEVICE_ROLE" = "module" ] && configure_module_dependencies
+    [ "$DEVICE_ROLE" = "module" ] && configure_ttl_led_strips
 
     progress "Writing configuration and restarting service…"
     write_config
@@ -3051,6 +3122,13 @@ fi
 if [ "${1:-}" = "--hardware-scan" ]; then
     hardware_scan_json
     exit $?
+fi
+if [ "${1:-}" = "--apply-led-strips" ]; then
+    DEVICE_ROLE=$(read_config_value "$CONFIG_FILE" ROLE)
+    DEVICE_TYPE=$(read_config_value "$CONFIG_FILE" TYPE)
+    configure_ttl_led_strips
+    [ -f /run/reboot-required ] && echo "Reboot for the LED strip changes: sudo reboot"
+    exit 0
 fi
 if [ "${1:-}" = "--set-module-type" ]; then
     set_module_type "${2:-}"

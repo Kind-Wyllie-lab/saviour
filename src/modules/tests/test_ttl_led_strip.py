@@ -464,3 +464,55 @@ class TestPioInTheModule:
         m._led_test_thread.join(2)
         assert m.led_strips["cue"].lit() == 0
         assert "white must be at most 1" in m.test_led_strip("cue", white=2)["message"]
+
+
+# ---------------------------------------------------------------------------
+# Boot config written by saviour-config (led_strip.py CLI)
+# ---------------------------------------------------------------------------
+
+_PIO_A = {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 60, "rgbw": True}
+_PIO_B = {"driver": "pio", "gpio": 17, "device": "/dev/leds1", "count": 8}
+
+
+class TestBootConfig:
+    def test_lines_in_device_order_and_bad_strips_skipped(self):
+        lines = ls.boot_lines({"b": _PIO_B, "a": _PIO_A, "bad": {"driver": "pio"},
+                               "s": {"bus": "spi0", "count": 5}})
+        assert lines == [
+            "dtoverlay=ws2812-pio,gpio=4,num_leds=60,brightness=255,rgbw=on",
+            "dtoverlay=ws2812-pio,gpio=17,num_leds=8,brightness=255",
+            "dtparam=spi=on", "dtoverlay=spi0-1cs,no_miso"]
+
+    def test_block_written_replaced_and_removed(self):
+        base = "dtparam=audio=on\n[cm5]\ndtoverlay=dwc2\n[all]\n"
+        one = ls.rewrite_boot_config(base, ["L1"])
+        assert one.endswith(f"\n\n{ls.BOOT_BLOCK_BEGIN}\n[all]\nL1\n{ls.BOOT_BLOCK_END}\n")
+        two = ls.rewrite_boot_config(one, ["L2"])
+        assert "L1" not in two and two.count(ls.BOOT_BLOCK_BEGIN) == 1
+        assert ls.rewrite_boot_config(two, ["L2"]) == two          # idempotent
+        assert ls.rewrite_boot_config(two, []) == base
+
+    def test_hand_written_pio_line_commented_out(self):
+        text = "dtoverlay=ws2812-pio,gpio=4,num_leds=10\n"
+        out = ls.rewrite_boot_config(text, ls.boot_lines({"a": _PIO_A}))
+        assert out.startswith("# dtoverlay=ws2812-pio,gpio=4,num_leds=10")
+        assert out.count("\ndtoverlay=ws2812-pio") == 1
+
+    def test_add_pio_strip_takes_free_device_and_drops_the_pin(self):
+        cfg = {"ttl": {"pins": {"4": {"mode": "scheduled"}, "5": {}},
+                       "led_strips": {"other": _PIO_A | {"gpio": 6}}}}
+        ls.add_pio_strip(cfg, "led", 4, 30, False)
+        assert cfg["ttl"]["led_strips"]["led"]["device"] == "/dev/leds1"
+        assert list(cfg["ttl"]["pins"]) == ["5"]
+        with pytest.raises(ValueError):
+            ls.add_pio_strip(cfg, "x", 40, 30, False)
+
+    def test_cli_sync_reports_a_change(self, tmp_path):
+        conf, boot = tmp_path / "active.json", tmp_path / "config.txt"
+        conf.write_text(json.dumps({"ttl": {"led_strips": {"a": _PIO_A}}}))
+        boot.write_text("[all]\n")
+        assert ls._main(["boot-sync", str(conf), str(boot)]) == 3
+        assert "gpio=4,num_leds=60" in boot.read_text()
+        assert ls._main(["boot-sync", str(conf), str(boot)]) == 0
+        assert ls._main(["boot-sync", str(conf), str(boot), "--none"]) == 3
+        assert boot.read_text() == "[all]\n"

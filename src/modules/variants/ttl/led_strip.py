@@ -397,3 +397,152 @@ class LedStrip:
 
     def close(self) -> None:
         self.driver.close()
+
+
+# ---------------------------------------------------------------------------
+# Boot config: saviour-config writes the lines the strips need into
+# /boot/firmware/config.txt (a managed block) when the Pi becomes a TTL
+# module, and on ``saviour-config --apply-led-strips`` after a strip changes.
+# ---------------------------------------------------------------------------
+
+BOOT_BLOCK_BEGIN = "# >>> saviour: TTL LED strips (written by saviour-config; edit the strips on the TTL card)"
+BOOT_BLOCK_END = "# <<< saviour: TTL LED strips"
+_PIO_LINE = re.compile(r"^\s*dtoverlay\s*=\s*ws2812-pio\b")
+
+
+def boot_lines(strips) -> list[str]:
+    """The config.txt lines every valid strip in *strips* (``ttl.led_strips``)
+    needs. PIO strips come in /dev/ledsN order: the kernel numbers the
+    devices by the order of their overlay lines. Invalid strips are left out
+    (the module reports them)."""
+    if not isinstance(strips, dict):
+        return []
+    pio, spi = [], []
+    for name, sc in strips.items():
+        if validate_config(name, sc):
+            continue
+        res = resources(sc)
+        if res["driver"] == "pio":
+            pio.append((res["device"], res["boot_config"][0]))
+        else:
+            spi += [ln for ln in res["boot_config"] if ln not in spi]
+    return [ln for _, ln in sorted(pio)] + spi
+
+
+def rewrite_boot_config(text: str, lines: list[str]) -> str:
+    """*text* (config.txt) with the managed block replaced by *lines* (no
+    block when empty). The block goes last, under ``[all]``. While it
+    carries a ws2812-pio line, hand-written ws2812-pio lines elsewhere are
+    commented out: they'd take /dev/leds0 and shift every strip's device."""
+    out, inside = [], False
+    for ln in text.splitlines():
+        if ln.strip() == BOOT_BLOCK_BEGIN:
+            inside = True
+            continue
+        if inside:
+            if ln.strip() == BOOT_BLOCK_END:
+                inside = False
+            continue
+        out.append(ln)
+    if any(_PIO_LINE.match(ln) for ln in lines):
+        out = [f"# {ln}  # replaced by the saviour block below"
+               if _PIO_LINE.match(ln) else ln for ln in out]
+    while out and not out[-1].strip():
+        out.pop()
+    if lines:
+        out += ["", BOOT_BLOCK_BEGIN, "[all]", *lines, BOOT_BLOCK_END]
+    return "\n".join(out) + "\n"
+
+
+def add_pio_strip(cfg: dict, name: str, gpio: int, count: int, rgbw: bool,
+                  label: str = "") -> dict:
+    """Put a PIO strip *name* in module config *cfg* (``ttl.led_strips``) on
+    the first free /dev/ledsN, and drop a TTL pin on the same GPIO (a pin
+    and a strip can't share it). Raises ValueError on bad settings."""
+    ttl = cfg.setdefault("ttl", {})
+    strips = ttl.get("led_strips")
+    if not isinstance(strips, dict):
+        strips = ttl["led_strips"] = {}
+    used = {sc.get("device") for n, sc in strips.items()
+            if n != name and isinstance(sc, dict) and driver_of(sc) == "pio"}
+    free = [d for d in PIO["devices"] if d not in used]
+    if not free:
+        raise ValueError(f"no free PIO device: {len(PIO['devices'])} strips at most")
+    sc = {"driver": "pio", "gpio": gpio, "device": free[0], "count": count,
+          "rgbw": rgbw, "label": label or name}
+    problems = validate_config(name, sc)
+    if problems:
+        raise ValueError("; ".join(problems))
+    strips[name] = sc
+    pins = ttl.get("pins")
+    if isinstance(pins, dict):
+        pins.pop(str(gpio), None)
+    return cfg
+
+
+def _main(argv: list[str]) -> int:
+    """CLI for saviour-config (stdlib only, run with the system python3):
+
+    boot-sync CONFIG BOOT_TXT [--none]   write the managed block into BOOT_TXT
+                                         from CONFIG's strips (--none: remove
+                                         it); exit 3 when the file changed
+    add-pio CONFIG NAME GPIO COUNT RGBW [LABEL]
+                                         add/replace a PIO strip in CONFIG
+    current-pio CONFIG                   "GPIO COUNT RGBW" of the first PIO strip
+    """
+    import json
+    import sys
+
+    def load(path):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def strips_of(cfg):
+        return (cfg.get("ttl") or {}).get("led_strips") or {}
+
+    cmd = argv[0] if argv else ""
+    if cmd == "boot-sync" and len(argv) >= 3:
+        lines = [] if "--none" in argv[3:] else boot_lines(strips_of(load(argv[1])))
+        with open(argv[2]) as f:
+            old = f.read()
+        new = rewrite_boot_config(old, lines)
+        if new == old:
+            return 0
+        tmp = argv[2] + ".saviour-tmp"
+        with open(tmp, "w") as f:
+            f.write(new)
+        os.replace(tmp, argv[2])
+        print("\n".join(lines) if lines else "(LED strip lines removed)")
+        return 3
+    if cmd == "add-pio" and len(argv) >= 6:
+        cfg = load(argv[1])
+        try:
+            add_pio_strip(cfg, argv[2], int(argv[3]), int(argv[4]),
+                          argv[5].lower() in ("1", "true", "yes", "on"),
+                          argv[6] if len(argv) > 6 else "")
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        os.makedirs(os.path.dirname(argv[1]) or ".", exist_ok=True)
+        tmp = argv[1] + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(cfg, f, indent=4)
+        os.replace(tmp, argv[1])
+        return 0
+    if cmd == "current-pio" and len(argv) >= 2:
+        for sc in strips_of(load(argv[1])).values():
+            if isinstance(sc, dict) and driver_of(sc) == "pio":
+                print(sc.get("gpio"), sc.get("count"),
+                      "yes" if sc.get("rgbw") else "no")
+                break
+        return 0
+    print(_main.__doc__, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(_main(sys.argv[1:]))

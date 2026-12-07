@@ -1215,7 +1215,8 @@ class TTLModule(Module):
                 errors[name] = (
                     f"LED strip {name!r}: no {res['device']}: add "
                     f"{' and '.join(repr(x) for x in res['boot_config'])} to "
-                    f"/boot/firmware/config.txt and reboot{hint}")
+                    f"/boot/firmware/config.txt and reboot (`sudo saviour-config "
+                    f"--apply-led-strips` writes them){hint}")
                 continue
             try:
                 st = led_strip.LedStrip(name, sc)

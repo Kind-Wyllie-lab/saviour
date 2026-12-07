@@ -301,7 +301,8 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
             that shifts along the strip, the strip is RGBW: tick RGBW (PIO) or pick a …W order (SPI). A wrong
             colour order gives one uniform wrong colour instead.</li>
           {(spiLines.length > 0 || pioLines.length > 0) && (
-            <li>Boot config (<code>/boot/firmware/config.txt</code>, then reboot):{" "}
+            <li>Boot config: after saving, run <code>sudo saviour-config --apply-led-strips</code> on the
+              module and reboot it; that writes these lines into <code>/boot/firmware/config.txt</code>:{" "}
               {spiLines.map((l) => <code key={l} className="ttl-led-boot">{l}</code>)}
               {pioLines.map((l) => <code key={l} className="ttl-led-boot">{l}</code>)}
               {pioLines.length > 0 && (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ProtocolTimeline from "../ProtocolTimeline/ProtocolTimeline";
 import { fmtTime, stepPins } from "../../utils/sessionProtocol";
 import useProtocolExpansion from "./useProtocolExpansion";
@@ -622,6 +622,53 @@ function TrialBlock({ step, num, tracks, sound, onChange, onRemove, flags }) {
 // Which lines and sound outputs the protocol uses: TTL lines from those set
 // to Scheduled on the TTL module (Settings), sound outputs from the sound
 // module. A line with steps stays on; one used but not Scheduled is flagged.
+// "2 TTL lines · 1 LED strip · 1 sound output", or a prompt when none.
+function hwSummary(outputs) {
+  const n = (k) => (outputs?.[k] ?? []).length;
+  const part = (c, one) => (c ? `${c} ${one}${c === 1 ? "" : "s"}` : null);
+  const parts = [part(n("ttl"), "TTL line"), part(n("leds"), "LED strip"), part(n("sound"), "sound output")].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "Pick what it drives";
+}
+
+// The protocol's hardware: which TTL lines, LED strips and sound outputs it
+// drives (OutputPicker as children), with what the rig is missing; extra:
+// the page's rig picker (which TTL module it's checked against).
+function HardwareModal({ onClose, extra, unmet, tracks, children }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return (
+    <div className="modal-overlay pe-hw-overlay" onClick={onClose}>
+      <div className="modal pe-hw-modal" role="dialog" aria-modal="true" aria-label="Protocol hardware"
+        onClick={(e) => e.stopPropagation()}>
+        <div className="pe-hw-head">
+          <h3>Hardware</h3>
+          <button type="button" className="pe-remove" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <p className="pe-hw-intro">
+          Pick what this protocol drives; each becomes a row on the timeline. TTL lines are the TTL
+          module&apos;s Protocol outputs (TTL card, Pins tab); LED strips come from its LED strips tab.
+        </p>
+        {extra && <div className="pe-hw-extra">{extra}</div>}
+        {children}
+        {unmet.length > 0 && (
+          <div className="pe-hw-unmet">
+            <b>Not ready on this rig</b>
+            <ul>
+              {unmet.map(([k, why]) => <li key={k}>{tracks.find((t) => t.key === k)?.label ?? k}: {why}</li>)}
+            </ul>
+          </div>
+        )}
+        <div className="pe-hw-foot">
+          <button type="button" className="pe-small pe-hw-done" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasTtl, hasSound, ledStrips, onChange }) {
   const ttlChoices = [...new Set([...scheduled, ...outputs.ttl])].sort((a, b) => a - b);
   const sndChoices = Array.from({ length: Math.max(soundOutputs, ...outputs.sound, 0) }, (_, i) => i + 1);
@@ -702,7 +749,7 @@ const TIMELINE_MIN_S = 600;
 // ledStrips: the TTL module's LED strips ({ name: { count, label, open,
 // error } }, protocolModules.ledStripsOf).
 export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinConfigs, moduleId,
-  soundModules = [], renderTest, cursorT = null, allowClear = true, intro, ledStrips = null }) {
+  soundModules = [], renderTest, cursorT = null, allowClear = true, intro, ledStrips = null, hardwareExtra = null }) {
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState(null);
@@ -711,6 +758,8 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
   const [picked, setPicked] = useState(null);
   // The step list (table / JSON) under the timeline: folded by default.
   const [listOpen, setListOpen] = useState(false);
+  const [hwOpen, setHwOpen] = useState(false);
+  const [allProblems, setAllProblems] = useState(false);
   const scheduled = useMemo(() => (scheduledPins ?? []).map(Number), [scheduledPins]);
   const norm = useMemo(() => normaliseProtocol(protocol ?? EMPTY_PROTOCOL), [protocol]);
   const outputs = norm.outputs;
@@ -895,44 +944,66 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
 
   return (
     <div className="pe">
-      {intro !== undefined ? intro : (
-        <p className="pe-intro">
-          Steps run on the modules during every recording, timed from session start on their
-          PTP clocks. A TTL line must be a <strong>Protocol output</strong> (TTL card, Pins tab) to be
-          used, and manual pulses on it are refused while recording.
-        </p>
-      )}
+      {intro ?? null}
 
-      <div className="pe-top">
-        <OutputPicker outputs={outputs} used={used} scheduled={scheduled} pinConfigs={pinConfigs}
-          soundOutputs={soundOutputs} hasTtl={!!moduleId} hasSound={soundModules.length > 0}
-          ledStrips={ledStrips} onChange={(o) => update({ outputs: o })} />
-        <div className="pe-top-right">
-          <NumField label="Duration" unit="s" value={norm.duration_s} width="6em"
-            placeholder={result?.durationS > 0 ? `${Math.ceil(result.durationS)}` : "optional"}
-            title="How long the protocol runs (optional). A timed session can take its length from it. Blank: until the last step ends."
-            onChange={(v) => {
-              if (v === "") {
-                // eslint-disable-next-line no-unused-vars -- dropping the key
-                const { duration_s, ...rest } = norm;
-                onChange(rest);
-              } else update({ duration_s: v });
-            }} />
-          <span className="pe-length" title="When the last step ends">
-            {declared ? fmtTime(declared) : "steps end"}{" "}
-            {result?.ok && result.durationS > 0 && !declared ? `at ${fmtTime(result.durationS, result.durationS < 60)}` : ""}
+      <div className="pe-bar">
+        <button type="button" className={`pe-hw-btn${unmet.length ? " pe-hw-btn--warn" : ""}`}
+          onClick={() => setHwOpen(true)}
+          title={unmet.length ? `This rig can't run it yet: ${unmet.map(([k, why]) => `${tracks.find((t) => t.key === k)?.label ?? k} (${why})`).join("; ")}`
+            : "The TTL lines, LED strips and sound outputs this protocol drives"}>
+          <span className="pe-hw-icon" aria-hidden="true">⚙</span>
+          <span className="pe-hw-text">
+            <span className="pe-hw-title">Hardware</span>
+            <span className="pe-hw-sum">{hwSummary(outputs)}</span>
           </span>
-          <button type="button" className="pe-small"
-            onClick={() => { setListOpen(true); if (jsonMode) setJsonMode(false); else openJson(); }}>
-            {jsonMode ? "Table view" : "Edit as JSON"}
-          </button>
-          {protocol && allowClear && (
-            <button type="button" className="pe-small pe-danger" onClick={() => onChange(null)}>
-              Clear protocol
+          {unmet.length > 0 && <span className="pe-hw-flag" aria-label="Not ready">⚠</span>}
+        </button>
+        <NumField label="Duration" unit="s" value={norm.duration_s} width="6em"
+          placeholder={result?.durationS > 0 ? `${Math.ceil(result.durationS)}` : "optional"}
+          title="How long the protocol runs (optional). A timed session can take its length from it. Blank: until the last step ends."
+          onChange={(v) => {
+            if (v === "") {
+              // eslint-disable-next-line no-unused-vars -- dropping the key
+              const { duration_s, ...rest } = norm;
+              onChange(rest);
+            } else update({ duration_s: v });
+          }} />
+        {usesJitter(steps) && (
+          <div className="pe-bar-random"
+            title={norm.seed_mode === "per_session"
+              ? "Trial blocks with jitter or random spacing place trials at random. Each session draws its own times when it's created; the timeline shows one example. The times used are saved with each session."
+              : "Every session gets the same random schedule, the one shown. Change the pattern number for a different one. The times used are saved with each session."}>
+            <label className="pe-field">
+              <span className="pe-field-label">Random times</span>
+              <select value={norm.seed_mode === "per_session" ? "per_session" : "fixed"}
+                onChange={(e) => update({ seed_mode: e.target.value })}>
+                <option value="per_session">New each session</option>
+                <option value="fixed">Same every session</option>
+              </select>
+            </label>
+            {norm.seed_mode !== "per_session" && (
+              <NumField label="Pattern" int min={0} value={norm.seed ?? 1} width="6em"
+                onChange={(v) => update({ seed: v })} />
+            )}
+            <button type="button" className="pe-small" title={norm.seed_mode === "per_session" ? "Show another example" : "New pattern"}
+              onClick={() => update({ seed: Math.floor(Math.random() * 1e6) })}>
+              ⟳
             </button>
-          )}
-        </div>
+          </div>
+        )}
+        <span className="pe-bar-help" tabIndex={0}
+          title="Steps run on the modules during every recording, timed from session start on their PTP clocks. A TTL line must be a Protocol output (TTL card, Pins tab) to be used; manual pulses on it are refused while recording. Click the timeline to add a step, drag to pan.">
+          ⓘ How it runs
+        </span>
       </div>
+
+      {hwOpen && (
+        <HardwareModal onClose={() => setHwOpen(false)} extra={hardwareExtra} unmet={unmet} tracks={tracks}>
+          <OutputPicker outputs={outputs} used={used} scheduled={scheduled} pinConfigs={pinConfigs}
+            soundOutputs={soundOutputs} hasTtl={!!moduleId} hasSound={soundModules.length > 0}
+            ledStrips={ledStrips} onChange={(o) => update({ outputs: o })} />
+        </HardwareModal>
+      )}
 
       <div className={`pe-timeline${result && !result.ok ? " pe-timeline--invalid" : ""}`}>
         <div className="pe-timeline-title">
@@ -945,8 +1016,8 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
             onClick={addBlock}>
             + Trial block
           </button>
-          <span className="pe-timeline-help">
-            Click inside a trial to add to its block (Shift: outside it) · click a trial mark to edit the block
+          <span className="pe-timeline-help" title="Click a row to add a step; inside a trial it joins that block (Shift: outside it). Click a trial mark to edit or test the block.">
+            ⓘ
           </span>
         </div>
         <ProtocolTimeline
@@ -963,7 +1034,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           onPick={pickSpan}
           onPickBand={pickBand}
           canCreate={canCreate}
-          emptyText="Pick the TTL lines, LED strips and sound outputs this protocol uses to get rows here."
+          emptyText="Open Hardware (above) and pick the TTL lines, LED strips and sound outputs this protocol uses."
         />
         {pickedStep && (
           <div className="pe-picked">
@@ -1014,46 +1085,23 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           </div>
           {unmet.length > 0 && (
             <div className="pe-msg pe-msg--warn">
-              ⚠ This rig can't run it yet: {unmet.map(([k, why]) => `${tracks.find((t) => t.key === k)?.label ?? k} (${why})`).join("; ")}.
+              ⚠ This rig can&apos;t run it yet:{" "}
+              <button type="button" className="pe-link" onClick={() => setHwOpen(true)}>see Hardware</button>
             </div>
           )}
-          {errors.slice(0, 8).map((m, i) => <div key={`e${i}`} className="pe-msg pe-msg--error">{m}</div>)}
-          {errors.length > 8 && <div className="pe-msg pe-msg--error">…and {errors.length - 8} more</div>}
-          {warnings.slice(0, 5).map((m, i) => <div key={`w${i}`} className="pe-msg pe-msg--warn">⚠ {m}</div>)}
+          {errors.slice(0, allProblems ? 50 : 3).map((m, i) => <div key={`e${i}`} className="pe-msg pe-msg--error">{m}</div>)}
+          {warnings.slice(0, allProblems ? 20 : Math.max(0, 3 - errors.length)).map((m, i) => <div key={`w${i}`} className="pe-msg pe-msg--warn">⚠ {m}</div>)}
+          {errors.length + warnings.length > 3 && (
+            <button type="button" className="pe-link pe-msg" onClick={() => setAllProblems(!allProblems)}>
+              {allProblems ? "Show fewer" : `Show all ${errors.length + warnings.length} messages`}
+            </button>
+          )}
           {result.ok && result.edges.length > 0 && result.edges[0].t_s < 0.05 && (
             <div className="pe-msg pe-msg--warn">
               ⚠ The first TTL step at {result.edges[0].t_s} s lands a few ms late (the protocol starts with the
               recording); use 0.05 s or later where exact timing matters.
             </div>
           )}
-        </div>
-      )}
-
-      {usesJitter(steps) && (
-        <div className="pe-random">
-          <div className="pe-random-controls">
-            <label className="pe-field">
-              <span className="pe-field-label">Random times</span>
-              <select value={norm.seed_mode === "per_session" ? "per_session" : "fixed"}
-                onChange={(e) => update({ seed_mode: e.target.value })}>
-                <option value="per_session">New each session</option>
-                <option value="fixed">Same every session</option>
-              </select>
-            </label>
-            {norm.seed_mode !== "per_session" && (
-              <NumField label="Pattern" int min={0} value={norm.seed ?? 1} width="7em"
-                onChange={(v) => update({ seed: v })} />
-            )}
-            <button type="button" className="pe-small"
-              onClick={() => update({ seed: Math.floor(Math.random() * 1e6) })}>
-              {norm.seed_mode === "per_session" ? "Show another example" : "New pattern"}
-            </button>
-          </div>
-          <p className="pe-random-hint">
-            {norm.seed_mode === "per_session"
-              ? "Trial blocks with jitter, or Random spacing, place trials at random. Each session draws its own times when it's created, so animals can't learn when trials come; the timeline shows one example. The times a session used are saved with its data."
-              : "Trial blocks with jitter, or Random spacing, place trials at random. The pattern number picks which times you get: every session (and every animal) gets the same schedule, the one in the timeline below. Change the number for a different one. The times used are saved with each session's data."}
-          </p>
         </div>
       )}
 
@@ -1067,6 +1115,17 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           Step list{steps.length ? ` (${steps.length} step${steps.length === 1 ? "" : "s"} and blocks)` : ""}
           <span className="pe-list-hint"> · the same steps as a table, or as JSON</span>
         </summary>
+        <div className="pe-list-tools">
+          <button type="button" className="pe-small"
+            onClick={() => { if (jsonMode) setJsonMode(false); else openJson(); }}>
+            {jsonMode ? "Table view" : "Edit as JSON"}
+          </button>
+          {protocol && allowClear && (
+            <button type="button" className="pe-small pe-danger" onClick={() => onChange(null)}>
+              Clear protocol
+            </button>
+          )}
+        </div>
         {jsonMode ? (
           <div className="pe-json">
             <textarea value={jsonText} spellCheck={false} rows={14} onChange={(e) => onJson(e.target.value)} />
@@ -1075,7 +1134,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
         ) : (
           <div className="pe-steps">
             {tracks.length === 0 && (
-              <div className="pe-empty">Pick the TTL lines and sound outputs this protocol uses, above.</div>
+              <div className="pe-empty">Pick the hardware this protocol uses first (Hardware, above).</div>
             )}
             <TrackGroups steps={steps} tracks={tracks} sound={sound} inBlock={false} flags={flags}
               onSteps={(s) => update({ steps: s })} />

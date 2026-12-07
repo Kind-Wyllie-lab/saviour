@@ -472,3 +472,78 @@
   background: none;
   cursor: pointer;
 }
+
+/* Toolbar above the timeline: Hardware, duration, random times, help. */
+.pe-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.pe-hw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  text-align: left;
+}
+.pe-hw-btn:hover { border-color: var(--accent-color); }
+.pe-hw-btn--warn { border-color: var(--warning-color, #d9a441); }
+.pe-hw-icon { font-size: 1.1em; opacity: 0.75; }
+.pe-hw-text { display: flex; flex-direction: column; line-height: 1.15; }
+.pe-hw-title { font-size: 0.85em; font-weight: 600; }
+.pe-hw-sum { font-size: 0.78em; color: var(--secondary-text-color); }
+.pe-hw-flag { color: var(--warning-color, #d9a441); }
+.pe-bar-random { display: flex; align-items: flex-end; gap: 6px; }
+.pe-bar-help {
+  margin-left: auto;
+  align-self: center;
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  cursor: help;
+}
+.pe-timeline-help { cursor: help; }
+.pe-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-color);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.pe-list-tools { display: flex; gap: 6px; margin: 8px 0; }
+
+/* Hardware modal (above the designer's own overlay). */
+.modal-overlay.pe-hw-overlay { z-index: 1100; }
+.modal.pe-hw-modal {
+  max-width: 640px;
+  width: 92%;
+  max-height: 85vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pe-hw-head { display: flex; align-items: center; justify-content: space-between; }
+.pe-hw-head h3 { margin: 0; font-size: 1.05em; }
+.pe-hw-intro { margin: 0 !important; font-size: 0.85em; color: var(--secondary-text-color); }
+.pe-hw-extra {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  font-size: 0.85em;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--border-color) 18%, transparent);
+}
+.pe-hw-modal .pe-out-row { align-items: flex-start; }
+.pe-hw-modal .pe-out-kind { padding-top: 4px; }
+.pe-hw-unmet { font-size: 0.85em; border-left: 3px solid var(--warning-color, #d9a441); padding: 4px 10px; }
+.pe-hw-unmet ul { margin: 4px 0 0; padding-left: 18px; }
+.pe-hw-foot { display: flex; justify-content: flex-end; }
+.pe-hw-done { border-color: var(--accent-color); color: var(--accent-color); }

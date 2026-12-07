@@ -61,6 +61,14 @@ future condensing pass, the same way this batch was moved.
   at the block's place in the routine (`useProtocolTest` `cursor`). Also
   fixed: a test with only LED steps was never sent to the TTL module
   (`start` looked at pin edges only).
+- **Fix: the controller kept a restarted module's old config.** A module
+  whose service restarts (a deploy, a crash) is back within seconds, well
+  inside the 90 s offline timeout, so the "back online" re-fetch never ran
+  and the controller showed the previous run's config until something else
+  asked (ttl_2904 after a deploy: new `led_strip_status` keys missing; a
+  REST PATCH built on the stale copy). The controller now asks a module for
+  its config whenever it says hello again (`Communication.hello_callback`
+  → `Controller._on_module_hello`, only when a config is already cached).
 
 ## 2026-12-05
 

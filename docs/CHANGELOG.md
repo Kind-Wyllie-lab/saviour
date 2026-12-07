@@ -94,6 +94,11 @@ future condensing pass, the same way this batch was moved.
   scrolls to the same card, so the panels under the timeline and the
   "Timeline / + Trial block" header row are gone. Edit as JSON and Clear sit
   in the flow's header.
+  Test routine moved to the right of the toolbar (with its progress or
+  result beside it, the idle hint as a tooltip), and a trial block's Test
+  into the block's header in the flow when it's open
+  (`ProtocolTestControls` `mode`: full / bar / block; the TTL card's
+  Protocol tab keeps the full layout).
 
 ## 2026-12-05
 

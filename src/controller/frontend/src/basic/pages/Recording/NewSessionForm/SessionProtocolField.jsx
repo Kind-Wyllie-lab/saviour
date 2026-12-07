@@ -41,13 +41,14 @@ export default function SessionProtocolField({ value, onChange, targetModules, d
   const protocolTest = useProtocolTest(ttlModule?.id ?? "none", soundRecords.map((m) => m.id));
   const why = (result) => rigTestBlocked({ result, ttl: ttlModule, sounds: soundRecords, loggedIn,
     scheduled: ttlModule ? scheduledPins(ttlModule) : [] });
-  const renderTest = ttlModule || soundRecords.length ? (result, draft, block) => (
+  const renderTest = ttlModule || soundRecords.length ? (result, draft, block, mode) => (
     <ProtocolTestControls test={protocolTest.test} elapsed={protocolTest.elapsed}
       running={protocolTest.running}
       blocked={why(result)}
       onStart={() => protocolTest.start(draft, result)} onStop={protocolTest.stop}
       block={block} blockBlocked={block ? why(block.result) : null}
-      onStartBlock={block ? () => protocolTest.start(block.protocol, block.result, block.at_s) : null} />
+      onStartBlock={block ? () => protocolTest.start(block.protocol, block.result, block.at_s) : null}
+      mode={mode} />
   ) : undefined;
 
   return (

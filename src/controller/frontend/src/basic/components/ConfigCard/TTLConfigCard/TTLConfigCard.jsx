@@ -78,7 +78,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
 
   // Test routine controls, for the Protocol tab and the designer. *protocol*
   // is what's shown there: the module's copy, or the designer's draft.
-  const renderProtocolTest = (result, protocol, block = null) => {
+  const renderProtocolTest = (result, protocol, block = null, mode = "full") => {
     // The module checks pins against its *saved* Scheduled pins; the steps
     // themselves can be unsaved edits.
     const scheduledIn = (pins) => Object.entries(pins ?? {})
@@ -106,6 +106,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
         block={block}
         blockBlocked={block ? why(block.result) : null}
         onStartBlock={block ? () => protocolTest.start(block.protocol, null, block.at_s) : null}
+        mode={mode}
       />
     );
   };

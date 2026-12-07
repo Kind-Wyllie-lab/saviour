@@ -655,7 +655,8 @@ function FlowStep({ step, track, num, sound, inBlock, open, onPick, onChange, on
 // cards, trial blocks as C-shaped blocks around their steps, "+ Step" /
 // "+ Trial block" between them. picked (shared with the timeline) is the
 // card that's open.
-function ProtocolFlow({ steps, tracks, sound, picked, setPicked, update, blockNum, names, endS, declared }) {
+// blockTest: { index, el }: the Test button for the open trial block.
+function ProtocolFlow({ steps, tracks, sound, picked, setPicked, update, blockNum, names, endS, declared, blockTest = null }) {
   const openRef = useRef(null);
   useEffect(() => {
     openRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -722,6 +723,7 @@ function ProtocolFlow({ steps, tracks, sound, picked, setPicked, update, blockNu
                   <span className="pe-flow-what">{spacing}</span>
                   <span className="pe-flow-chev" aria-hidden="true">{isOpen(p) ? "▾" : "▸"}</span>
                 </button>
+                {blockTest?.index === i && blockTest.el}
                 <button type="button" className="pe-remove" title="Remove the trial block"
                   onClick={() => { update({ steps: steps.filter((_, j) => j !== i) }); setPicked(null); }}>✕</button>
               </div>
@@ -1045,6 +1047,10 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
     [norm, testBlock]);
   const { result: blockResult } = useProtocolExpansion(blockProtocol, null, pinConfigs, moduleId, soundModules,
     outputs.ttl, stripCheck, outputs.leds ?? []);
+  const blockTestInfo = testBlock && blockResult ? {
+    label: `trial block ${blockNum[testIdx]}`, at_s: Number(testBlock.at_s) || 0,
+    protocol: blockProtocol, result: blockResult,
+  } : null;
   const pickSpan = (span) => {
     const m = /^(\d+)(?:\.\d+\.(\d+))?$/.exec(String(span.step ?? ""));
     if (!m) return;
@@ -1129,6 +1135,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           title="Steps run on the modules during every recording, timed from session start on their PTP clocks. A TTL line must be a Protocol output (TTL card, Pins tab) to be used; manual pulses on it are refused while recording. Click the timeline to add a step, drag to pan.">
           ⓘ How it runs
         </span>
+        {renderTest && renderTest(result, norm, null, "bar")}
       </div>
 
       {hwOpen && (
@@ -1195,10 +1202,6 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
         </div>
       )}
 
-      {renderTest && renderTest(result, norm, testBlock && blockResult ? {
-        label: `trial block ${blockNum[testIdx]}`, at_s: Number(testBlock.at_s) || 0,
-        protocol: blockProtocol, result: blockResult,
-      } : null)}
 
       <section className="pe-flow-wrap">
         <div className="pe-flow-title">
@@ -1223,7 +1226,8 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           </div>
         ) : (
           <ProtocolFlow steps={steps} tracks={tracks} sound={sound} picked={picked} setPicked={setPicked}
-            update={update} blockNum={blockNum} names={names} endS={result?.durationS ?? 0} declared={declared} />
+            update={update} blockNum={blockNum} names={names} endS={result?.durationS ?? 0} declared={declared}
+            blockTest={renderTest && blockTestInfo ? { index: testIdx, el: renderTest(result, norm, blockTestInfo, "block") } : null} />
         )}
       </section>
     </div>

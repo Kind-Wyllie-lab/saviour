@@ -175,6 +175,7 @@ class TTLModule(Module):
             "test_protocol": self.test_protocol,
             "stop_protocol_test": self.stop_protocol_test,
             "test_led_strip": self.test_led_strip,
+            "stop_led_test": self.stop_led_test,
             "led_strip_status": self.led_strip_status,
         }
         self.command.set_commands(self.ttl_commands) # Append new TTL callbacks
@@ -1524,6 +1525,18 @@ class TTLModule(Module):
         return {"result": "success", "strips": names, "seconds": seconds,
                 "rgb": list(exp.leds[0].rgb()), "rgbw": list(exp.leds[0].rgbw()),
                 "shown_ns": shown}
+
+    def stop_led_test(self) -> dict:
+        """End a test_led_strip early: every strip off. Leaves a running
+        protocol (or recording) alone."""
+        if self.is_recording:
+            return {"result": "error", "message": "Recording: the strips are the protocol's"}
+        thread = getattr(self, "_protocol_thread", None)
+        if thread is not None and thread.is_alive():
+            return {"result": "error", "message": "A protocol test is running: stop it first"}
+        self._stop_led_test()
+        self._leds_all_off("test", log=False)
+        return {"result": "success", "stopped": True}
 
     def led_strip_status(self) -> dict:
         """The strips: count, bus, data GPIO, how many LEDs are lit; and why

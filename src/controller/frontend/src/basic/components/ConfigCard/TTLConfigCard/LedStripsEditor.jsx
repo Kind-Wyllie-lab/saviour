@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import socket from "/src/socket";
 
 // The TTL card's LED strips tab (plans/ttl-led-strip.md): addressable
@@ -64,6 +64,137 @@ function StripStatus({ unsaved, error, open, rebootPending }) {
   return <span className="led-strip__status">Waiting for the module</span>;
 }
 
+// Test panel: light one strip or all of them in a colour for a few seconds,
+// or only the last LED (is the LED count right?), with the module's reply.
+const PRESETS = [
+  { key: "red", label: "Red", color: "#ff0000", white: 0 },
+  { key: "green", label: "Green", color: "#00ff00", white: 0 },
+  { key: "blue", label: "Blue", color: "#0000ff", white: 0 },
+  { key: "rgb", label: "White (RGB)", color: "#ffffff", white: 0 },
+  { key: "w", label: "White LED", color: "#000000", white: 1, rgbwOnly: true },
+];
+const PATTERNS = {
+  all: "Whole strip",
+  last: "Last LED only (checks the LED count)",
+  first: "First LED only (checks the data line)",
+};
+
+function LedTestPanel({ id, strips, names, status, savedStrips, why }) {
+  const [target, setTarget] = useState("all");
+  const [preset, setPreset] = useState("red");
+  const [custom, setCustom] = useState("#ff8000");
+  const [pattern, setPattern] = useState("all");
+  const [seconds, setSeconds] = useState(3);
+  const [brightness, setBrightness] = useState(100);
+  const [lit, setLit] = useState(null);       // { until } while lit
+  const [reply, setReply] = useState(null);   // { ok, text }
+  const timer = useRef(null);
+
+  useEffect(() => {
+    const onResult = (r) => {
+      if (r?.module_id !== id) return;
+      if (r.result === "success") {
+        if (r.command === "stop_led_test") setReply({ ok: true, text: "Strips off." });
+        else setReply({ ok: true, text: `Lit ${(r.strips ?? []).map((n) => strips[n]?.label || n).join(", ")} for ${r.seconds} s.` });
+      } else {
+        setReply({ ok: false, text: r.message || "The module refused the test." });
+        setLit(null);
+      }
+    };
+    socket.on("led_test_result", onResult);
+    return () => { socket.off("led_test_result", onResult); clearTimeout(timer.current); };
+  }, [id, strips]);
+
+  const usable = names.filter((n) => status.strips?.[n] && savedStrips?.[n]);
+  const targets = target === "all" ? usable : usable.filter((n) => n === target);
+  const anyRgbw = targets.some((n) => isRgbw(strips[n]));
+  const p = preset === "custom" ? { color: custom, white: 0 } : PRESETS.find((x) => x.key === preset);
+  const blocked = why || (!targets.length ? "No saved, running strip to test" : null);
+
+  const light = () => {
+    targets.forEach((n) => {
+      const count = Number(status.strips[n]?.count ?? strips[n]?.count) || 1;
+      const range = pattern === "last" ? { first: count, last: count } : pattern === "first" ? { first: 1, last: 1 } : {};
+      socket.emit("send_command", {
+        module_id: id, type: "test_led_strip",
+        params: { strip: n, color: p.color, white: isRgbw(strips[n]) ? p.white : 0,
+          brightness: brightness / 100, seconds, ...range },
+      });
+    });
+    setReply(null);
+    setLit({ until: Date.now() + seconds * 1000 });
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setLit(null), seconds * 1000);
+  };
+  const off = () => {
+    socket.emit("send_command", { module_id: id, type: "stop_led_test", params: {} });
+    clearTimeout(timer.current);
+    setLit(null);
+  };
+
+  return (
+    <div className="led-test">
+      <div className="led-test__row">
+        <span className="led-test__title">Test</span>
+        <label className="led-strip__field">
+          <span>Strip</span>
+          <select value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="all">All strips</option>
+            {names.map((n) => (
+              <option key={n} value={n} disabled={!usable.includes(n)}>
+                {strips[n]?.label || n}{usable.includes(n) ? "" : " (not running)"}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="led-strip__field">
+          <span>Show</span>
+          <select value={pattern} onChange={(e) => setPattern(e.target.value)}>
+            {Object.entries(PATTERNS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </label>
+        <label className="led-strip__field">
+          <span>For</span>
+          <select value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
+            {[1, 3, 5, 10, 30].map((v) => <option key={v} value={v}>{v} s</option>)}
+          </select>
+        </label>
+        <label className="led-strip__field">
+          <span>Brightness</span>
+          <input type="range" min={5} max={100} step={5} value={brightness}
+            onChange={(e) => setBrightness(Number(e.target.value))} title={`${brightness} %`} />
+        </label>
+      </div>
+      <div className="led-test__row">
+        <div className="led-test__colors" role="radiogroup" aria-label="Test colour">
+          {PRESETS.filter((x) => !x.rgbwOnly || anyRgbw).map((x) => (
+            <button key={x.key} type="button" role="radio" aria-checked={preset === x.key}
+              className={`led-test__chip${preset === x.key ? " led-test__chip--on" : ""}`}
+              onClick={() => setPreset(x.key)} title={x.rgbwOnly ? "The strip's separate white LEDs (RGBW strips)" : x.label}>
+              <span className="led-test__dot" style={{ background: x.rgbwOnly ? "#fff8e7" : x.color }} />{x.label}
+            </button>
+          ))}
+          <label className={`led-test__chip${preset === "custom" ? " led-test__chip--on" : ""}`} title="Any colour">
+            <input type="color" value={custom} onChange={(e) => { setCustom(e.target.value); setPreset("custom"); }}
+              onClick={() => setPreset("custom")} />
+            Custom
+          </label>
+        </div>
+        <div className="led-test__actions">
+          <button type="button" className="led-test__go" onClick={light} disabled={!!blocked}
+            title={blocked ?? "Light it now on the module, then off"}>
+            {lit ? "Lit…" : "💡 Light"}
+          </button>
+          <button type="button" className="led-test__off" onClick={off} disabled={!!why || !usable.length}
+            title="Turn every strip off now">Off</button>
+        </div>
+      </div>
+      {blocked && !lit && <div className="led-test__note">{blocked}</div>}
+      {reply && <div className={`led-test__note${reply.ok ? "" : " led-test__note--bad"}`}>{reply.text}</div>}
+    </div>
+  );
+}
+
 export default function LedStripsEditor({ id, module, ttlCfg, setFormData, loggedIn }) {
   const strips = ttlCfg.led_strips && typeof ttlCfg.led_strips === "object" ? ttlCfg.led_strips : {};
   const status = module.config?.led_strip_status ?? {};
@@ -72,8 +203,6 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
   const orders = module.config?.ttl?._led_strip_orders ?? ORDERS;
   const isRecording = module.status === "RECORDING";
   const rebootRequired = !!status.reboot_required;
-  const [test, setTest] = useState({});       // name -> { color, brightness, white }
-  const [testing, setTesting] = useState({}); // name -> true while lit
   const [rebooting, setRebooting] = useState(false);
 
   const setStrips = (next) => setFormData((prev) => ({ ...prev, ttl: { ...prev.ttl, led_strips: next } }));
@@ -125,16 +254,6 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
     }
   };
 
-  const runTest = (name) => {
-    const t = test[name] ?? {};
-    socket.emit("send_command", {
-      module_id: id, type: "test_led_strip",
-      params: { strip: name, color: t.color ?? "#ffffff", brightness: (t.brightness ?? 100) / 100,
-        white: isRgbw(strips[name]) ? (t.white ?? 0) / 100 : 0, seconds: 2 },
-    });
-    setTesting((prev) => ({ ...prev, [name]: true }));
-    setTimeout(() => setTesting((prev) => { const n = { ...prev }; delete n[name]; return n; }), 2000);
-  };
   const reboot = () => {
     if (!window.confirm(`Reboot ${module.name || id} now? It is back in about a minute.`)) return;
     socket.emit("send_command", { module_id: id, type: "reboot", params: {} });
@@ -161,6 +280,13 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
 
       {names.length === 0 && <div className="led-strips__empty">No LED strips yet.</div>}
 
+      {names.length > 0 && (
+        <LedTestPanel id={id} strips={strips} names={names} status={status}
+          savedStrips={module.config?.ttl?.led_strips}
+          why={!loggedIn ? "Sign in as admin to test" : isRecording ? "Not while recording"
+            : !module.online ? "The module is offline" : null} />
+      )}
+
       <div className="led-strips__list">
         {names.map((name) => {
           const s = strips[name] ?? {};
@@ -172,10 +298,8 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
           const saved = module.config?.ttl?.led_strips?.[name];
           const unsaved = !saved || JSON.stringify(saved) !== JSON.stringify(s);
           const error = unsaved ? null : status.errors?.[name];
-          const t = test[name] ?? {};
           const rgbw = isRgbw(s);
-          const canTest = loggedIn && !isRecording && module.online && open && !unsaved;
-          const swatch = t.color ?? "#ffffff";
+          const swatch = open ? "#5dba72" : "#888";
           return (
             <div key={name} className="led-strip">
               <div className="led-strip__head">
@@ -238,18 +362,6 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
               )}
               {error && !/reboot the module/.test(error) && <div className="led-strip__problem">{error}</div>}
 
-              <div className="led-strip__test">
-                <input type="color" value={swatch} title="Test colour"
-                  onChange={(e) => setTest((prev) => ({ ...prev, [name]: { ...t, color: e.target.value } }))} />
-                <button type="button" className={`btn-test-pin${testing[name] ? " btn-test-pin--active" : ""}`}
-                  disabled={!canTest}
-                  title={!loggedIn ? "Sign in as admin" : isRecording ? "Not while recording"
-                    : unsaved ? "Save first" : !open ? "The strip isn't running yet" : "Light the whole strip for 2 s"}
-                  onClick={() => runTest(name)}>
-                  {testing[name] ? "Lit…" : "Light 2 s"}
-                </button>
-              </div>
-
               <details className="led-strip__advanced">
                 <summary>Advanced</summary>
                 <div className="led-strip__grid">
@@ -269,18 +381,6 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
                       </select>
                     </label>
                   )}
-                  {rgbw && (
-                    <label className="led-strip__field">
-                      <span>Test white</span>
-                      <input type="number" min={0} max={100} step={1} value={t.white ?? 0} title="The white element in the test (%)"
-                        onChange={(e) => setTest((prev) => ({ ...prev, [name]: { ...t, white: Math.min(100, Math.max(0, Number(e.target.value) || 0)) } }))} />
-                    </label>
-                  )}
-                  <label className="led-strip__field">
-                    <span>Test brightness</span>
-                    <input type="number" min={1} max={100} step={1} value={t.brightness ?? 100} title="%"
-                      onChange={(e) => setTest((prev) => ({ ...prev, [name]: { ...t, brightness: Number(e.target.value) || 1 } }))} />
-                  </label>
                   <label className="led-strip__check">
                     <input type="checkbox" checked={!!s.mock} onChange={(e) => setStrip(name, { mock: e.target.checked || undefined })} />
                     Simulated (no strip fitted)

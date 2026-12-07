@@ -282,6 +282,26 @@ class TestTestLedStrip:
         m._led_test_thread.join(2)
         assert m.led_strips["left"].lit() == 0
 
+    def test_stop_turns_off_early(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        m.is_recording = False
+        m.test_led_strip("left", seconds=10)
+        assert m.led_strips["left"].lit() == 10
+        assert m.stop_led_test()["result"] == "success"
+        assert m.led_strips["left"].lit() == 0
+        assert m._led_test_thread is None
+
+    def test_last_led_only(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        m.is_recording = False
+        assert m.test_led_strip("left", first=10, last=10, seconds=10)["result"] == "success"
+        assert m.led_strips["left"].lit() == 1
+        m.stop_led_test()
+
+    def test_stop_refused_while_recording(self, tmp_path):
+        m, _, _ = _ttl_with_strips(tmp_path)
+        assert m.stop_led_test()["result"] == "error"
+
     def test_refusals(self, tmp_path):
         m, _, _ = _ttl_with_strips(tmp_path)
         assert m.test_led_strip("left")["result"] == "error"      # recording

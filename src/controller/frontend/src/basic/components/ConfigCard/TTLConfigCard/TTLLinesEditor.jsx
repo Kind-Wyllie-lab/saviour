@@ -71,6 +71,7 @@ function ModeFields({ schema, mode, settings, onChange }) {
 export default function TTLLinesEditor({
   id, module, ttlCfg, schema, availablePins, setFormData, loggedIn,
   testPin, pinTestState, holdPin, heldPins = {}, status,
+  moved = {}, setMoved = () => {},
 }) {
   const app = applicationOf(ttlCfg);
   const activeLow = (ttlCfg.active_logic ?? "active_low") === "active_low";
@@ -120,8 +121,8 @@ export default function TTLLinesEditor({
     return { ...prev, ttl: { ...prev.ttl, pins: next } };
   });
   // Move a configured line to another free pin, keeping its use and
-  // settings. moved[new] = the GPIO it was saved on, for the protocol hint.
-  const [moved, setMoved] = useState({});
+  // settings. moved[new] = the GPIO it was saved on (state held by the card,
+  // which offers to renumber protocols at Save).
   const movePin = (from, to) => {
     if (String(from) === String(to)) return;
     setFormData((prev) => {
@@ -208,7 +209,8 @@ export default function TTLLinesEditor({
           return (
             <div key={gpio} className={`pin-card pin-card--${isOutput ? "output" : "input"}`}>
               <div className="pin-card-header">
-                <select className="pin-label pin-label-select" value={gpio}
+                <span className="ttl-line-name">{pin.label || roleLabel(roleKey)}</span>
+                <select className="pin-label-select" value={gpio}
                   aria-label="Pin"
                   title="Move this line to another free pin (keeps its use and settings)"
                   disabled={!!heldPins[gpio] || testing === "testing"}
@@ -223,9 +225,6 @@ export default function TTLLinesEditor({
                       );
                     })}
                 </select>
-                <span className="ttl-line-role">
-                  {pin.label || roleLabel(roleKey)}
-                </span>
                 {isOutput && holdPin && (
                   <button type="button"
                     className={`btn-test-pin${heldPins[gpio] ? " btn-test-pin--active" : ""}`}
@@ -259,8 +258,8 @@ export default function TTLLinesEditor({
               {role && <p className="field-hint ttl-use-hint">{role.description}</p>}
               {moved[gpio] != null && pin.mode === "scheduled" && (
                 <p className="field-hint ttl-moved-hint">
-                  Moved from GPIO {moved[gpio]}. Protocols name pins by GPIO, so steps that drive
-                  GPIO {moved[gpio]} need changing to GPIO {gpio} on the Protocols page.
+                  Moved from GPIO {moved[gpio]}. When you save, you&apos;ll be asked whether to
+                  move protocol steps on GPIO {moved[gpio]} to GPIO {gpio} too.
                 </p>
               )}
 

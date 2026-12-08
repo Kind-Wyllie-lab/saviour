@@ -633,3 +633,40 @@ class TestLedFlash:
             "strip": "led", "color": "#ffffff", "rate_hz": 40, "count": 2}}]},
             led_strips={"led": 8})
         assert exp.ok and any("keep up" in w for w in exp.warnings)
+
+
+class TestRemapTtlPins:
+    def _proto(self):
+        return _p(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 26, "width_s": 0.05}},
+            {"at_s": 0, "action": "repeat", "times": 2, "every_s": 1, "steps": [
+                {"at_s": 0, "action": "set", "params": {"pins": [26, 23], "level": "high"}},
+                {"at_s": 0, "action": "play", "params": {"file": "a.wav", "output": 26}},
+            ]},
+            {"at_s": 0, "action": "pulse", "module": "ttl_other",
+             "params": {"pin": 26, "width_s": 0.05}},
+            outputs={"ttl": [23, 26], "sound": [3]},
+        )
+
+    def test_moves_ttl_pins_for_the_module_only(self):
+        from src.shared.session_protocol import remap_ttl_pins
+        p = self._proto()
+        new, changed = remap_ttl_pins(p, {26: 16}, "ttl_2904")
+        assert changed
+        assert new["steps"][0]["params"]["pin"] == 16
+        assert new["steps"][1]["steps"][0]["params"]["pins"] == [16, 23]
+        assert new["steps"][1]["steps"][1]["params"]["output"] == 26  # sound untouched
+        assert new["steps"][2]["params"]["pin"] == 26  # another module's step
+        assert new["outputs"] == {"ttl": [16, 23], "sound": [3]}
+        assert p["steps"][0]["params"]["pin"] == 26  # input not modified
+
+    def test_swap_applies_at_once(self):
+        from src.shared.session_protocol import remap_ttl_pins
+        new, _ = remap_ttl_pins(self._proto(), {26: 23, 23: 26}, "ttl_2904")
+        assert new["steps"][1]["steps"][0]["params"]["pins"] == [23, 26]
+
+    def test_unused_pin_is_no_change(self):
+        from src.shared.session_protocol import remap_ttl_pins
+        p = self._proto()
+        new, changed = remap_ttl_pins(p, {5: 6}, "ttl_2904")
+        assert not changed and new == p

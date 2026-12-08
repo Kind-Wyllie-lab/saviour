@@ -14,6 +14,7 @@ import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleAct
 import ProtocolTab from "./ProtocolTab";
 import ProtocolDesigner from "../../Protocol/ProtocolDesigner";
 import { useProtocolLibrary } from "../../Protocol/protocolLibrary";
+import { ttlPinsUsed } from "/src/basic/utils/sessionProtocol";
 import { ProtocolTestControls } from "../../Protocol/ProtocolTest";
 import useProtocolTest from "../../Protocol/useProtocolTest";
 import TTLLinesEditor from "./TTLLinesEditor";
@@ -142,17 +143,42 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
     });
   };
 
+  // Lines moved to another pin since the last save: new GPIO -> saved GPIO
+  // (TTLLinesEditor's pin picker). At Save, protocols in the library that
+  // drive a moved pin can be renumbered too (they name pins by GPIO).
+  const [moved, setMoved] = useState({});
+  const pinMoves = () => Object.fromEntries(Object.entries(moved)
+    .filter(([to, from]) => String(to) !== String(from) && formData?.ttl?.pins?.[to])
+    .map(([to, from]) => [Number(from), Number(to)]));
+
   const saveConfig = () => {
     if (!confirmIfOtherAdmins("Save this module's config")) return;
+    const mapping = pinMoves();
+    const affected = (protocolLibrary.items ?? []).filter((it) => {
+      const used = ttlPinsUsed(it.protocol, id);
+      return Object.keys(mapping).some((from) => used.has(Number(from)));
+    });
+    let remap = false;
+    if (affected.length > 0) {
+      const moves = Object.entries(mapping).map(([f, t]) => `GPIO ${f} → GPIO ${t}`).join(", ");
+      remap = window.confirm(
+        `You moved ${moves}.\n\nAlso update the protocol${affected.length === 1 ? "" : "s"} that `
+        + `use${affected.length === 1 ? "s" : ""} ${Object.keys(mapping).length === 1 ? "it" : "them"}`
+        + ` (${affected.map((it) => it.name).join(", ")})?\n\n`
+        + "Sessions already created keep their own copy.");
+    }
     // led_strip_status is what the module reports, not a setting.
     // eslint-disable-next-line no-unused-vars -- dropping the key
     const { led_strip_status, ...config } = filterPrivateKeys(formData);
     socket.emit("save_module_config", { id, config });
+    if (remap) socket.emit("remap_protocol_pins", { module_id: id, mapping });
+    setMoved({});
     setHasSaved(true);
     markSaved();
   };
 
   const handleReset = () => {
+    setMoved({});
     socket.emit("reset_module_config", { module_id: id });
     setShowResetConfirm(false);
     markSaved();
@@ -257,6 +283,8 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                     heldPins={heldPins}
                     pinTestState={pinTestState}
                     status={lineStatus}
+                    moved={moved}
+                    setMoved={setMoved}
                   />
                 </>
               )}

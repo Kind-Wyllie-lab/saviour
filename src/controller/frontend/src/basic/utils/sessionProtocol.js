@@ -129,6 +129,29 @@ export function stepPins(step) {
   return raw.map(Number).filter(Number.isInteger);
 }
 
+/**
+ * The TTL pins a protocol's steps drive on *moduleId* (steps naming no
+ * module count), for the TTL card's "also update protocols?" question when
+ * a line moves pin. The rewrite itself is the controller's
+ * (session_protocol.remap_ttl_pins, remap_protocol_pins).
+ */
+export function ttlPinsUsed(protocol, moduleId) {
+  const found = new Set();
+  const walk = (block, owner) => {
+    for (const step of Array.isArray(block) ? block : []) {
+      if (!step || typeof step !== "object") continue;
+      const mod = step.module || owner;
+      if ((moduleId == null || mod == null || mod === moduleId)
+          && TTL_ACTIONS.includes(step.action)) {
+        stepPins(step).forEach((p) => found.add(p));
+      }
+      walk(step.steps, mod);
+    }
+  };
+  walk(protocol?.steps, null);
+  return found;
+}
+
 function soundFile(value, where, errors, soundFiles) {
   if (typeof value !== "string" || !value.trim()) {
     errors.push(`step ${where}: file must be a sound file name (got ${show(value)})`);

@@ -220,3 +220,16 @@ class TestCheckForSessionLedStrips:
         errors, _ = self._check({}, modules={"cam": {"type": "camera"}})
         assert errors == ["The protocol drives LED strips, but no TTL module is in "
                           "this session's target"]
+
+
+class TestRemapPins:
+    def test_rewrites_only_protocols_using_the_pin(self, tmp_path):
+        lib = _lib(tmp_path)
+        lib.save("Shock", P)
+        lib.save("Other", {"version": 1, "steps": [
+            {"at_s": 0, "action": "pulse", "params": {"pin": 5, "width_s": 0.1}}]})
+        assert lib.remap_ttl_pins({17: 16}, "ttl_a") == ["Shock"]
+        assert lib.get("Shock")["steps"][0]["params"]["pin"] == 16
+        assert lib.get("Other")["steps"][0]["params"]["pin"] == 5
+        # persisted
+        assert _lib(tmp_path).get("Shock")["steps"][0]["params"]["pin"] == 16

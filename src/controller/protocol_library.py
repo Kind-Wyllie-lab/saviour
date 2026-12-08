@@ -17,6 +17,8 @@ Socket.IO (registered by web.py, every variant):
   save_protocol {name, protocol, previous_name?, overwrite?}   admin
   copy_protocol {name, new_name}     admin
   delete_protocol {name}             admin
+  remap_protocol_pins {module_id, mapping: {old: new}}   admin
+                                     -> protocol_pins_remapped {names}
 Changes broadcast `protocols` to everyone; failures reply `protocol_error`.
 """
 
@@ -161,6 +163,25 @@ class ProtocolLibrary:
             self._items[target] = {"protocol": stored, "created_at": now, "updated_at": now}
             self._write()
         return target
+
+    def remap_ttl_pins(self, mapping: dict, module_id: str | None = None) -> list[str]:
+        """Renumber TTL pins in every protocol (old GPIO -> new GPIO) after
+        a line moved pin on *module_id*'s TTL card. Returns the names of
+        the protocols that changed. Sessions keep their own copy and are
+        not touched; one still naming the old pin is refused at start."""
+        changed: list[str] = []
+        with self._lock:
+            now = self._clock()
+            for name, entry in self._items.items():
+                new, did = session_protocol.remap_ttl_pins(
+                    entry["protocol"], mapping, module_id)
+                if did:
+                    entry["protocol"] = new
+                    entry["updated_at"] = now
+                    changed.append(name)
+            if changed:
+                self._write()
+        return sorted(changed, key=str.lower)
 
     def delete(self, name: object) -> None:
         name = clean_name(name)
@@ -315,11 +336,27 @@ def register_socket_handlers(sio, library: ProtocolLibrary, *,
         library.delete(d.get("name"))
         broadcast(deleted=d.get("name"))
 
+    def remap_pins(d: dict) -> None:
+        mapping = d.get("mapping")
+        if not isinstance(mapping, dict) or not mapping:
+            raise ProtocolLibraryError("No pin changes given")
+        try:
+            clean = {int(k): int(v) for k, v in mapping.items()}
+        except (TypeError, ValueError):
+            raise ProtocolLibraryError("Pin changes must be GPIO numbers") from None
+        module_id = d.get("module_id") or None
+        names = library.remap_ttl_pins(clean, module_id)
+        logger.info(f"Protocol pins remapped for {module_id}: {clean} in {names}")
+        reply("protocol_pins_remapped", {"names": names, "mapping": clean})
+        if names:
+            broadcast()
+
     events = {
         "get_protocols": (lambda d: reply("protocols", {"items": library.list()}), False),
         "save_protocol": (save, True),
         "copy_protocol": (copy_, True),
         "delete_protocol": (delete, True),
+        "remap_protocol_pins": (remap_pins, True),
     }
     for name, (fn, admin) in events.items():
         sio.on_event(name, guarded(fn, admin=admin))

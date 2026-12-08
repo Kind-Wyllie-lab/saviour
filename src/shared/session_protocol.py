@@ -888,6 +888,49 @@ def module_tags(protocol) -> set[str]:
     return found
 
 
+def remap_ttl_pins(protocol, mapping: dict, module_id: str | None = None):
+    """*protocol* with its TTL pins renumbered by *mapping* (old GPIO -> new
+    GPIO, applied all at once, so a swap works), for when a line moves to
+    another pin on the TTL card. Changes ``pin`` / ``pins`` on TTL steps
+    meant for *module_id* (steps naming no module count, as in ``expand``)
+    and the designer's ``outputs.ttl`` list. Returns (new protocol, whether
+    anything changed); the input is not modified."""
+    import copy as _copy
+    remap = {int(k): int(v) for k, v in (mapping or {}).items() if int(k) != int(v)}
+    if not isinstance(protocol, dict) or not remap:
+        return protocol, False
+    out = _copy.deepcopy(protocol)
+    changed = False
+
+    def move(pin):
+        nonlocal changed
+        if isinstance(pin, bool) or not isinstance(pin, int) or pin not in remap:
+            return pin
+        changed = True
+        return remap[pin]
+
+    def walk(block, owner=None) -> None:
+        for step in block if isinstance(block, list) else ():
+            if not isinstance(step, dict):
+                continue
+            mod = step.get("module") or owner
+            mine = module_id is None or mod in (None, module_id)
+            params = step.get("params")
+            if mine and step.get("action") in TTL_ACTIONS and isinstance(params, dict):
+                if "pin" in params:
+                    params["pin"] = move(params["pin"])
+                if isinstance(params.get("pins"), list):
+                    params["pins"] = [move(p) for p in params["pins"]]
+            walk(step.get("steps"), mod)
+
+    walk(out.get("steps"))
+    outputs = out.get("outputs")
+    if isinstance(outputs, dict) and isinstance(outputs.get("ttl"), list):
+        outputs["ttl"] = sorted({move(p) for p in outputs["ttl"]},
+                                key=lambda p: (not isinstance(p, int), p))
+    return out, changed
+
+
 def led_frames(cues: list[LedCue], counts: dict[str, int]) -> dict[str, list]:
     """Each strip's colors after *cues* (in order): name -> [(r, g, b, w)] *
     count. Strips in *counts* only; LEDs past a strip's count are ignored."""

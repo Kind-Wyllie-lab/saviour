@@ -171,7 +171,6 @@ export default function TTLLinesEditor({
   };
   // Why a BNC pin can't be added now, or null.
   const bncBlocked = (g) => {
-    if (!availablePins.map(String).includes(g)) return "Not a free GPIO on this module";
     if (ttlCfg.pins?.[g]) return null;
     if (stripOn[g]) return `GPIO ${g} is used by ${stripOn[g]}`;
     if (BNC[g].key === "sync" && strayGpio != null) {

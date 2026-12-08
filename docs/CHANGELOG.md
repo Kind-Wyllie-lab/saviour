@@ -24,7 +24,9 @@ future condensing pass, the same way this batch was moved.
   fixed to its pin and removable. An older sync line on another pin shows
   there with "move to GPIO 26". The GPIO tab and the LED strip pickers show
   both pins greyed out with their BNC name, and new strips no longer
-  default to them.
+  default to them. GPIO 19 was missing from the TTL module's
+  `_available_pins` (the OPTION slot said "not a free GPIO"): added, and the
+  BNC slots no longer depend on that list.
 - **A deleted default TTL pin no longer comes back.** The TTL defaults ship
   a clock on GPIO 19 and a sync line on 26. Deleting one held only until the
   module restarted (every deploy): at load the internal-defaults pass

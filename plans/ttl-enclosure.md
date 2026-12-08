@@ -6,7 +6,8 @@ software part waits until the pin map below is settled on a prototype.
 ## Goal
 
 A panel-mounted TTL module where the lines every rig needs are **hardwired
-and labelled**: sync, clock and recording-marker outputs on BNC, one
+and labelled**: sync and recording-marker outputs on BNC, an OPTION BNC whose use you
+pick (start pulse, clock, …), one
 protected BNC input, NeoPixel outputs. A power bus and screw terminals carry
 the rest of the GPIO. The software knows the enclosure: the TTL card shows
 connector names ("BNC 1 SYNC", "LED 1") instead of GPIO numbers, and the
@@ -19,7 +20,7 @@ hardwired pins can't be given another use.
 | Connector | GPIO | Use (TTL mode) | Notes |
 |---|---|---|---|
 | BNC 1 SYNC | 26 | Sync line (`pseudorandom`, `system`: open_ephys / neurologger) | Already the base config's sync pin |
-| BNC 2 CLOCK | 19 | Experiment clock (`experiment_clock`, 1 s, 75 %) | Base config default; in use on `ttl_2904` |
+| BNC 2 OPTION | 19 | Any output use, picked on the TTL card: start pulse, experiment marker, experiment clock, regular pulses, protocol output, … | Labelled, buffered, but not fixed to one mode. Defaults to experiment clock (`experiment_clock`, 1 s, 75 %), the base config's GPIO 19 setting |
 | BNC 3 REC | 5 | Experiment marker (`experiment_marker`, high for the whole recording) | Current marker pin on `ttl_2904` |
 | BNC 4 STIM (optional) | 6 | Protocol output (`scheduled`), opto-isolated | The footshock / stimulator trigger; the shocker has its own supply |
 
@@ -124,18 +125,21 @@ mistakes.
    - its GPIO and label;
    - its kind: `bnc_out` / `bnc_in` / `led` / `button` / `status`;
    - for fixed uses, the TTL mode and its settings (e.g. BNC 1 =
-     `pseudorandom`);
+     `pseudorandom`); for an open connector (BNC 2 OPTION), the output uses
+     allowed and a default;
    - its polarity.
 2. **Module config:** `ttl.enclosure` (`null` = bare Pi, today's behaviour).
    On load, the module applies the profile:
    - hardwired pins get their mode and label (user settings like the sync
-     `system` or the clock period stay editable);
+     `system` stays editable); an open connector gets its label and
+     default only, its use stays the user's;
    - LED connectors become `ttl.led_strips` entries on PIO with the right
      `/dev/ledsN`. Count and RGB/RGBW stay editable, and the boot config is
      written as now (`led_strip.sync_boot_config`).
 3. **TTL card:**
-   - **Connectors section:** fixed connectors shown by name; their use is
-     read-only, their settings editable.
+   - **Connectors section:** connectors shown by name; a fixed connector's
+     use is read-only, BNC 2 OPTION's is a Use dropdown limited to outputs;
+     settings editable.
    - **Pins list:** free pins listed by terminal position and GPIO number.
    - **LED strips tab:** strips tied to their connector ("LED 1"), with the
      data-pin choice removed.
@@ -163,14 +167,15 @@ mistakes.
 - Should the status LED follow REC, or show its own states (armed / recording
   / fault)? Own states would need a new pin mode.
 - Does anything on the TTL module need I2S (GPIO 18-21) later? If so, take
-  18/20/21 off the terminals. 19 is already the clock.
+  18/20/21 off the terminals. 19 is already BNC 2 OPTION.
 
 ## Validation (accept tests)
 
 - Bench, per buffered output:
   - scope the edge at the BNC: 5 V level, rise time, and no ringing on 2 m
     of coax;
-  - Open Ephys sees BNC 1 sync and BNC 2 clock ("Seen in Open Ephys"
+  - Open Ephys sees BNC 1 sync and BNC 2 OPTION in each of its uses
+    ("Seen in Open Ephys"
     confirmation);
   - BNC IN timestamps a function-generator edge within the input path's
     known latency.

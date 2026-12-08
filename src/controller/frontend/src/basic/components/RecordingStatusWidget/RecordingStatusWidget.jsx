@@ -9,6 +9,7 @@ import useHealth from "/src/hooks/useHealth";
 // habitat, so the bar renders as unstyled, unspaced text.
 import "/src/habitat/components/HabitatRecordingControl/HabitatRecordingControl.css";
 import "./RecordingStatusWidget.css";
+import StartCountdownModal from "/src/basic/components/StartCountdownModal/StartCountdownModal";
 import { formatUtcTime, parseStamp } from "/src/basic/utils/time";
 
 const parseTimestamp = parseStamp;
@@ -171,6 +172,8 @@ export default function RecordingStatusWidget() {
   }, [moduleList, hasActive]);
 
   return (
+    <>
+    <StartCountdownModal />
     <div
       className={`recording-status-widget card hrc ${stateClass}`}
       onClick={() => navigate("/recording")}
@@ -203,5 +206,6 @@ export default function RecordingStatusWidget() {
         ))}
       </div>
     </div>
+    </>
   );
 }

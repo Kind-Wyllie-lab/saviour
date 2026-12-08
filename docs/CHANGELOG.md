@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **TTL card: move a line to another pin; plainer pin cards.** The GPIO
+  name in each line's header is now a picker of free pins: choosing one moves
+  the line with its use, label and settings (before, you had to delete it and
+  add a new pin). Moving a Protocol output (`scheduled`) shows a hint, because
+  protocol steps name pins by GPIO and need changing on the Protocols page.
+  Protocols aren't rewritten automatically. The pin cards' dashed green/blue
+  borders are now a plain solid border.
 - **Default web UI admin password.** A new controller now starts with a
   documented default admin password, `saviour` (`DEFAULT_ADMIN_PASSWORD` in
   `web.py`, mirrored in `saviour-config`), instead of a random 32-hex string

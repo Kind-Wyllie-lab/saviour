@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import socket from "/src/socket";
+import { BNC } from "/src/basic/utils/ttlApplications";
 
 // The TTL card's LED strips tab (plans/ttl-led-strip.md): addressable
 // "NeoPixel" strips (WS2812B RGB, SK6812 RGBW) driven from this module, each
@@ -24,8 +25,8 @@ const FALLBACK_BUSES = {
 const FALLBACK_PIO = { gpios: [0, 27], devices: ["/dev/leds0", "/dev/leds1", "/dev/leds2", "/dev/leds3"] };
 const ORDERS = ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR", "GRBW", "RGBW", "BRGW", "RBGW", "GBRW", "BGRW"];
 // GPIOs offered first for a new strip: clear of the HAT ID EEPROM (0, 1),
-// I2C (2, 3) and the UART (14, 15).
-const PREFERRED_GPIOS = [4, 5, 6, 12, 13, 16, 20, 21, 22, 23, 24, 25, 27, 26, 17, 18, 19, 7, 8, 9, 10, 11];
+// I2C (2, 3), the UART (14, 15) and the SYNC / OPTION BNC pins (26, 19).
+const PREFERRED_GPIOS = [4, 5, 6, 12, 13, 16, 20, 21, 22, 23, 24, 25, 27, 17, 18, 7, 8, 9, 10, 11];
 const RESERVED = { 0: "HAT EEPROM", 1: "HAT EEPROM", 2: "I2C", 3: "I2C", 14: "UART", 15: "UART" };
 
 const driverOf = (s) => s?.driver || "spi";
@@ -316,7 +317,7 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
                       onChange={(e) => setStrip(name, { gpio: Number(e.target.value) })}>
                       {!Number.isInteger(s.gpio) && <option value="">—</option>}
                       {gpioChoices.map((g) => {
-                        const why = isTtlPin(ttlCfg.pins, g) ? "TTL pin" : ownerOf(g, name) ? (strips[ownerOf(g, name)]?.label || ownerOf(g, name)) : RESERVED[g];
+                        const why = BNC[g] ? BNC[g].label : isTtlPin(ttlCfg.pins, g) ? "TTL pin" : ownerOf(g, name) ? (strips[ownerOf(g, name)]?.label || ownerOf(g, name)) : RESERVED[g];
                         return <option key={g} value={g} disabled={!!why && g !== s.gpio && !RESERVED[g]}>GPIO {g}{why ? ` · ${why}` : ""}</option>;
                       })}
                     </select>

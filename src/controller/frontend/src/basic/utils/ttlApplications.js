@@ -15,6 +15,12 @@ export const CONFIRM_MAX_AGE_DAYS = defs.confirm_max_age_days;
 export const SYNC_APPLICATIONS = ["ephys_sync", "neurologger_sync"];
 // What a session can be synchronised with: {kind: {label, application,
 // system, description}} (the New Session "External sync" choice).
+// Pins wired to the enclosure's BNCs (GPIO 26 SYNC, 19 OPTION): optional,
+// but only the listed uses may hold them. Twin of ttl_application.BNC.
+export const BNC = defs.bnc ?? {};
+export function bncUses(gpio) {
+  return BNC[gpio].roles.map((r) => ROLES[r].label.toLowerCase()).join(", ");
+}
 export const EXTERNAL_SYNC = defs.external_sync ?? {};
 
 export function syncApplication(kind) {
@@ -105,6 +111,15 @@ export function validateTTL(ttlCfg) {
     if (role === "sync" && pin?.system && !SYNC_SYSTEMS[pin.system]) {
       problems.push(`GPIO ${gpio}: unknown sync system '${pin.system}'`);
     }
+    const bnc = BNC[gpio];
+    if (bnc && !bnc.roles.includes(role)) {
+      const what = ROLES[role]?.label ?? `mode ${pin?.mode}`;
+      problems.push(`GPIO ${gpio} is the ${bnc.label}, not for ${what.toLowerCase()} (allowed: ${bncUses(gpio)})`);
+    }
+  }
+  for (const [name, strip] of Object.entries(ttlCfg?.led_strips ?? {})) {
+    const bnc = BNC[String(strip?.gpio)];
+    if (bnc) problems.push(`LED strip ${strip?.label || name}: GPIO ${strip.gpio} is the ${bnc.label}`);
   }
   for (const [role, n] of Object.entries(counts)) {
     const cap = ROLES[role]?.max;

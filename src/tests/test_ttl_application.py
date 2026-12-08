@@ -97,3 +97,30 @@ def test_external_sync_kinds():
     import pytest
     with pytest.raises(ValueError):
         external_sync_kind("telepathy")
+
+
+class TestBncPins:
+    """GPIO 26 is the SYNC BNC and 19 the OPTION BNC: optional, but only
+    their own uses may hold them (plans/ttl-enclosure.md)."""
+
+    def test_neither_has_to_exist(self):
+        assert ta.validate(_ttl(g16={"mode": "scheduled"})) == []
+
+    def test_allowed_uses(self):
+        for mode in ("experiment_clock", "experiment_start", "experiment_marker",
+                     "interval_pulse", "scheduled", "None"):
+            assert ta.validate(_ttl(g26=SYNC, g19={"mode": mode})) == [], mode
+
+    def test_sync_bnc_holds_only_a_sync_line(self):
+        [p] = ta.validate(_ttl(g26={"mode": "scheduled"}))
+        assert p.startswith("GPIO 26 is the SYNC BNC, not for protocol output")
+
+    def test_option_bnc_holds_no_sync_line_or_input(self):
+        assert ta.validate(_ttl(g19=SYNC))[0].startswith(
+            "GPIO 19 is the OPTION BNC, not for sync line")
+        assert ta.validate(_ttl(g19={"mode": "input"}))[0].startswith(
+            "GPIO 19 is the OPTION BNC, not for event input")
+
+    def test_led_strip_on_a_bnc_pin(self):
+        cfg = {"pins": {}, "led_strips": {"s": {"gpio": 26, "label": "Cage"}}}
+        assert ta.validate(cfg) == ["LED strip Cage: GPIO 26 is the SYNC BNC"]

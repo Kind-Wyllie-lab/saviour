@@ -120,6 +120,17 @@ mistakes.
 
 ## Software: an enclosure profile
 
+**Built first (2026-12-08), without a profile:** GPIO 26 and 19 are the
+SYNC and OPTION BNC on every TTL module (`bnc` in
+`src/shared/ttl_applications.json`). Neither has to be set up, but 26 may
+hold only a sync line and 19 only an output use (clock, start pulse,
+experiment marker, regular pulses, protocol output, manual); an LED strip
+may take neither. `ttl_application.validate` flags anything else, which
+fails the module's readiness check. On the card both live on the External
+sync tab, each added or removed there and fixed to its pin; the GPIO tab and
+the LED strip pickers show them greyed out. The profile below would make
+this per enclosure (a bare Pi could free them) and add the other connectors.
+
 1. **Profile file** `src/modules/variants/ttl/enclosures.json`: each enclosure
    (`v1` = the map above) lists its connectors, and each connector gives:
    - its GPIO and label;

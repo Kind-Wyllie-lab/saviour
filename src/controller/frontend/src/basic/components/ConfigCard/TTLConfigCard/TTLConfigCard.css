@@ -549,3 +549,9 @@
   color: inherit;
 }
 .ttl-moved-hint { color: var(--warning-color, #c98a1a); opacity: 0.9; }
+
+/* External sync tab: the BNC pins (GPIO 26 SYNC, 19 OPTION), fixed to
+   their pin, each added or removed there. */
+.ttl-bnc-pin { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
+.ttl-bnc-empty .ttl-line-name { opacity: 0.7; }
+.ttl-bnc-empty .field-hint { margin: 0; }

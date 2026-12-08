@@ -13,6 +13,18 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **GPIO 26 and 19 are the SYNC and OPTION BNC pins.** Neither has to be set
+  up, but 26 may hold only a sync line and 19 only an output use (clock,
+  start pulse, experiment marker, regular pulses, protocol output, manual),
+  and no LED strip may take either (`bnc` in `ttl_applications.json`;
+  `ttl_application.validate` and its JS twin flag anything else, which fails
+  the module's readiness check). The TTL card's External sync tab now shows
+  both: a SYNC BNC slot (Add sync line, feeding Open Ephys) and an OPTION
+  BNC slot (Add OPTION line, default clock, Use limited to outputs), each
+  fixed to its pin and removable. An older sync line on another pin shows
+  there with "move to GPIO 26". The GPIO tab and the LED strip pickers show
+  both pins greyed out with their BNC name, and new strips no longer
+  default to them.
 - **A deleted default TTL pin no longer comes back.** The TTL defaults ship
   a clock on GPIO 19 and a sync line on 26. Deleting one held only until the
   module restarted (every deploy): at load the internal-defaults pass

@@ -123,6 +123,21 @@
             "channel_label": "Logger input No."
         }
     },
+    "_bnc_comment": "Pins wired to the enclosure's BNCs (plans/ttl-enclosure.md): each may hold only the listed uses (an LED strip can't take it either), but neither has to be set up. Added and removed on the TTL card's External sync tab.",
+    "bnc": {
+        "26": {
+            "key": "sync",
+            "label": "SYNC BNC",
+            "roles": ["sync"],
+            "default_role": "sync"
+        },
+        "19": {
+            "key": "option",
+            "label": "OPTION BNC",
+            "roles": ["clock", "experiment_start", "experiment_marker", "regular_pulses", "protocol", "manual"],
+            "default_role": "clock"
+        }
+    },
     "uses": [
         "sync",
         "experiment_marker",

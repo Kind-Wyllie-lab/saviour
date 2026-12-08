@@ -41,6 +41,9 @@ CONFIRM_MAX_AGE_DAYS: float = float(DEFINITIONS["confirm_max_age_days"])
 # What a session can be synchronised with ("External sync" on New Session):
 # {kind: {label, application, system, description}}.
 EXTERNAL_SYNC: dict = DEFINITIONS.get("external_sync", {})
+# Pins wired to the enclosure's BNCs: {gpio str: {key, label, roles,
+# default_role}}. Optional, but only those uses may hold them.
+BNC: dict = DEFINITIONS.get("bnc", {})
 _ROLE_OF_MODE: dict = {m: r for r, spec in ROLES.items() for m in spec["modes"]}
 
 
@@ -104,6 +107,12 @@ def label(application: str) -> str:
     return (APPLICATIONS.get(application) or {}).get("label", application)
 
 
+def bnc_uses(gpio: str) -> str:
+    """The uses a BNC pin allows, as words: "sync line", "clock, start
+    pulse, …"."""
+    return ", ".join(ROLES[r]["label"].lower() for r in BNC[gpio]["roles"])
+
+
 def validate(ttl_config: dict | None) -> list[str]:
     """Problems with the pins' uses, as sentences. Empty when fine."""
     problems = []
@@ -114,6 +123,16 @@ def validate(ttl_config: dict | None) -> list[str]:
         system = (pin or {}).get("system")
         if role == "sync" and system and system not in SYNC_SYSTEMS:
             problems.append(f"GPIO {gpio}: unknown sync system '{system}'")
+        bnc = BNC.get(str(gpio))
+        if bnc and role not in bnc["roles"]:
+            what = (ROLES.get(role) or {}).get("label") or f"mode {pin.get('mode')}"
+            problems.append(f"GPIO {gpio} is the {bnc['label']}, not for "
+                            f"{what.lower()} (allowed: {bnc_uses(str(gpio))})")
+    for name, strip in ((ttl_config or {}).get("led_strips") or {}).items():
+        bnc = BNC.get(str((strip or {}).get("gpio")))
+        if bnc:
+            problems.append(f"LED strip {(strip or {}).get('label') or name}: "
+                            f"GPIO {strip['gpio']} is the {bnc['label']}")
     for role, n in counts.items():
         cap = (ROLES.get(role) or {}).get("max")
         if cap and n > cap:

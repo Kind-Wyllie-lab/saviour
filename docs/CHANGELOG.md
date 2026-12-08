@@ -13,6 +13,10 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **LED strips Test panel matches the strip cards.** It had its own look
+  (accent stripe, tinted background, pill chips, a filled button with an
+  emoji). It now uses the strip cards' border, header and field grid, and the
+  Light and Off buttons are one: **Light**, then **On · turn off** while lit.
 - **TTL monitor stream shows LED strips.** The stream (`:8082`, right of
   the TTL card) drew only pin traces, so a strip's state and colour weren't
   visible. Each strip now has a row under the pins:

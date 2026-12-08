@@ -132,8 +132,10 @@ function LedTestPanel({ id, strips, names, status, savedStrips, why }) {
 
   return (
     <div className="led-test">
-      <div className="led-test__row">
+      <div className="led-strip__head">
         <span className="led-test__title">Test</span>
+      </div>
+      <div className="led-strip__grid">
         <label className="led-strip__field">
           <span>Strip</span>
           <select value={target} onChange={(e) => setTarget(e.target.value)}>
@@ -178,14 +180,11 @@ function LedTestPanel({ id, strips, names, status, savedStrips, why }) {
             Custom
           </label>
         </div>
-        <div className="led-test__actions">
-          <button type="button" className="led-test__go" onClick={light} disabled={!!blocked}
-            title={blocked ?? "Light it now on the module, then off"}>
-            {lit ? "Lit…" : "💡 Light"}
-          </button>
-          <button type="button" className="led-test__off" onClick={off} disabled={!!why || !usable.length}
-            title="Turn every strip off now">Off</button>
-        </div>
+        <button type="button" className={`led-test__toggle${lit ? " led-test__toggle--on" : ""}`}
+          onClick={lit ? off : light} disabled={lit ? !!why : !!blocked}
+          title={lit ? "Turn the strips off now" : blocked ?? `Light it now for ${seconds} s, then off`}>
+          {lit ? "On · turn off" : "Light"}
+        </button>
       </div>
       {blocked && !lit && <div className="led-test__note">{blocked}</div>}
       {reply && <div className={`led-test__note${reply.ok ? "" : " led-test__note--bad"}`}>{reply.text}</div>}

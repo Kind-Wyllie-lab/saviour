@@ -9,7 +9,7 @@ import {
 } from "/src/basic/utils/ttlApplications";
 import { formatUtc } from "/src/basic/utils/time";
 
-// The TTL card's Pins tab (plans/ttl-applications-ephys-sync.md). Each pin
+// The TTL card's GPIO tab (plans/ttl-applications-ephys-sync.md). Each pin
 // has a use: a sync line (pseudorandom pulses another system records), an
 // experiment marker (active for the whole recording) or a protocol output
 // (driven by the session protocol, offered in the Protocol designer under
@@ -20,6 +20,13 @@ import { formatUtc } from "/src/basic/utils/time";
 // controller, ttl_lines.py).
 
 const MORE = Object.keys(ROLES).filter((r) => !USES.includes(r));
+// Modes with a pattern of their own for "Play 5 s". A protocol output's
+// pattern is the protocol (Protocol tab → Test routine), and a manual line
+// has none: for those the module's test falls back to a 2 Hz square wave,
+// which on a shocker or stimulator line is not what anyone wants.
+const PATTERN_MODES = new Set([
+  "pseudorandom", "experiment_clock", "interval_pulse", "experiment_marker", "experiment_start",
+]);
 
 const LABEL_HINT = {
   protocol: "e.g. LED bar (the name in protocols)",
@@ -71,13 +78,20 @@ function ModeFields({ schema, mode, settings, onChange }) {
 export default function TTLLinesEditor({
   id, module, ttlCfg, schema, availablePins, setFormData, loggedIn,
   testPin, pinTestState, holdPin, heldPins = {}, status,
-  moved = {}, setMoved = () => {},
+  moved = {}, setMoved = () => {}, view = "gpio",
 }) {
+  // view "gpio": every line except the sync line (GPIO tab); "sync": only
+  // the sync line, with its system, channel, guide and confirmations
+  // (External sync tab). A line's use can't move it between tabs: the GPIO
+  // tab doesn't offer "Sync line", and the sync line's use is fixed.
+  const syncView = view === "sync";
   const app = applicationOf(ttlCfg);
   const activeLow = (ttlCfg.active_logic ?? "active_low") === "active_low";
   const isSync = SYNC_APPLICATIONS.includes(app);
   const [adding, setAdding] = useState(false);
-  const pins = Object.entries(ttlCfg.pins ?? {}).sort(([a], [b]) => Number(a) - Number(b));
+  const allPins = Object.entries(ttlCfg.pins ?? {}).sort(([a], [b]) => Number(a) - Number(b));
+  const pins = allPins.filter(([, p]) => (pinRole(p) === "sync") === syncView);
+  const syncElsewhere = syncView ? [] : allPins.filter(([, p]) => pinRole(p) === "sync");
   // What already holds each pin: another line (its label or use) or an LED
   // strip's data pin. Those pins are shown greyed out with the reason
   // rather than silently left out of the pickers.
@@ -94,7 +108,7 @@ export default function TTLLinesEditor({
   const problems = validateTTL(ttlCfg);
   const lineState = Object.fromEntries((status?.lines ?? []).map((l) => [String(l.gpio), l]));
   // Lines wired to the acquisition system: confirmations and the guide.
-  const wired = isSync ? pins.filter(([, p]) => ROLES[pinRole(p)]?.channel) : [];
+  const wired = isSync ? allPins.filter(([, p]) => ROLES[pinRole(p)]?.channel) : [];
   const anyUnconfirmed = wired.some(([g]) => lineState[g]?.state !== "confirmed");
   const [guideOpen, setGuideOpen] = useState(false);
   const savedTtl = module.config?.ttl ?? {};
@@ -136,6 +150,14 @@ export default function TTLLinesEditor({
       return String(origin) === String(to) ? rest : { ...rest, [to]: origin };
     });
   };
+  // The External sync tab's one-click add: GPIO 26 (the sync BNC on the
+  // enclosure, header pin 37) when free, feeding Open Ephys.
+  const addSyncLine = () => {
+    const gpio = !("26" in takenBy) && availablePins.map(Number).includes(26) ? 26 : unassigned[0];
+    if (gpio == null) return;
+    setPin(gpio, { mode: "pseudorandom", label: "", system: "open_ephys",
+      ...defaultsFor(schema, "pseudorandom") });
+  };
   const addLine = (gpio, role) => {
     const mode = ROLES[role].modes[0];
     setPin(gpio, { mode, label: "", ...(role === "sync" ? { system: "" } : {}),
@@ -154,7 +176,7 @@ export default function TTLLinesEditor({
 
   const useOptions = (
     <>
-      {USES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+      {USES.filter((r) => r !== "sync").map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
       <optgroup label="More">
         {MORE.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
       </optgroup>
@@ -168,14 +190,14 @@ export default function TTLLinesEditor({
           {problems.map((p) => <li key={p}>{p}</li>)}
         </ul>
       )}
-      {isSync && status?.last_verified && (
+      {syncView && isSync && status?.last_verified && (
         <p className="ttl-lines__verified">
           ✓ Sync verified by the alignment of <strong>{status.last_verified.session}</strong>
           {status.last_verified.r2 != null && <> (R² {Number(status.last_verified.r2).toFixed(6)})</>}
           {" "}on {formatWhen(status.last_verified.at)}
         </p>
       )}
-      {isSync && (
+      {syncView && isSync && (
         <div className="ttl-guide-bar">
           <button type="button"
             className={`copy-btn${anyUnconfirmed ? " ttl-guide-bar__btn--todo" : ""}`}
@@ -189,14 +211,25 @@ export default function TTLLinesEditor({
           )}
         </div>
       )}
-      {isSync && guideOpen && (
+      {syncView && isSync && guideOpen && (
         <SyncGuideModal app={app}
           lines={wired.map(([g, p]) => [g, { ...p, role: pinRole(p) }])}
           onClose={() => setGuideOpen(false)} />
       )}
 
       <div className="pin-list">
-        {pins.length === 0 && <p className="no-pins-hint">No pins yet. Press Add pin below.</p>}
+        {pins.length === 0 && (
+          <p className="no-pins-hint">
+            {syncView
+              ? "No sync line. Add one to send pseudorandom pulses that Open Ephys (or a neurologger) records, for lining its data up with this rig's."
+              : "No pins yet. Press Add pin below."}
+          </p>
+        )}
+        {syncElsewhere.map(([g, p]) => (
+          <p key={g} className="field-hint ttl-sync-elsewhere">
+            {pinLabel(g)} · {p.label || "Sync line"}: set up on the External sync tab.
+          </p>
+        ))}
         {pins.map(([gpio, pin]) => {
           const roleKey = pinRole(pin);
           const role = ROLES[roleKey];
@@ -208,8 +241,12 @@ export default function TTLLinesEditor({
           const confirmable = isSync && showChannel;
           return (
             <div key={gpio} className={`pin-card pin-card--${isOutput ? "output" : "input"}`}>
-              <div className="pin-card-header">
+              <div className="pin-card-title">
                 <span className="ttl-line-name">{pin.label || roleLabel(roleKey)}</span>
+                <button className="btn-remove" type="button" title="Remove this line"
+                  onClick={() => removePin(gpio)}>✕</button>
+              </div>
+              <div className="pin-card-controls">
                 <select className="pin-label-select" value={gpio}
                   aria-label="Pin"
                   title="Move this line to another free pin (keeps its use and settings)"
@@ -231,30 +268,31 @@ export default function TTLLinesEditor({
                     disabled={testing === "testing"}
                     title={heldPins[gpio]
                       ? "Turn the line off again"
-                      : `Turn the line on (its active level, ${activeLow ? "LOW: active-low wiring" : "HIGH"}) whatever it's set up for, until pressed again (60 s at most)`}
+                      : `Hold the line on (its active level, ${activeLow ? "LOW: active-low wiring" : "HIGH"}) until pressed again, 60 s at most: a wiring check`}
                     onClick={() => holdPin(gpio)}>
-                    {heldPins[gpio] ? "On · turn off" : "Test line"}
+                    {heldPins[gpio] ? "On · turn off" : "Turn on"}
                   </button>
                 )}
-                {isOutput && (
+                {isOutput && PATTERN_MODES.has(pin.mode) && (
                   <button type="button"
                     className={`btn-test-pin${testing === "testing" ? " btn-test-pin--active" : testing === "done" ? " btn-test-pin--done" : ""}`}
                     disabled={testing === "testing" || !!heldPins[gpio] || unsaved(gpio)}
-                    title={unsaved(gpio) ? "Save first" : "Play what this line is set up to send (sync pulses, clock, marker…) for 5 seconds"}
+                    title={unsaved(gpio) ? "Save first" : "Send what this line sends in a recording (sync pulses, clock, marker…) for 5 seconds"}
                     onClick={() => testPin(gpio)}>
-                    {testing === "testing" ? "Running…" : testing === "done" ? "Done" : "Run pattern"}
+                    {testing === "testing" ? "Playing…" : testing === "done" ? "Done" : "Play 5 s"}
                   </button>
                 )}
-                <button className="btn-remove" type="button" onClick={() => removePin(gpio)}>✕</button>
               </div>
 
-              <div className="field">
-                <label>Use</label>
-                <select value={role ? roleKey : ""} onChange={(e) => changeUse(gpio, e.target.value)}>
-                  {!role && <option value="">{pin.mode} (unknown)</option>}
-                  {useOptions}
-                </select>
-              </div>
+              {!syncView && (
+                <div className="field">
+                  <label>Use</label>
+                  <select value={role ? roleKey : ""} onChange={(e) => changeUse(gpio, e.target.value)}>
+                    {!role && <option value="">{pin.mode} (unknown)</option>}
+                    {useOptions}
+                  </select>
+                </div>
+              )}
               {role && <p className="field-hint ttl-use-hint">{role.description}</p>}
               {moved[gpio] != null && pin.mode === "scheduled" && (
                 <p className="field-hint ttl-moved-hint">
@@ -331,7 +369,7 @@ export default function TTLLinesEditor({
           );
         })}
       </div>
-      {isSync && (
+      {syncView && isSync && (
         <p className="field-hint">
           A confirmation lasts {CONFIRM_MAX_AGE_DAYS} days, or until the line&apos;s pin, timing mode or
           channel changes.
@@ -339,12 +377,22 @@ export default function TTLLinesEditor({
       )}
 
       <div className="add-pin-row">
-        <button type="button" onClick={() => setAdding(true)}>Add pin</button>
+        {syncView ? (
+          pins.length === 0 && (
+            <button type="button" onClick={addSyncLine} disabled={unassigned.length === 0}
+              title="Adds a sync line on GPIO 26 (header pin 37, the enclosure's sync BNC) feeding Open Ephys; change either below">
+              Add sync line
+            </button>
+          )
+        ) : (
+          <button type="button" onClick={() => setAdding(true)}>Add pin</button>
+        )}
       </div>
       {adding && (
         <AddPinModal
           pins={unassigned}
-          options={[...USES, ...MORE].map((r) => ({ value: r, label: roleLabel(r) }))}
+          options={[...USES, ...MORE].filter((r) => r !== "sync")
+            .map((r) => ({ value: r, label: roleLabel(r) }))}
           choiceLabel="Use"
           onAdd={addLine}
           onClose={() => setAdding(false)}

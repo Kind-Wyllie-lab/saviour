@@ -39,6 +39,20 @@ future condensing pass, the same way this batch was moved.
     strips.
   - Each line's header now leads with its name (label, else its use) in
     bold; the GPIO picker beside it is smaller.
+  - **TTL card layout, round 2.** Each line's name sits on its own row at
+    the top of its section (with ✕), and the pin picker and test buttons sit
+    on a row below that wraps instead of running off the card. **Pins** tab →
+    **GPIO**, and a new **External sync** tab holds the sync line: *Add sync
+    line* puts it on GPIO 26 (header pin 37, the enclosure's sync BNC)
+    feeding Open Ephys, with the system, channel, wiring guide and "Seen in"
+    confirmations there; the GPIO tab no longer offers "Sync line" as a use
+    and just notes where the sync line is. Test buttons: **Test line** →
+    **Turn on** (hold the active level, a wiring check) and **Run pattern** →
+    **Play 5 s**, now shown only for modes with a pattern of their own. On a
+    protocol output or manual line the module's test fell back to a 2 Hz
+    square wave, about ten pulses on a footshock line; a protocol output is
+    tested with the Protocol tab's Test routine. Test buttons use theme
+    colours instead of fixed green.
 - **Default web UI admin password.** A new controller now starts with a
   documented default admin password, `saviour` (`DEFAULT_ADMIN_PASSWORD` in
   `web.py`, mirrored in `saviour-config`), instead of a random 32-hex string

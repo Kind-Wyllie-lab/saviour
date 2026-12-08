@@ -90,11 +90,7 @@ Not much. Just plug them together, then complete first-time setup on the control
 ### First-time setup
 
 1. **Open the web UI.** With everything plugged into the switch and powered on, browse to `http://saviour.local` from a PC on the same network (or use the controller's IP address if `.local` name resolution doesn't work on your network).
-2. **Log in.** There's no default password - the first login attempt generates a random one and saves it on the controller. Retrieve it by running, on the controller:
-   ```sh
-   sudo cat /etc/saviour/admin_credentials
-   ```
-   Use this to log in, then change it to something memorable via `sudo saviour-config` -> "Reset web UI admin password", or the in-app change-password option.
+2. **Log in.** The admin password is the one you chose in `saviour-config` during setup, or the default `saviour` if you left it blank (rigs set up before December 2026 have a random one: `sudo cat /etc/saviour/admin_credentials` on the controller). Change it any time from the account menu's change-password option or `sudo saviour-config` -> "Reset web UI admin password"; the Controller Config card notes when the default is still in use.
 3. **Note the Samba (file share) credentials**, needed if you or your lab want to browse recordings directly from your own PC:
    ```sh
    sudo cat /etc/saviour/samba_credentials

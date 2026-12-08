@@ -542,6 +542,7 @@ const ROUTER = {
   get_controller_info() {
     this._fire("controller_info_response", {
       ip: "10.0.0.1", version: "v0.6.1-mock", hostname: "mock-controller",
+      default_admin_password: true,
     });
   },
   get_sessions() { this._fire("sessions_update", clone(state.sessions)); },

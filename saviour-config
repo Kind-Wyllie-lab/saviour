@@ -381,18 +381,59 @@ samba_password() {
         10 $W
 }
 
+# The web UI admin password a new controller starts with -- keep in step with
+# DEFAULT_ADMIN_PASSWORD in src/controller/web.py. Documented, like a Pi
+# image's default login; LAN access is the trust boundary, the password only
+# stops an operator changing things by accident.
+DEFAULT_ADMIN_PASSWORD="saviour"
+
+# Set by ask_admin_password during first-time controller setup; empty means
+# "use the default".
+ADMIN_PASSWORD_CHOICE=""
+
+# Asked with the other inputs before the long work (the network change later
+# drops an SSH session), and only when this controller has no admin password
+# yet: a re-run keeps whatever is set (reset it from the Credentials menu).
+# Blank = the default. Like Raspberry Pi Imager asking for a login up front.
+ask_admin_password() {
+    ADMIN_PASSWORD_CHOICE=""
+    [ -s /etc/saviour/admin_credentials ] && return 0
+    local new_pass confirm_pass
+    while true; do
+        new_pass=$(wt --title "Web UI Admin Password" \
+            --passwordbox "\nChoose the web UI admin password (min 8 characters).\n\nLeave blank to use the default, '$DEFAULT_ADMIN_PASSWORD'. You can change it later from the web UI's account menu or this tool." \
+            13 $W) || return 1
+        [ -z "$new_pass" ] && return 0
+        if [ "${#new_pass}" -lt 8 ]; then
+            whiptail --title "Too Short" --msgbox "\nPassword must be at least 8 characters." 8 $W
+            continue
+        fi
+        confirm_pass=$(wt --title "Confirm Password" \
+            --passwordbox "\nRe-enter the password to confirm:" 9 $W) || return 1
+        if [ "$new_pass" != "$confirm_pass" ]; then
+            whiptail --title "Mismatch" --msgbox "\nPasswords did not match -- try again." 8 $W
+            continue
+        fi
+        ADMIN_PASSWORD_CHOICE="$new_pass"
+        return 0
+    done
+}
+
 # Idempotent -- never overwrites an existing password, matching the "seed
 # once" behaviour of the Samba human logins in configure_samba_share() above.
-# Normally web.py generates this lazily on the controller's first web login
-# attempt; pre-creating it here lets show_first_time_credentials() display it
-# immediately after setup instead of making the operator SSH back in later.
+# Writes the password chosen in ask_admin_password, else the default (the
+# same one web.py writes lazily on first login if this never ran).
 ensure_admin_password() {
     local cred_file="/etc/saviour/admin_credentials"
     mkdir -p /etc/saviour
     if [ ! -s "$cred_file" ]; then
-        printf '%s' "$(openssl rand -hex 16)" > "$cred_file"
+        ( umask 077; printf '%s' "${ADMIN_PASSWORD_CHOICE:-$DEFAULT_ADMIN_PASSWORD}" > "$cred_file" )
         chmod 600 "$cred_file"
-        log "Admin web UI password generated via saviour-config"
+        if [ -n "$ADMIN_PASSWORD_CHOICE" ]; then
+            log "Admin web UI password set via saviour-config"
+        else
+            log "Admin web UI password set to the default via saviour-config"
+        fi
     fi
 }
 
@@ -855,6 +896,7 @@ configure_device() {
         select_gateway_mode || return
         select_controller_ip || return
         ask_ssh_ca || return
+        ask_admin_password || return
     fi
 
     # Step 5: confirm
@@ -867,6 +909,13 @@ configure_device() {
     if [ "$role" = "controller" ]; then
         summary+="\nWill enable  : PTP grandmaster, Samba, DHCP, mDNS, iptables"
         summary+="\n  SSH CA       : $(_ssh_setup_summary)"
+        if [ -s /etc/saviour/admin_credentials ]; then
+            summary+="\n  Web UI admin : password unchanged"
+        elif [ -n "$ADMIN_PASSWORD_CHOICE" ]; then
+            summary+="\n  Web UI admin : password you chose"
+        else
+            summary+="\n  Web UI admin : default password ('$DEFAULT_ADMIN_PASSWORD')"
+        fi
         summary+="\n\n  New IP address : ${DEVICE_IP%%/*}"
         summary+="\n  !! Your SSH/network connection will drop during setup."
         summary+="\n  Reconnect to ${DEVICE_IP%%/*} after the device reboots."
@@ -877,7 +926,7 @@ configure_device() {
     summary+="\n\nYou'll be asked to reboot once setup finishes."
     summary+="\nProceed?"
 
-    whiptail --title "Confirm Configuration" --yesno "$summary" 20 $W || return
+    whiptail --title "Confirm Configuration" --yesno "$summary" 22 $W || return
 
     # Step 6: run all setup steps
     if ! run_configuration; then

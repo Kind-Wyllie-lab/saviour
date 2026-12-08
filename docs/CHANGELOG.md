@@ -13,6 +13,14 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **A deleted default TTL pin no longer comes back.** The TTL defaults ship
+  a clock on GPIO 19 and a sync line on 26. Deleting one held only until the
+  module restarted (every deploy): at load the internal-defaults pass
+  (`_merge_internal_defaults`, which re-applies `_`-prefixed keys) recursed
+  into `ttl.pins` and copied the missing default pin back. The controller
+  then logged "Config mismatch … ttl.pins.19" since its copy didn't have it.
+  That pass now skips user-keyed maps (`ttl.pins`, `ttl.led_strips`), like
+  the default-merge and prune already did.
 - **LED strips Test panel matches the strip cards.** It had its own look
   (accent stripe, tinted background, pill chips, a filled button with an
   emoji). It now uses the strip cards' border, header and field grid, and the

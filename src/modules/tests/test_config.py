@@ -610,3 +610,19 @@ class TestUserKeyedMaps:
         target = {"camera": {"fps": 30}}
         self.cfg._merge_defaults(target, {"camera": {"fps": 60, "width": 1280}})
         assert target["camera"] == {"fps": 30, "width": 1280}
+
+    def test_internal_merge_does_not_readd_a_deleted_default_pin(self):
+        # ttl_2904 2026-12-08: the default clock on GPIO 19 came back after
+        # every restart because the internal-defaults pass recursed into pins.
+        target = {"ttl": {"pins": {"16": {"mode": "scheduled"}}}}
+        self.cfg._merge_internal_defaults(target, self.DEFAULTS)
+        assert set(target["ttl"]["pins"]) == {"16"}
+
+    def test_restart_keeps_a_deleted_default_pin_deleted(self):
+        module = {"ttl": {"_opts": [1], **self.DEFAULTS["ttl"]}}
+        active = {"ttl": {"active_logic": "active_low", "protocol": None,
+                          "pins": {"16": {"mode": "scheduled"},
+                                   "26": {"mode": "pseudorandom"}}}}
+        cfg = _make_config_with_module({}, module, active)
+        assert set(cfg.config["ttl"]["pins"]) == {"16", "26"}
+        assert cfg.config["ttl"]["_opts"] == [1]  # internal keys still applied

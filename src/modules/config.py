@@ -212,29 +212,36 @@ class Config:
             return {}
 
 
-    def _merge_internal_defaults(self, target: dict[str, Any], source: dict[str, Any]) -> None:
+    def _merge_internal_defaults(self, target: dict[str, Any], source: dict[str, Any],
+                                 path: str = "") -> None:
         """Recursively overwrite any _-prefixed keys in target with values from source.
 
         _-prefixed keys are internal developer defaults (not user-settable). They must
         always reflect the module config, so they are re-applied on every load even when
         an active_config already exists.
+
+        A user-keyed map (``_USER_KEYED_MAPS``) already in target is left alone:
+        its entries are the user's, so a default entry the user deleted stays
+        deleted. Recursing into ttl.pins copied the default pin 19 (experiment
+        clock) back on every TTL restart (ttl_2904, 2026-12-08).
         """
         for key, val in source.items():
+            full_key = f"{path}.{key}" if path else key
             if isinstance(val, dict):
                 if key in target and isinstance(target[key], dict):
-                    self._merge_internal_defaults(target[key], val)
+                    if full_key not in self._USER_KEYED_MAPS:
+                        self._merge_internal_defaults(target[key], val, full_key)
                 else:
                     target[key] = val
             elif key.startswith("_"):
                 target[key] = val
 
-    # Maps whose keys are user data (e.g. GPIO numbers), not schema: the
-    # shipped defaults are only a starting set. Default-merge and the startup
-    # prune treat them as one value: filled in when missing, never merged or
-    # pruned key by key. Before this, every TTL restart deleted pins added
-    # beyond the defaults (19, 26) and re-added a deleted default pin.
-    # Maps whose keys the user names (a GPIO, a strip name): the static
-    # config can't list them, so they're never pruned or default-merged into.
+    # Maps whose keys are user data (a GPIO number, a strip name), not schema:
+    # the shipped defaults are only a starting set. Default-merge, internal-
+    # default merge and the startup prune treat them as one value: filled in
+    # when missing, never merged or pruned key by key. Before this, every TTL
+    # restart deleted pins added beyond the defaults (19, 26) and re-added a
+    # deleted default pin.
     _USER_KEYED_MAPS = frozenset({"ttl.pins", "ttl.led_strips"})
 
     def _merge_defaults(self, target: dict[str, Any], defaults: dict[str, Any],

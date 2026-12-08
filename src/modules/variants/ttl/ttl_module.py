@@ -143,6 +143,9 @@ class TTLModule(Module):
         self.MONITOR_HZ   = 25
         self.pin_state_buffers = {}
         self.pin_state_lock = threading.Lock()
+        # LED strips on the monitor stream: per strip, MONITOR_COLS samples
+        # of (BGR display colour or None when off, lit fraction).
+        self.led_state_buffers = {}
 
         # Assign pins from config
         self.assign_pins()
@@ -2479,7 +2482,38 @@ class TTLModule(Module):
                             )
                         except Exception:
                             self.pin_state_buffers[pn].append(False)
+                self._sample_led_strips()
             time.sleep(interval)
+
+    @staticmethod
+    def _led_display_bgr(px) -> tuple[int, int, int]:
+        """An (r, g, b, w) LED value as a BGR colour for the stream: white
+        adds to all three, and a square-root curve so a dim LED (the strips
+        often run at a few percent) still shows its hue instead of black."""
+        r, g, b, w = (list(px) + [0, 0, 0, 0])[:4]
+        def lift(v: int) -> int:
+            return int(round(255 * (min(255, max(0, v)) / 255) ** 0.5))
+        return (lift(b + w), lift(g + w), lift(r + w))
+
+    def _sample_led_strips(self) -> None:
+        """One monitor sample per LED strip (caller holds pin_state_lock):
+        the mean display colour of its lit LEDs, None when all are off."""
+        strips = dict(getattr(self, "led_strips", {}) or {})
+        for name in [n for n in self.led_state_buffers if n not in strips]:
+            del self.led_state_buffers[name]
+        for name, st in strips.items():
+            pixels = list(getattr(st, "pixels", []) or [])
+            lit = [p for p in pixels if any(p)]
+            buf = self.led_state_buffers.get(name)
+            if buf is None:
+                buf = self.led_state_buffers[name] = collections.deque(
+                    maxlen=self.MONITOR_COLS)
+            if not lit:
+                buf.append((None, 0.0))
+                continue
+            cols = [self._led_display_bgr(p) for p in lit]
+            mean = tuple(int(sum(c[i] for c in cols) / len(cols)) for i in range(3))
+            buf.append((mean, len(lit) / max(1, len(pixels))))
 
     def _render_monitor_frame(self) -> bytes | None:
         """Render a logic-analyser style MJPEG frame for all assigned pins."""
@@ -2488,6 +2522,9 @@ class TTLModule(Module):
 
             with self.pin_state_lock:
                 snapshot = {pn: list(buf) for pn, buf in self.pin_state_buffers.items()}
+                led_snapshot = {n: list(b) for n, b in self.led_state_buffers.items()}
+            strips = dict(getattr(self, "led_strips", {}) or {})
+            led_names = [n for n in sorted(strips) if n in led_snapshot]
 
             pin_numbers = sorted(snapshot.keys())
             n_pins = len(pin_numbers)
@@ -2500,10 +2537,14 @@ class TTLModule(Module):
             GAP_H    = 14
             ROW_H    = HEADER_H + TRACE_H + GAP_H
 
-            height = max(n_pins * ROW_H + PADDING, 120)
+            LED_HIST_H = 26   # colour over time
+            LED_PIX_H  = 12   # each LED's colour now
+            LED_ROW_H  = HEADER_H + LED_HIST_H + 4 + LED_PIX_H + GAP_H
+
+            height = max(n_pins * ROW_H + len(led_names) * LED_ROW_H + PADDING, 120)
             frame = np.zeros((height, WIDTH, 3), dtype=np.uint8)
 
-            if n_pins == 0:
+            if n_pins == 0 and not led_names:
                 cv2.putText(frame, "No pins assigned",
                             (PADDING, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (140, 140, 140), 1)
                 _, jpeg = cv2.imencode('.jpg', frame)
@@ -2528,10 +2569,11 @@ class TTLModule(Module):
                 is_active = elec_high if active_logic == "active_high" else not elec_high
 
                 # ── Header ────────────────────────────────────────────────
-                parts = [f"GPIO {pin_num}", _use_name(cfg).upper()]
+                # Name first (it tells the user more than the GPIO number),
+                # as on the TTL card. OpenCV's Hershey font draws ASCII only.
+                parts = [_use_name(cfg).upper(), f"GPIO {pin_num}"]
                 if desc:
-                    # OpenCV's Hershey font draws ASCII only.
-                    parts.append(str(desc).encode("ascii", "replace").decode())
+                    parts.insert(0, str(desc).encode("ascii", "replace").decode())
                 cv2.putText(frame, "  |  ".join(parts),
                             (trace_x0, y0 + 14),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.40, (180, 180, 180), 1)
@@ -2583,12 +2625,79 @@ class TTLModule(Module):
                     sep_y = ty1 + GAP_H // 2
                     cv2.line(frame, (0, sep_y), (WIDTH, sep_y), (45, 45, 45), 1)
 
+            self._render_led_rows(frame, strips, led_names, led_snapshot,
+                                  y_start=PADDING // 2 + n_pins * ROW_H,
+                                  width=WIDTH, padding=PADDING, state_w=STATE_W,
+                                  header_h=HEADER_H, hist_h=LED_HIST_H,
+                                  pix_h=LED_PIX_H, row_h=LED_ROW_H,
+                                  sep_first=n_pins > 0)
+
             _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             return jpeg.tobytes()
 
         except Exception as e:
             self.logger.error(f"TTL frame render error: {e}")
             return None
+
+    def _render_led_rows(self, frame, strips, names, snapshot, *, y_start, width,
+                         padding, state_w, header_h, hist_h, pix_h, row_h,
+                         sep_first) -> None:
+        """LED strip rows under the pin traces: a header, the strip's colour
+        over the window (lit LEDs' mean; bar height = share lit), each LED's
+        colour now underneath, and a swatch of the current colour."""
+        x0 = padding
+        x1 = width - state_w - padding
+        span = x1 - x0
+        for idx, name in enumerate(names):
+            st = strips[name]
+            buf = snapshot.get(name) or []
+            y0 = y_start + idx * row_h
+            if idx > 0 or sep_first:
+                cv2.line(frame, (0, y0 - 4), (width, y0 - 4), (45, 45, 45), 1)
+            pixels = list(getattr(st, "pixels", []) or [])
+            n_lit = sum(1 for p in pixels if any(p))
+            parts = [str(getattr(st, "label", "") or name), "LED STRIP",
+                     f"{n_lit}/{len(pixels)} lit"]
+            text = "  |  ".join(parts).encode("ascii", "replace").decode()
+            cv2.putText(frame, text, (x0, y0 + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.40, (180, 180, 180), 1)
+
+            hy0 = y0 + header_h
+            hy1 = hy0 + hist_h
+            cv2.rectangle(frame, (x0, hy0), (x1, hy1), (22, 22, 22), -1)
+            if buf:
+                n = len(buf)
+                for i, (col, frac) in enumerate(buf):
+                    if col is None:
+                        continue
+                    cx0 = x0 + int(i * span / n)
+                    cx1 = max(cx0 + 1, x0 + int((i + 1) * span / n))
+                    top = hy1 - max(3, int(round(hist_h * max(frac, 0.1))))
+                    cv2.rectangle(frame, (cx0, top), (cx1 - 1, hy1 - 1), col, -1)
+            cv2.rectangle(frame, (x0, hy0), (x1, hy1), (55, 55, 55), 1)
+
+            py0 = hy1 + 4
+            py1 = py0 + pix_h
+            cv2.rectangle(frame, (x0, py0), (x1, py1), (22, 22, 22), -1)
+            if pixels:
+                n = len(pixels)
+                for i, px in enumerate(pixels):
+                    if not any(px):
+                        continue
+                    cx0 = x0 + int(i * span / n)
+                    cx1 = max(cx0 + 1, x0 + int((i + 1) * span / n) - 1)
+                    cv2.rectangle(frame, (cx0, py0), (cx1, py1), self._led_display_bgr(px), -1)
+
+            # Current colour swatch, like a pin's state badge.
+            bx0 = width - state_w
+            bx1 = width - padding // 2
+            cur = buf[-1][0] if buf else None
+            cv2.rectangle(frame, (bx0, hy0), (bx1, py1), cur or (65, 65, 65), -1)
+            label = "OFF" if cur is None else "ON"
+            ink = (0, 0, 0) if cur is not None and sum(cur) > 300 else (230, 230, 230)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            cv2.putText(frame, label, (bx0 + (bx1 - bx0 - tw) // 2, (hy0 + py1 + th) // 2),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, ink, 1)
 
     def start_streaming(self) -> bool:
         """Start the MJPEG monitoring stream and pin sampling thread."""

@@ -77,7 +77,19 @@ export default function TTLLinesEditor({
   const isSync = SYNC_APPLICATIONS.includes(app);
   const [adding, setAdding] = useState(false);
   const pins = Object.entries(ttlCfg.pins ?? {}).sort(([a], [b]) => Number(a) - Number(b));
-  const unassigned = availablePins.filter((p) => !(String(p) in (ttlCfg.pins ?? {})));
+  // What already holds each pin: another line (its label or use) or an LED
+  // strip's data pin. Those pins are shown greyed out with the reason
+  // rather than silently left out of the pickers.
+  const takenBy = {};
+  for (const [g, p] of Object.entries(ttlCfg.pins ?? {})) {
+    takenBy[g] = p.label || roleLabel(pinRole(p));
+  }
+  for (const strip of Object.values(ttlCfg.led_strips ?? {})) {
+    if (strip?.gpio != null) {
+      takenBy[String(strip.gpio)] = strip.label || "LED strip";
+    }
+  }
+  const unassigned = availablePins.filter((p) => !(String(p) in takenBy));
   const problems = validateTTL(ttlCfg);
   const lineState = Object.fromEntries((status?.lines ?? []).map((l) => [String(l.gpio), l]));
   // Lines wired to the acquisition system: confirmations and the guide.
@@ -201,9 +213,15 @@ export default function TTLLinesEditor({
                   title="Move this line to another free pin (keeps its use and settings)"
                   disabled={!!heldPins[gpio] || testing === "testing"}
                   onChange={(e) => movePin(gpio, e.target.value)}>
-                  {[Number(gpio), ...unassigned].sort((a, b) => a - b).map((p) => (
-                    <option key={p} value={p}>{pinLabel(p)}</option>
-                  ))}
+                  {[...new Set([Number(gpio), ...availablePins.map(Number)])]
+                    .sort((a, b) => a - b).map((p) => {
+                      const other = String(p) !== String(gpio) && takenBy[String(p)];
+                      return (
+                        <option key={p} value={p} disabled={!!other}>
+                          {pinLabel(p)}{other ? ` · ${other}` : ""}
+                        </option>
+                      );
+                    })}
                 </select>
                 <span className="ttl-line-role">
                   {pin.label || roleLabel(roleKey)}

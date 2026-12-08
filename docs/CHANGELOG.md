@@ -20,6 +20,11 @@ future condensing pass, the same way this batch was moved.
   protocol steps name pins by GPIO and need changing on the Protocols page.
   Protocols aren't rewritten automatically. The pin cards' dashed green/blue
   borders are now a plain solid border.
+  - The pin picker lists every pin; one already used by another line or an
+    LED strip's data pin is greyed out with what holds it (e.g. "GPIO 26
+    (pin 37) · Footshock"). Before, taken pins were silently left out, and LED
+    strip pins (4, 17 on `ttl_2904`) were wrongly offered as free, in the
+    picker and in Add pin.
 - **Default web UI admin password.** A new controller now starts with a
   documented default admin password, `saviour` (`DEFAULT_ADMIN_PASSWORD` in
   `web.py`, mirrored in `saviour-config`), instead of a random 32-hex string

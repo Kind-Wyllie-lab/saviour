@@ -2537,9 +2537,8 @@ class TTLModule(Module):
             GAP_H    = 14
             ROW_H    = HEADER_H + TRACE_H + GAP_H
 
-            LED_HIST_H = 26   # colour over time
-            LED_PIX_H  = 12   # each LED's colour now
-            LED_ROW_H  = HEADER_H + LED_HIST_H + 4 + LED_PIX_H + GAP_H
+            LED_HIST_H = TRACE_H   # colour over time, as tall as a pin trace
+            LED_ROW_H  = HEADER_H + LED_HIST_H + GAP_H
 
             height = max(n_pins * ROW_H + len(led_names) * LED_ROW_H + PADDING, 120)
             frame = np.zeros((height, WIDTH, 3), dtype=np.uint8)
@@ -2629,7 +2628,7 @@ class TTLModule(Module):
                                   y_start=PADDING // 2 + n_pins * ROW_H,
                                   width=WIDTH, padding=PADDING, state_w=STATE_W,
                                   header_h=HEADER_H, hist_h=LED_HIST_H,
-                                  pix_h=LED_PIX_H, row_h=LED_ROW_H,
+                                  row_h=LED_ROW_H,
                                   sep_first=n_pins > 0)
 
             _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -2640,11 +2639,11 @@ class TTLModule(Module):
             return None
 
     def _render_led_rows(self, frame, strips, names, snapshot, *, y_start, width,
-                         padding, state_w, header_h, hist_h, pix_h, row_h,
+                         padding, state_w, header_h, hist_h, row_h,
                          sep_first) -> None:
         """LED strip rows under the pin traces: a header, the strip's colour
-        over the window (lit LEDs' mean; bar height = share lit), each LED's
-        colour now underneath, and a swatch of the current colour."""
+        over the window (lit LEDs' mean; bar height = share lit) and a swatch
+        of the current colour."""
         x0 = padding
         x1 = width - state_w - padding
         span = x1 - x0
@@ -2676,27 +2675,15 @@ class TTLModule(Module):
                     cv2.rectangle(frame, (cx0, top), (cx1 - 1, hy1 - 1), col, -1)
             cv2.rectangle(frame, (x0, hy0), (x1, hy1), (55, 55, 55), 1)
 
-            py0 = hy1 + 4
-            py1 = py0 + pix_h
-            cv2.rectangle(frame, (x0, py0), (x1, py1), (22, 22, 22), -1)
-            if pixels:
-                n = len(pixels)
-                for i, px in enumerate(pixels):
-                    if not any(px):
-                        continue
-                    cx0 = x0 + int(i * span / n)
-                    cx1 = max(cx0 + 1, x0 + int((i + 1) * span / n) - 1)
-                    cv2.rectangle(frame, (cx0, py0), (cx1, py1), self._led_display_bgr(px), -1)
-
             # Current colour swatch, like a pin's state badge.
             bx0 = width - state_w
             bx1 = width - padding // 2
             cur = buf[-1][0] if buf else None
-            cv2.rectangle(frame, (bx0, hy0), (bx1, py1), cur or (65, 65, 65), -1)
+            cv2.rectangle(frame, (bx0, hy0), (bx1, hy1), cur or (65, 65, 65), -1)
             label = "OFF" if cur is None else "ON"
             ink = (0, 0, 0) if cur is not None and sum(cur) > 300 else (230, 230, 230)
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-            cv2.putText(frame, label, (bx0 + (bx1 - bx0 - tw) // 2, (hy0 + py1 + th) // 2),
+            cv2.putText(frame, label, (bx0 + (bx1 - bx0 - tw) // 2, (hy0 + hy1 + th) // 2),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, ink, 1)
 
     def start_streaming(self) -> bool:

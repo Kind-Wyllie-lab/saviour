@@ -13,6 +13,21 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **TTL monitor stream shows LED strips.** The stream (`:8082`, right of
+  the TTL card) drew only pin traces, so a strip's state and colour weren't
+  visible. Each strip now has a row under the pins:
+  - its colour over the same ~20 s window (mean of the lit LEDs; the bar's
+    height is the share lit);
+  - each LED's colour now, on a thin bar underneath;
+  - a swatch of the current colour (ON/OFF) where a pin has its state badge;
+  - "n/60 lit" in the header.
+
+  Colours go through a square-root curve, so a strip at a few percent still
+  shows its hue instead of black; white (W) adds to all three. Sampled with
+  the pins at 25 Hz (`_sample_led_strips`), so a 10 Hz flash shows as
+  stripes. Headers put the name first ("Footshock | PROTOCOL OUTPUT |
+  GPIO 17"), as on the card. Checked on a rendered frame with mock strips,
+  not yet on the module's real strips.
 - **TTL card: move a line to another pin; plainer pin cards.** The GPIO
   name in each line's header is now a picker of free pins: choosing one moves
   the line with its use, label and settings (before, you had to delete it and

@@ -660,3 +660,46 @@ class TestPioWriteSpacing:
             db.write(b"\0" * 8)
         assert time.monotonic() - t0 >= 5 * ls.PioDriver.MIN_GAP_S * 0.9
         da.close(), db.close()
+
+
+class TestMonitorStreamLedRows:
+    """The TTL monitor stream draws each LED strip's colour (it showed only
+    pin traces, so a strip's state wasn't visible there)."""
+
+    def _module(self, tmp_path):
+        import collections
+        m, _pins, _csv = _ttl_with_strips(tmp_path)
+        m.pin_state_buffers = {}
+        m.pin_state_lock = threading.Lock()
+        m.led_state_buffers = {}
+        m.MONITOR_COLS = 50
+        m.logger = MagicMock()
+        m.pin_state_buffers[17] = collections.deque([False] * 10, maxlen=50)
+        return m
+
+    def test_samples_mean_colour_and_off(self, tmp_path):
+        m = self._module(tmp_path)
+        m.led_strips["left"].set(1, 5, (255, 0, 0))
+        with m.pin_state_lock:
+            m._sample_led_strips()
+        col, frac = m.led_state_buffers["left"][-1]
+        assert col == (0, 0, 255)          # BGR red
+        assert frac == 0.5
+        assert m.led_state_buffers["right"][-1] == (None, 0.0)
+
+    def test_dim_led_still_shows_its_hue(self):
+        b, g, r = ttl_module.TTLModule._led_display_bgr((0, 0, 10, 0))
+        assert b > 40 and r == 0 and g == 0
+
+    def test_frame_has_strip_colour(self, tmp_path):
+        import cv2
+        import numpy as np
+        m = self._module(tmp_path)
+        m.led_strips["left"].fill((0, 255, 0))
+        for _ in range(5):
+            with m.pin_state_lock:
+                m._sample_led_strips()
+        img = cv2.imdecode(np.frombuffer(m._render_monitor_frame(), np.uint8),
+                           cv2.IMREAD_COLOR)
+        green = (img[:, :, 1] > 200) & (img[:, :, 0] < 60) & (img[:, :, 2] < 60)
+        assert green.sum() > 500

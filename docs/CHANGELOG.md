@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-08
 
+- **Countdown when a session starts.** Pressing Start tells every module to
+  begin at `recording_start_at`, 3 s later (`LEAD_SECS`). A modal now counts
+  down to that moment on every screen showing the UI (controller clock,
+  corrected for the browser's drift), then shows "Recording" with how many
+  of the session's modules are, and closes itself after 2.5 s; click to
+  close it sooner. Mounted with the recording status bar (basic, loom, apa,
+  acoustic_startle; not habitat). `StartCountdownModal`.
 - **GPIO 26 and 19 are the SYNC and OPTION BNC pins.** Neither has to be set
   up, but 26 may hold only a sync line and 19 only an output use (clock,
   start pulse, experiment marker, regular pulses, protocol output, manual),

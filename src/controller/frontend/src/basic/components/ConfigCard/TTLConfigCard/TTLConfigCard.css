@@ -514,16 +514,27 @@
 .led-test__note { font-size: 0.8em; color: var(--secondary-text-color); }
 .led-test__note--bad { color: var(--recording-color); }
 
-/* The pin name in a line's header is a picker: choose another free pin to
-   move the line there. Sized to its text; the role label takes the slack. */
+/* A line's header leads with its name (label, else its use): that tells
+   the user more than the GPIO number. The pin picker beside it is smaller;
+   choose another free pin there to move the line. */
+.ttl-line-name {
+  font-weight: 600;
+  font-size: 0.95rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pin-label-select {
   flex: 0 0 auto;
   width: auto;
+  font-size: 0.78rem;
+  opacity: 0.85;
   padding: 2px 4px;
   border: 1px solid var(--border-color);
   border-radius: 4px;
   background: var(--bg-color);
   color: inherit;
 }
-.pin-card-header .ttl-line-role { flex: 1; }
 .ttl-moved-hint { color: var(--warning-color, #c98a1a); opacity: 0.9; }

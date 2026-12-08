@@ -25,6 +25,20 @@ future condensing pass, the same way this batch was moved.
     (pin 37) · Footshock"). Before, taken pins were silently left out, and LED
     strip pins (4, 17 on `ttl_2904`) were wrongly offered as free, in the
     picker and in Add pin.
+  - **Moving a line can renumber the protocols too.** Protocols name TTL
+    pins by GPIO (LED strips are named by strip), so a moved Protocol output
+    left its protocol driving the old pin. At Save, if any library protocol
+    drives a moved pin on this module, the card asks whether to update them
+    (naming them); yes sends `remap_protocol_pins {module_id, mapping}`
+    (admin) and the controller rewrites `pin` / `pins` on TTL steps for that
+    module (steps naming no module count) and the designer's `outputs.ttl`
+    (`session_protocol.remap_ttl_pins`, all moves at once so a swap works;
+    `ProtocolLibrary.remap_ttl_pins`). Sessions already created keep their
+    copy; one still naming the old pin is refused at start, not run on the
+    wrong pin. Longer term, protocols could name TTL lines the way they name
+    strips.
+  - Each line's header now leads with its name (label, else its use) in
+    bold; the GPIO picker beside it is smaller.
 - **Default web UI admin password.** A new controller now starts with a
   documented default admin password, `saviour` (`DEFAULT_ADMIN_PASSWORD` in
   `web.py`, mirrored in `saviour-config`), instead of a random 32-hex string

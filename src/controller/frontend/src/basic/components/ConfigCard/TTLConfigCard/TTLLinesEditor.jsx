@@ -107,6 +107,22 @@ export default function TTLLinesEditor({
     delete next[gpio];
     return { ...prev, ttl: { ...prev.ttl, pins: next } };
   });
+  // Move a configured line to another free pin, keeping its use and
+  // settings. moved[new] = the GPIO it was saved on, for the protocol hint.
+  const [moved, setMoved] = useState({});
+  const movePin = (from, to) => {
+    if (String(from) === String(to)) return;
+    setFormData((prev) => {
+      const next = { ...prev.ttl.pins, [to]: prev.ttl.pins[from] };
+      delete next[from];
+      return { ...prev, ttl: { ...prev.ttl, pins: next } };
+    });
+    setMoved((m) => {
+      const origin = m[from] ?? from;
+      const { [from]: _gone, ...rest } = m;
+      return String(origin) === String(to) ? rest : { ...rest, [to]: origin };
+    });
+  };
   const addLine = (gpio, role) => {
     const mode = ROLES[role].modes[0];
     setPin(gpio, { mode, label: "", ...(role === "sync" ? { system: "" } : {}),
@@ -180,7 +196,15 @@ export default function TTLLinesEditor({
           return (
             <div key={gpio} className={`pin-card pin-card--${isOutput ? "output" : "input"}`}>
               <div className="pin-card-header">
-                <span className="pin-label">{pinLabel(gpio)}</span>
+                <select className="pin-label pin-label-select" value={gpio}
+                  aria-label="Pin"
+                  title="Move this line to another free pin (keeps its use and settings)"
+                  disabled={!!heldPins[gpio] || testing === "testing"}
+                  onChange={(e) => movePin(gpio, e.target.value)}>
+                  {[Number(gpio), ...unassigned].sort((a, b) => a - b).map((p) => (
+                    <option key={p} value={p}>{pinLabel(p)}</option>
+                  ))}
+                </select>
                 <span className="ttl-line-role">
                   {pin.label || roleLabel(roleKey)}
                 </span>
@@ -215,6 +239,12 @@ export default function TTLLinesEditor({
                 </select>
               </div>
               {role && <p className="field-hint ttl-use-hint">{role.description}</p>}
+              {moved[gpio] != null && pin.mode === "scheduled" && (
+                <p className="field-hint ttl-moved-hint">
+                  Moved from GPIO {moved[gpio]}. Protocols name pins by GPIO, so steps that drive
+                  GPIO {moved[gpio]} need changing to GPIO {gpio} on the Protocols page.
+                </p>
+              )}
 
               {roleKey === "sync" && (
                 <div className="field">

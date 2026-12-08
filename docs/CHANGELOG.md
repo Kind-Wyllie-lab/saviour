@@ -17,8 +17,7 @@ future condensing pass, the same way this batch was moved.
   the TTL card) drew only pin traces, so a strip's state and colour weren't
   visible. Each strip now has a row under the pins:
   - its colour over the same ~20 s window (mean of the lit LEDs; the bar's
-    height is the share lit);
-  - each LED's colour now, on a thin bar underneath;
+    height is the share lit), as tall as a pin trace;
   - a swatch of the current colour (ON/OFF) where a pin has its state badge;
   - "n/60 lit" in the header.
 

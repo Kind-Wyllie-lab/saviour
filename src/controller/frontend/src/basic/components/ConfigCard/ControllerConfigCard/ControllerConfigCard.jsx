@@ -196,8 +196,13 @@ function ControllerConfigCard() {
       });
     };
     const handleInfoResponse = (data) => {
-      setControllerInfo({ ip: data.ip, version: data.version });
+      setControllerInfo({
+        ip: data.ip, version: data.version,
+        defaultAdminPassword: !!data.default_admin_password,
+      });
     };
+    // A password change elsewhere (account menu modal) clears the note below.
+    const handlePasswordChanged = () => socket.emit("get_controller_info");
     const handleTeamsTestResult = (data) => {
       setTeamsTestStatus(data);
     };
@@ -209,12 +214,14 @@ function ControllerConfigCard() {
     socket.on("controller_info_response", handleInfoResponse);
     socket.on("teams_test_result", handleTeamsTestResult);
     socket.on("ntfy_test_result", handleNtfyTestResult);
+    socket.on("change_password_success", handlePasswordChanged);
 
     return () => {
       socket.off("controller_config_response", handleConfigResponse);
       socket.off("controller_info_response", handleInfoResponse);
       socket.off("teams_test_result", handleTeamsTestResult);
       socket.off("ntfy_test_result", handleNtfyTestResult);
+      socket.off("change_password_success", handlePasswordChanged);
       clearTimeout(saveTimerRef.current);
     };
     // Subscribe once on mount; the handlers only call state setters.
@@ -288,6 +295,15 @@ function ControllerConfigCard() {
                     value={formData?.controller?.location ?? ""}
                     onChange={e => handleChange(["controller", "location"], e)} />
                 </div>
+                {controllerInfo.defaultAdminPassword && (
+                  <p className="admin-password-note">
+                    The admin password is still the default.{" "}
+                    <button type="button" className="link-button"
+                      onClick={() => window.dispatchEvent(new Event("saviour:open-change-password"))}>
+                      Change password
+                    </button>
+                  </p>
+                )}
               </>
             )}
 

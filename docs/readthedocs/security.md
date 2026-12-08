@@ -65,9 +65,12 @@ devices can reach the controller with Tailscale ACLs, and prefer an
 3. If the controller also joins Wi-Fi, the firewall is installed
    (`sudo saviour-config --apply-firewall`) and you use a unique admin
    password there.
-4. After cloning SD cards, change the `pi` user's password on each device
+4. The admin password is not the default (`saviour`) if anyone outside the
+   lab can reach the rig, e.g. a field install or a building network uplink.
+   The Controller Config card's Basic tab says when the default is in use.
+5. After cloning SD cards, change the `pi` user's password on each device
    and replace `~/.ssh/authorized_keys` if the master image carried keys.
-5. Any tailnet that includes the controller is locked down with ACLs.
+6. Any tailnet that includes the controller is locked down with ACLs.
 
 Hardening beyond this (encrypted and authenticated module traffic, HTTPS,
 named accounts, signed updates) is planned after v1.0. The design notes are

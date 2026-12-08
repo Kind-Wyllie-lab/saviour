@@ -11,6 +11,27 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-08
+
+- **Default web UI admin password.** A new controller now starts with a
+  documented default admin password, `saviour` (`DEFAULT_ADMIN_PASSWORD` in
+  `web.py`, mirrored in `saviour-config`), instead of a random 32-hex string
+  that you had to `sudo cat` after setup. This follows the threat model (LAN
+  access is the trust boundary; the password stops accidental changes).
+  - **First-time setup asks** (`ask_admin_password`), like Raspberry Pi
+    Imager: it comes with the other inputs before the network change, and
+    only when no password exists yet. Blank = the default. The confirm screen
+    says which one applies. A re-run keeps the current password.
+  - **No banner.** While the default is in use, the Controller Config card's
+    Basic tab shows one quiet line with a Change password link (opens the
+    existing modal). `controller_info_response` carries
+    `default_admin_password`, and the card asks again after a password change.
+  - Rigs set up before this keep their random password; only a missing
+    credential file gets the default. Web UI, REST bearer and `/facade/*` all
+    use the same credential; the OS `pi` login and Samba accounts are unchanged.
+  - README first-time setup and the `security.md` checklist updated (change
+    the default before anyone outside the lab can reach the rig).
+
 ## 2026-12-07
 
 - **Fix: LED strip 2 (GPIO 17) wouldn't turn off.**

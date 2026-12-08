@@ -203,6 +203,10 @@ def _prune_dir_backups(backup_dir: str, keep: int) -> list[str]:
 # controller or its controller type changes; removed by the web UI once the
 # operator has completed first-run setup (name / location / variant confirm).
 _FIRST_RUN_SENTINEL = "/var/lib/saviour/first_run"
+# The web UI admin password a new controller starts with (saviour-config
+# writes it too when its first-time prompt is left blank). Documented, like a
+# Pi image's default login; change it from the account menu or saviour-config.
+DEFAULT_ADMIN_PASSWORD = "saviour"
 _PROVISION_CONFIG = "/etc/saviour/config"
 
 
@@ -501,10 +505,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
 
 
     def _get_or_create_admin_password(self) -> str:
-        """Return the shared admin password, generating one on first use.
-        Single shared credential (no per-user accounts) -- proportionate to
-        a closed single-lab network; gates mutating/destructive actions
-        while read-only status stays open to any guest connection."""
+        """Return the shared admin password, writing the documented default
+        (DEFAULT_ADMIN_PASSWORD) on first use, like a Pi image's default
+        login. Single shared credential (no per-user accounts) --
+        proportionate to a closed single-lab network (LAN access is the
+        trust boundary); gates mutating/destructive actions so an operator
+        can't break a run by accident, while read-only status stays open to
+        any guest connection. Rigs set up before the default keep their
+        random password. The Controller Config card notes when the default
+        is still in use (_admin_password_is_default)."""
         try:
             with open(self._ADMIN_CREDENTIALS_FILE) as f:
                 password = f.read().strip()
@@ -512,14 +521,19 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     return password
         except FileNotFoundError:
             pass
-        password = secrets.token_hex(16)
+        password = DEFAULT_ADMIN_PASSWORD
         self._write_admin_password(password)
         self.logger.warning(
-            f"Generated new admin password at {self._ADMIN_CREDENTIALS_FILE} -- "
-            f"required to log in and perform any mutating/destructive action. "
-            f"Run `sudo cat {self._ADMIN_CREDENTIALS_FILE}` to retrieve it."
+            f"Wrote the default admin password to {self._ADMIN_CREDENTIALS_FILE} "
+            f"-- change it from the web UI (account menu) or saviour-config."
         )
         return password
+
+
+    def _admin_password_is_default(self) -> bool:
+        """True while the admin password is still DEFAULT_ADMIN_PASSWORD."""
+        return hmac.compare_digest(self._get_or_create_admin_password(),
+                                   DEFAULT_ADMIN_PASSWORD)
 
 
     def _check_admin_password(self, password) -> bool:
@@ -3039,7 +3053,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             except Exception:
                 ip = "unknown"
             name = self.config.get("controller.name", _socket.gethostname())
-            self.socketio.emit("controller_info_response", {"ip": ip, "version": version, "hostname": name})
+            self.socketio.emit("controller_info_response", {
+                "ip": ip, "version": version, "hostname": name,
+                "default_admin_password": self._admin_password_is_default(),
+            })
 
 
         @self.socketio.on("get_controller_health")

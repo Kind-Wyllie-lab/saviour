@@ -188,6 +188,23 @@ class TestAdminPassword:
             # Second call must reuse the persisted password, not generate a new one
             assert web._get_or_create_admin_password() == password
 
+    def test_first_use_writes_the_documented_default(self):
+        from src.controller.web import DEFAULT_ADMIN_PASSWORD
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = _make_web()
+            web._ADMIN_CREDENTIALS_FILE = os.path.join(tmpdir, "admin_credentials")
+
+            assert web._get_or_create_admin_password() == DEFAULT_ADMIN_PASSWORD
+            assert web._admin_password_is_default() is True
+
+    def test_changed_or_older_random_password_is_not_default(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = _make_web()
+            web._ADMIN_CREDENTIALS_FILE = os.path.join(tmpdir, "admin_credentials")
+            web._write_admin_password("0123456789abcdef0123456789abcdef")
+
+            assert web._admin_password_is_default() is False
+
 
 class TestQueueStream:
     def test_write_feeds_bytes_into_queue_in_order(self):

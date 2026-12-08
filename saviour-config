@@ -5,6 +5,16 @@
 #        sudo saviour-config --apply                 (non-interactive, boot-time provisioning)
 #        sudo saviour-config --regenerate-service     (rewrite the systemd unit only, e.g. after a code-layout change)
 #        sudo saviour-config --apply-firewall         (re-apply just the wlan0/WAN firewall + smb.conf interface binding)
+#        sudo saviour-config --apply-shell            (start pi's interactive shells in the checkout via ~/.bashrc)
+#        sudo saviour-config --apply-led-strips     (TTL module: write the LED strips' lines into config.txt from ttl.led_strips)
+#        sudo saviour-config --apply-ssh              (sync sshd's SSH CA trust: controller from /etc/saviour/ssh, module from its controller)
+#        sudo saviour-config --set-ssh-ca FILE|none   (controller: set/clear the deployment's SSH CA public key, apply + push)
+#        sudo saviour-config --set-ssh-krl FILE|none  (controller: set/clear the SSH revocation list, apply + push)
+#        sudo saviour-config --push-ssh               (controller: ask connected modules to re-fetch the CA now)
+#        sudo saviour-config --set-ssh-login-mode any|keys|certs [--force]
+#                                                     (controller: the rig's SSH login policy, apply + push)
+#        sudo saviour-config --controller-key         (controller: print its own SSH public key, creating it if needed)
+#        sudo saviour-config --rotate-controller-key  (controller: replace that key, apply + push)
 #
 # Requires whiptail (pre-installed on Raspberry Pi OS).
 # Run after install.sh to assign a role, or any time to reconfigure.
@@ -371,18 +381,59 @@ samba_password() {
         10 $W
 }
 
+# The web UI admin password a new controller starts with -- keep in step with
+# DEFAULT_ADMIN_PASSWORD in src/controller/web.py. Documented, like a Pi
+# image's default login; LAN access is the trust boundary, the password only
+# stops an operator changing things by accident.
+DEFAULT_ADMIN_PASSWORD="saviour"
+
+# Set by ask_admin_password during first-time controller setup; empty means
+# "use the default".
+ADMIN_PASSWORD_CHOICE=""
+
+# Asked with the other inputs before the long work (the network change later
+# drops an SSH session), and only when this controller has no admin password
+# yet: a re-run keeps whatever is set (reset it from the Credentials menu).
+# Blank = the default. Like Raspberry Pi Imager asking for a login up front.
+ask_admin_password() {
+    ADMIN_PASSWORD_CHOICE=""
+    [ -s /etc/saviour/admin_credentials ] && return 0
+    local new_pass confirm_pass
+    while true; do
+        new_pass=$(wt --title "Web UI Admin Password" \
+            --passwordbox "\nChoose the web UI admin password (min 8 characters).\n\nLeave blank to use the default, '$DEFAULT_ADMIN_PASSWORD'. You can change it later from the web UI's account menu or this tool." \
+            13 $W) || return 1
+        [ -z "$new_pass" ] && return 0
+        if [ "${#new_pass}" -lt 8 ]; then
+            whiptail --title "Too Short" --msgbox "\nPassword must be at least 8 characters." 8 $W
+            continue
+        fi
+        confirm_pass=$(wt --title "Confirm Password" \
+            --passwordbox "\nRe-enter the password to confirm:" 9 $W) || return 1
+        if [ "$new_pass" != "$confirm_pass" ]; then
+            whiptail --title "Mismatch" --msgbox "\nPasswords did not match -- try again." 8 $W
+            continue
+        fi
+        ADMIN_PASSWORD_CHOICE="$new_pass"
+        return 0
+    done
+}
+
 # Idempotent -- never overwrites an existing password, matching the "seed
 # once" behaviour of the Samba human logins in configure_samba_share() above.
-# Normally web.py generates this lazily on the controller's first web login
-# attempt; pre-creating it here lets show_first_time_credentials() display it
-# immediately after setup instead of making the operator SSH back in later.
+# Writes the password chosen in ask_admin_password, else the default (the
+# same one web.py writes lazily on first login if this never ran).
 ensure_admin_password() {
     local cred_file="/etc/saviour/admin_credentials"
     mkdir -p /etc/saviour
     if [ ! -s "$cred_file" ]; then
-        printf '%s' "$(openssl rand -hex 16)" > "$cred_file"
+        ( umask 077; printf '%s' "${ADMIN_PASSWORD_CHOICE:-$DEFAULT_ADMIN_PASSWORD}" > "$cred_file" )
         chmod 600 "$cred_file"
-        log "Admin web UI password generated via saviour-config"
+        if [ -n "$ADMIN_PASSWORD_CHOICE" ]; then
+            log "Admin web UI password set via saviour-config"
+        else
+            log "Admin web UI password set to the default via saviour-config"
+        fi
     fi
 }
 
@@ -513,17 +564,22 @@ credentials_menu() {
 # failure-tolerant -- a missing tool just reads as "not found".
 HW_REPORT=""
 HW_SUGGEST=""
+HW_ITEMS=""                     # "label<TAB>value" lines, for --hardware-scan
 _hw_suggest() {
     local s
     for s in "$@"; do
         case " $HW_SUGGEST " in *" $s "*) ;; *) HW_SUGGEST="${HW_SUGGEST:+$HW_SUGGEST }$s" ;; esac
     done
 }
-_hw_line() { HW_REPORT+="$(printf '  %-14s %s' "$1" "$2")"$'\n'; }
+_hw_line() {
+    HW_REPORT+="$(printf '  %-14s %s' "$1" "$2")"$'\n'
+    HW_ITEMS+="$1"$'\t'"$2"$'\n'
+}
 hardware_scan() {
     HW_REPORT=""
     HW_SUGGEST=""
-    local cams hailo moths basler arduino serial dev model hifi link
+    HW_ITEMS=""
+    local cams hailo moths basler arduino serial dmx dev model vendor hifi link
 
     # CSI cameras (works while saviour holds the camera; enumerate only)
     cams=$(timeout 10 rpicam-hello --list-cameras 2>/dev/null \
@@ -531,7 +587,7 @@ hardware_scan() {
     hailo=$(lspci 2>/dev/null | grep -i hailo | sed -E 's/.*Hailo Technologies Ltd\.? //' | head -1 || true)
     if [ -n "$cams" ]; then
         _hw_line "CSI camera" "$cams"
-        [ -n "$hailo" ] && _hw_suggest hailo_camera apa_camera lightning_camera
+        [ -n "$hailo" ] && _hw_suggest hailo_camera apa_camera
         _hw_suggest camera habitat_camera loom_camera
     else
         _hw_line "CSI camera" "none found"
@@ -554,19 +610,27 @@ hardware_scan() {
         _hw_line "Basler (USB)" "none found (GigE cameras aren't scanned)"
     fi
 
-    # Serial: Arduino-style ACM devices, USB-serial adapters (RFID readers)
+    # Serial: Arduino-style ACM devices, the Enttec DMX USB Pro (an FTDI
+    # device, picked out by its udev model), other USB-serial adapters (RFID
+    # readers)
     arduino=""
     serial=""
+    dmx=""
     for dev in /dev/ttyACM* /dev/ttyUSB*; do
         [ -e "$dev" ] || continue
         model=$(udevadm info -q property -n "$dev" 2>/dev/null | sed -n 's/^ID_MODEL=//p' | head -1)
-        case "$dev" in
-            /dev/ttyACM*) arduino="${arduino:+$arduino, }${dev#/dev/}${model:+ ($model)}" ;;
-            *)            serial="${serial:+$serial, }${dev#/dev/}${model:+ ($model)}" ;;
+        vendor=$(udevadm info -q property -n "$dev" 2>/dev/null | sed -n 's/^ID_VENDOR=//p' | head -1)
+        case "$dev:$vendor:$model" in
+            /dev/ttyACM*)     arduino="${arduino:+$arduino, }${dev#/dev/}${model:+ ($model)}" ;;
+            *DMX_USB_PRO*|*:ENTTEC:*)
+                              dmx="${dmx:+$dmx, }${dev#/dev/}${model:+ ($model)}" ;;
+            *)                serial="${serial:+$serial, }${dev#/dev/}${model:+ ($model)}" ;;
         esac
     done
     _hw_line "Arduino/ACM" "${arduino:-none found}"
     [ -n "$arduino" ] && _hw_suggest apa_arduino
+    _hw_line "DMX (Enttec)" "${dmx:-none found}"
+    [ -n "$dmx" ] && _hw_suggest dmx_lighting
     _hw_line "USB serial" "${serial:-none found}"
     [ -n "$serial" ] && _hw_suggest rfid
 
@@ -584,6 +648,22 @@ hardware_scan() {
         link="no link"
     fi
     _hw_line "eth0" "$link"
+}
+
+# The same scan as JSON, for the web UI's Change type dialog (module command
+# scan_hardware): {"items": [{"label", "value", "present", "system"}],
+# "suggested": [...]}; "system" marks NVMe / eth0, which no module type needs.
+hardware_scan_json() {
+    hardware_scan
+    HW_ITEMS="$HW_ITEMS" HW_SUGGEST="$HW_SUGGEST" python3 -c '
+import json, os
+items = []
+for line in os.environ["HW_ITEMS"].splitlines():
+    label, _, value = line.partition("\t")
+    present = not value.startswith(("none found", "no link"))
+    items.append({"label": label, "value": value, "present": present,
+                  "system": label in ("NVMe", "eth0")})
+print(json.dumps({"items": items, "suggested": os.environ["HW_SUGGEST"].split()}))'
 }
 
 show_hardware_scan() {
@@ -617,11 +697,12 @@ main_menu() {
         local choice
         choice=$(wt --title " SAVIOUR Configuration " \
             --menu "\n  Hostname : $hn\n  Role     : $status\n" \
-            $H $W 8 \
+            $H $W 9 \
             "configure"   "Configure this device  (role / type)" \
             "hardware"    "Hardware scan  (what's attached)" \
             "network"     "Network settings  (controller only)" \
             "credentials" "Credentials  (controller only)" \
+            "ssh"         "SSH access  (certificate login)" \
             "refresh"     "Refresh identity  (hostname, SSH keys, machine ID)" \
             "view"        "View current configuration" \
             "mend"        "Repair / update this device" \
@@ -632,6 +713,7 @@ main_menu() {
             hardware)    show_hardware_scan ;;
             network)     network_settings ;;
             credentials) credentials_menu ;;
+            ssh)         ssh_menu ;;
             refresh)     clone_fix_menu ;;
             view)        view_config ;;
             mend)        run_mend ;;
@@ -678,6 +760,51 @@ select_controller_type() {
 select_module_type() {
     select_variant_type module "Module Type" \
         "\nWhat type of module is this device?" "$HW_SUGGEST"
+}
+
+# What a TTL module is for (ttl.application, plans/ttl-applications-ephys-sync.md).
+# Choices mirror src/shared/ttl_applications.json. Defaults to the current
+# value when re-configuring the same module.
+MODULE_ACTIVE_CONFIG="/etc/saviour/module/active_config.json"
+
+current_ttl_application() {
+    python3 - "$MODULE_ACTIVE_CONFIG" <<'PY' 2>/dev/null || echo mixed
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        print((json.load(f).get("ttl") or {}).get("application") or "mixed")
+except Exception:
+    print("mixed")
+PY
+}
+
+select_ttl_application() {
+    wt --title "TTL Module Application" --default-item "$(current_ttl_application)" \
+        --menu "\nWhat is this TTL module for?\n\nThis picks its settings page and guidance; it can be changed later on its card." \
+        $H $W 4 \
+        ephys_sync       "Ephys sync (sync pulses to Open Ephys)" \
+        neurologger_sync "Neurologger sync (sync pulses to a logger)" \
+        stimulus_control "Stimulus control (pulse trains, protocols)" \
+        mixed            "General TTL (every mode, no guidance)"
+}
+
+# Write ttl.application into the module's active config (created if the
+# module hasn't run yet; the module fills in the rest on its first start).
+write_ttl_application() {
+    python3 - "$MODULE_ACTIVE_CONFIG" "$1" <<'PY'
+import json, os, sys
+path, app = sys.argv[1], sys.argv[2]
+cfg = {}
+if os.path.exists(path):
+    with open(path) as f:
+        cfg = json.load(f)
+cfg.setdefault("ttl", {})["application"] = app
+os.makedirs(os.path.dirname(path), exist_ok=True)
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(cfg, f, indent=4)
+os.replace(tmp, path)
+PY
 }
 
 select_gateway_mode() {
@@ -749,6 +876,12 @@ configure_device() {
     DEVICE_ROLE="$role"
     DEVICE_TYPE="$type"
 
+    local ttl_app="" ttl_led=""
+    if [ "$role" = "module" ] && [ "$type" = "ttl" ]; then
+        ttl_app=$(select_ttl_application) || return
+        ttl_led=$(select_ttl_led_strip) || return
+    fi
+
     # Step 3: check for changes. Re-selecting the current role/type is allowed
     # through deliberately -- it's the supported shortcut for re-applying
     # network-level settings (mDNS/iptables/forwarding) without an actual
@@ -762,15 +895,27 @@ configure_device() {
     if [ "$role" = "controller" ]; then
         select_gateway_mode || return
         select_controller_ip || return
+        ask_ssh_ca || return
+        ask_admin_password || return
     fi
 
     # Step 5: confirm
     local summary="\nNew configuration:\n\n"
     summary+="  Role     :  $role\n"
     summary+="  Type     :  $type\n"
+    [ -n "$ttl_app" ] && summary+="  Used for :  $ttl_app\n"
+    [ -n "$ttl_led" ] && summary+="  LED strip:  GPIO ${ttl_led%% *}, $(echo "$ttl_led" | cut -d' ' -f2) LEDs, RGBW ${ttl_led##* }\n"
     summary+="  Hostname :  $new_hn\n"
     if [ "$role" = "controller" ]; then
         summary+="\nWill enable  : PTP grandmaster, Samba, DHCP, mDNS, iptables"
+        summary+="\n  SSH CA       : $(_ssh_setup_summary)"
+        if [ -s /etc/saviour/admin_credentials ]; then
+            summary+="\n  Web UI admin : password unchanged"
+        elif [ -n "$ADMIN_PASSWORD_CHOICE" ]; then
+            summary+="\n  Web UI admin : password you chose"
+        else
+            summary+="\n  Web UI admin : default password ('$DEFAULT_ADMIN_PASSWORD')"
+        fi
         summary+="\n\n  New IP address : ${DEVICE_IP%%/*}"
         summary+="\n  !! Your SSH/network connection will drop during setup."
         summary+="\n  Reconnect to ${DEVICE_IP%%/*} after the device reboots."
@@ -781,7 +926,7 @@ configure_device() {
     summary+="\n\nYou'll be asked to reboot once setup finishes."
     summary+="\nProceed?"
 
-    whiptail --title "Confirm Configuration" --yesno "$summary" 20 $W || return
+    whiptail --title "Confirm Configuration" --yesno "$summary" 22 $W || return
 
     # Step 6: run all setup steps
     if ! run_configuration; then
@@ -789,6 +934,24 @@ configure_device() {
             --msgbox "\nAn error occurred during configuration.\n\nSee $LOG for details." \
             9 $W || true
         return
+    fi
+
+    if [ -n "$ttl_app" ]; then
+        write_ttl_application "$ttl_app" \
+            && log "TTL application set to $ttl_app" \
+            || log "Could not write TTL application ($ttl_app)"
+    fi
+    if [ -n "$ttl_led" ]; then
+        local led_gpio led_count led_rgbw
+        read -r led_gpio led_count led_rgbw <<< "$ttl_led"
+        if python3 "$LED_STRIP_PY" add-pio "$MODULE_ACTIVE_CONFIG" led \
+                "$led_gpio" "$led_count" "$led_rgbw" "LED strip" >> "$LOG" 2>&1; then
+            log "TTL LED strip: GPIO $led_gpio, $led_count LEDs, RGBW $led_rgbw"
+            configure_ttl_led_strips
+        else
+            whiptail --title "LED strip" --msgbox \
+                "\nThe LED strip settings were refused (see $LOG); add it on the TTL card instead." 9 $W || true
+        fi
     fi
 
     # run_configuration() prints plain progress lines (see progress() above)
@@ -940,8 +1103,9 @@ view_config() {
     else
         content+="    (file not found)\n"
     fi
+    content+="\n  SSH:\n$(ssh_status_text)\n"
 
-    whiptail --title "Current Configuration" --msgbox "$content" 16 $W
+    whiptail --title "Current Configuration" --msgbox "$content" 26 $W
 }
 
 clone_fix_menu() {
@@ -965,6 +1129,7 @@ clone_fix_menu() {
     if [ "$CURRENT_ROLE" = "controller" ]; then
         msg+="    • Regenerate SSL certificate\n"
         msg+="    • Regenerate Samba password (modules must re-save config)\n"
+        msg+="    • Replace its own SSH key (its modules take the new one on reconnect)\n"
     fi
     msg+="\n  The device will reboot automatically."
 
@@ -1722,6 +1887,61 @@ EOF
     run_logged systemctl enable saviour.service
 }
 
+# ── TTL LED strips (plans/ttl-led-strip.md) ───────────────────────────────────
+# A strip needs a line in /boot/firmware/config.txt (ws2812-pio for a PIO
+# strip, an SPI overlay otherwise) and a reboot. saviour-config keeps those
+# lines in a managed block, written from ttl.led_strips in the module's
+# active config: on becoming a TTL module, on any re-apply, and on
+# `saviour-config --apply-led-strips` after a strip is changed on the TTL card.
+# Any other type removes the block.
+LED_STRIP_PY="$DIR/src/modules/variants/ttl/led_strip.py"
+BOOT_CONFIG_TXT="/boot/firmware/config.txt"
+
+configure_ttl_led_strips() {
+    [ -f "$BOOT_CONFIG_TXT" ] || return 0
+    local none=""
+    [ "$DEVICE_ROLE" = "module" ] && [ "$DEVICE_TYPE" = "ttl" ] || none="--none"
+    local out rc
+    out=$(python3 "$LED_STRIP_PY" boot-sync "$MODULE_ACTIVE_CONFIG" "$BOOT_CONFIG_TXT" $none 2>&1)
+    rc=$?
+    if [ $rc -eq 3 ]; then
+        log "LED strip boot config updated: $out"
+        echo "    LED strip boot config updated (reboot needed):"
+        echo "$out" | sed 's/^/      /'
+        touch /run/reboot-required
+    elif [ $rc -ne 0 ]; then
+        log "LED strip boot config FAILED: $out"
+        echo "    (LED strip boot config not written — see $LOG)"
+    fi
+    return 0
+}
+
+# Interactive: is a strip wired to this TTL module? Prints "GPIO COUNT RGBW"
+# (RGBW = yes|no), nothing for no strip; returns 1 on Cancel.
+select_ttl_led_strip() {
+    local cur gpio=4 count=60 rgbw=yes default="--defaultno"
+    cur=$(python3 "$LED_STRIP_PY" current-pio "$MODULE_ACTIVE_CONFIG" 2>/dev/null)
+    if [ -n "$cur" ]; then
+        read -r gpio count rgbw <<< "$cur"
+        default=""
+    fi
+    # shellcheck disable=SC2086  # $default is empty or one flag
+    if ! whiptail --title "LED strip" $default --yesno \
+        "\nIs an addressable LED strip (NeoPixel: SK6812 RGBW or WS2812B) wired to this module?\n\nYes writes its driver into /boot/firmware/config.txt (ws2812-pio, any GPIO) and adds it to the TTL card's LED strips." \
+        13 $W; then
+        return 0
+    fi
+    gpio=$(wt --title "LED strip" --inputbox "\nData GPIO (BCM number, 0-27). It stops being a TTL pin." 10 $W "$gpio") || return 1
+    count=$(wt --title "LED strip" --inputbox "\nNumber of LEDs on the strip:" 10 $W "$count") || return 1
+    local rgbw_flag=""
+    [ "$rgbw" = "yes" ] || rgbw_flag="--defaultno"
+    # shellcheck disable=SC2086
+    if whiptail --title "LED strip" $rgbw_flag --yesno \
+        "\nDoes each LED have a white element (RGBW, e.g. SK6812)?\n\nNo = RGB (WS2812B). Read wrongly, solid colours show a shifting multicolour pattern." \
+        12 $W; then rgbw=yes; else rgbw=no; fi
+    echo "$gpio $count $rgbw"
+}
+
 configure_microphone() {
     progress "Configuring AudioMoth udev rules and PipeWire…"
     log "Configuring microphone module"
@@ -1769,6 +1989,32 @@ configure_module_dependencies() {
                 run_logged apt-get install -y "$pkg"
             fi
         done
+    fi
+
+    # A DKMS driver (hailort-pcie-driver) is built only for the running
+    # kernel, but the same apt run can pull in a newer kernel (hailo-all did
+    # on hailo_camera_0fcc, 2026-11-27): after the reboot the Pi runs a
+    # kernel with no Hailo driver. Build for every installed kernel that has
+    # headers.
+    if command -v dkms >/dev/null 2>&1; then
+        local kdir
+        for kdir in /lib/modules/*; do
+            [ -e "$kdir/build" ] || continue
+            run_logged dkms autoinstall -k "$(basename "$kdir")" || true
+        done
+    fi
+
+    # A freshly installed kernel driver (hailort-pcie-driver via dkms) often
+    # can't bind until a reboot: on a long-running Pi the probe fails
+    # allocating its DMA memory (dmesg "Failed allocating vdma engines",
+    # error -12) and no /dev/hailo0 appears. Flag the reboot; the web UI's
+    # Change type (--set-module-type) then reboots instead of just restarting
+    # the service, and hailo_camera fetches its models itself once the
+    # device is up (download_hefs.sh below can't tell 8 from 8L without it).
+    if lspci -nn 2>/dev/null | grep -qi '1e60:' && ! ls /dev/hailo* >/dev/null 2>&1; then
+        log "Hailo fitted but its driver isn't up (no /dev/hailo*): reboot required"
+        echo "    (Hailo driver installed: reboot this Pi before using the Hailo)"
+        touch /run/reboot-required
     fi
 
     # POST_INSTALL: a script (relative to the variant folder) to run once the
@@ -1874,7 +2120,19 @@ VITE_VARIANT=${frontend_variant}
 EOF
 
     cd "${DIR}/src/controller/frontend"
-    if ! run_logged npm install || ! run_logged npm run build; then
+    # Build as the checkout's owner, not root (saviour-config runs under
+    # sudo): root-owned dist/ and node_modules/ break that user's own
+    # `npm run build` (EACCES). Earlier root builds' files are handed back.
+    local owner npm_cmd
+    owner=$(stat -c %U "$DIR")
+    if [ "$(id -u)" = 0 ] && [ -n "$owner" ] && [ "$owner" != root ]; then
+        chown -R "$owner": dist node_modules .env.local 2>/dev/null || true
+        npm_cmd=(sudo -u "$owner" env PATH="$PATH"
+                 HOME="$(getent passwd "$owner" | cut -d: -f6)" npm)
+    else
+        npm_cmd=(npm)
+    fi
+    if ! run_logged "${npm_cmd[@]}" install || ! run_logged "${npm_cmd[@]}" run build; then
         cd "${DIR}"
         log "WARNING: frontend build failed -- see the npm output above"
         return 1
@@ -1898,6 +2156,42 @@ quiet_background_jobs() {
     systemctl stop packagekit.service >> "$LOG" 2>&1 || true
     systemctl mask packagekit.service >> "$LOG" 2>&1 || true
     systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >> "$LOG" 2>&1 || true
+}
+
+# Interactive logins for the checkout's owner (normally pi) start in the
+# SAVIOUR checkout. A marked block in ~/.bashrc, replaced on every run so it
+# stays current; only when the shell starts in $HOME, so a terminal opened
+# in another directory (an editor's, `ssh -t host 'cd x; bash'`) keeps it.
+# Non-interactive shells (scp, `ssh host cmd`) are untouched.
+configure_shell_login() {
+    local owner home rc tmp
+    # Only from a real checkout: a copy run from elsewhere would point it there.
+    [ -d "$DIR/src/controller" ] && [ -d "$DIR/src/modules" ] || return 0
+    owner=$(stat -c %U "$DIR" 2>/dev/null) || return 0
+    [ "$owner" = root ] && owner=pi
+    home=$(getent passwd "$owner" | cut -d: -f6)
+    [ -n "$home" ] && [ -d "$home" ] || return 0
+    rc="$home/.bashrc"
+    tmp=$(mktemp) || return 0
+    # Also drops a hand-added bare `cd <checkout>` (the old way of doing
+    # this), which would move every interactive shell, wherever it started.
+    [ -f "$rc" ] && sed -e '/^# >>> saviour >>>/,/^# <<< saviour <<</d' \
+        -e "\\#^cd \"\\?$DIR/\\?\"\\?[[:space:]]*\$#d" \
+        -e '/^# Change to saviour dir$/d' "$rc" > "$tmp"
+    cat >> "$tmp" <<BASHRC
+# >>> saviour >>> (managed by saviour-config / mend.sh; rewritten on each run)
+if [[ \$- == *i* ]] && [ "\$PWD" = "\$HOME" ] && [ -d "$DIR" ]; then
+    cd "$DIR"
+fi
+# <<< saviour <<<
+BASHRC
+    if [ -f "$rc" ]; then
+        cmp -s "$tmp" "$rc" || cat "$tmp" > "$rc"
+    else
+        install -m 644 -o "$owner" -g "$(id -gn "$owner")" "$tmp" "$rc"
+    fi
+    rm -f "$tmp"
+    log "Shell login: $rc starts interactive shells in $DIR"
 }
 
 generate_ssl_cert() {
@@ -1985,6 +2279,8 @@ run_clone_fix() {
         rm -f /etc/saviour/ssl/saviour.crt /etc/saviour/ssl/saviour.key
         generate_ssl_cert
         configure_samba_share
+        _ssh_forget_controller_key
+        log "Removed the controller's own SSH key (a new one is made on the next SSH sync)"
     fi
 
     set +e
@@ -2081,6 +2377,7 @@ run_configuration() {
 
     [ "$DEVICE_ROLE" = "module" ] && create_recording_folder
     [ "$DEVICE_ROLE" = "module" ] && quiet_background_jobs
+    configure_shell_login || true
 
     configure_service
 
@@ -2097,11 +2394,17 @@ run_configuration() {
 
     [ "$DEVICE_TYPE" = "microphone" ] && configure_microphone
     [ "$DEVICE_ROLE" = "module" ] && configure_module_dependencies
+    [ "$DEVICE_ROLE" = "module" ] && configure_ttl_led_strips
 
     progress "Writing configuration and restarting service…"
     write_config
     write_provisioned_marker
     log "Configuration written: ${DEVICE_TYPE} ${DEVICE_ROLE}"
+
+    # SSH certificate trust + login mode (plans/ssh-certificate-auth.md).
+    # Never fatal; modules also sync on every connection to a controller.
+    progress "Applying SSH settings…"
+    ssh_setup_step || true
 
     systemctl restart saviour.service >> "$LOG" 2>&1 || true
     log "Configuration complete"
@@ -2171,15 +2474,725 @@ apply_from_config() {
     run_configuration
 }
 
+# ── SSH certificate access (plans/ssh-certificate-auth.md) ──────────────────
+# Every Pi can trust one SSH certificate authority (CA) for logins as `pi`.
+# The CA is per deployment and never shipped in the repo -- a default CA would
+# let its holder into every lab's Pis. It's set on the controller (the "SSH
+# access" menu, or --set-ssh-ca) and kept in SSH_SRC_DIR with the revocation
+# list and the rig's login mode; modules fetch all three from their
+# controller's web server (GET /ssh/<file>) on every mend, and when the
+# controller pushes (--push-ssh / module command apply_ssh_access).
+#
+# The controller's own SSH to its modules does NOT use the CA: each controller
+# makes its own key, serves the public half at /ssh/controller_key.pub, and
+# its modules alone accept it (from the controller's address only). A
+# CA-signed controller certificate would open every rig's modules, since every
+# rig's controller is 10.0.0.1 on its own LAN; this way stealing one
+# controller's key opens one rig. Works with or without a CA.
+#
+# Login modes (the rig's whole policy, one setting on the controller):
+#   any   -- passwords, authorized_keys and certificates (the OS default)
+#   keys  -- no passwords; authorized_keys and certificates
+#   certs -- certificates only (authorized_keys is ignored, not deleted, so
+#            switching back restores it); the controller's key still works
+SSH_SRC_DIR="/etc/saviour/ssh"
+SSHD_DIR="/etc/ssh"
+SSHD_BIN="/usr/sbin/sshd"
+SSH_CLIENT_DIR="/etc/ssh/ssh_config.d"
+SSH_PRINCIPALS="saviour-admin"
+SSH_CTL_TRUST_DIR="$SSHD_DIR/saviour_controller_keys"   # module: its controller's key, per user
+CONTROLLER_IP_FILE="/var/lib/saviour/controller_ip"   # written by the module service
+
+# staged name : installed path, in install order. The CA drop-in comes after
+# the files it names (if RevokedKeys can't be read, sshd refuses every public
+# key, authorized_keys included), and the login-mode drop-in comes last, so
+# passwords never go off before certificate trust is in place. The login-mode
+# drop-in sorts first (01-) because sshd keeps the first value it reads and
+# Imager-built Pis carry cloud-init's 50-cloud-init.conf
+# (PasswordAuthentication yes). An empty staged file means "not installed".
+# The controller-key file comes before the login-mode drop-in, which names it.
+_ssh_targets() {
+    echo "ca:$SSHD_DIR/saviour_user_ca.pub" \
+         "krl:$SSHD_DIR/saviour_revoked_keys.krl" \
+         "principals:$SSHD_DIR/auth_principals/pi" \
+         "ctlkey:$SSH_CTL_TRUST_DIR/pi" \
+         "dropin:$SSHD_DIR/sshd_config.d/50-saviour-ca.conf" \
+         "auth:$SSHD_DIR/sshd_config.d/01-saviour-auth.conf"
+}
+
+# One public key line that ssh-keygen can read (the CA, or a controller key).
+_ssh_valid_ca() {
+    [ -s "$1" ] || return 1
+    [ "$(grep -c . "$1")" = "1" ] || return 1
+    ssh-keygen -l -f "$1" >/dev/null 2>&1
+}
+
+# Empty (nothing revoked) or an OpenSSH binary KRL (ssh-keygen -k).
+_ssh_valid_krl() {
+    [ -f "$1" ] || return 1
+    [ -s "$1" ] || return 0
+    [ "$(head -c 6 "$1")" = "SSHKRL" ]
+}
+
+_ssh_valid_mode() {
+    case "$1" in any|keys|certs) return 0 ;; *) return 1 ;; esac
+}
+
+_ssh_fetch() {      # $1 url, $2 out file -> prints the HTTP code (000 = unreachable)
+    local code
+    code=$(curl -sS -m 10 -o "$2" -w '%{http_code}' "$1" 2>>"$LOG") || code="000"
+    echo "${code:-000}"
+}
+
+# The sshd lines for a login mode, $1, and whether this device trusts a
+# controller key, $2 = yes. Nothing at all for `any` with no controller key.
+# The controller's key file is added to AuthorizedKeysFile in every mode
+# (alone in `certs`), so certs-only never cuts the controller off.
+_ssh_auth_dropin() {
+    local mode="$1" ctl="${2:-}"
+    [ "$mode" = "any" ] && [ "$ctl" != "yes" ] && return 0
+    echo "# Managed by saviour-config --apply-ssh (login mode: $mode); local edits are overwritten."
+    echo "# Sorts before 50-cloud-init.conf: sshd keeps the first value it reads."
+    if [ "$mode" != "any" ]; then
+        echo "PasswordAuthentication no"
+        echo "KbdInteractiveAuthentication no"
+    fi
+    if [ "$ctl" = "yes" ]; then
+        if [ "$mode" = "certs" ]; then
+            echo "AuthorizedKeysFile $SSH_CTL_TRUST_DIR/%u"
+        else
+            echo "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 $SSH_CTL_TRUST_DIR/%u"
+        fi
+    elif [ "$mode" = "certs" ]; then
+        echo "AuthorizedKeysFile none"
+    fi
+    return 0
+}
+
+# Writes this device's desired sshd files into dir $1. Returns 0 when they're
+# staged, 2 when there's nothing to trust (no CA and no controller key: ours
+# should be removed), 1 when the source can't be reached or is invalid (leave
+# everything as it is). With no CA, the CA files are staged empty (= removed)
+# and the login mode is `any`: passwords never go off without certificates.
+_ssh_stage() {
+    local out="$1" ip base code mode="any"
+    : > "$out/ca"; : > "$out/krl"; : > "$out/ctlkey"
+    get_current_config
+    case "$CURRENT_ROLE" in
+        controller)
+            # The controller trusts no controller key: it doesn't SSH to itself.
+            [ -f "$SSH_SRC_DIR/user_ca.pub" ] || return 2
+            cp "$SSH_SRC_DIR/user_ca.pub" "$out/ca"
+            [ -f "$SSH_SRC_DIR/revoked_keys.krl" ] && cp "$SSH_SRC_DIR/revoked_keys.krl" "$out/krl"
+            [ -f "$SSH_SRC_DIR/login_mode" ] && mode=$(tr -d '[:space:]' < "$SSH_SRC_DIR/login_mode")
+            ;;
+        module)
+            ip=$(tr -d '[:space:]' 2>/dev/null < "$CONTROLLER_IP_FILE")
+            ip="${ip:-10.0.0.1}"
+            base="http://$ip:5000/ssh"
+            code=$(_ssh_fetch "$base/controller_key.pub" "$out/ctl.pub")
+            case "$code" in
+                200)
+                    _ssh_valid_ca "$out/ctl.pub" || { log "ssh: controller key is not one valid key"; return 1; }
+                    printf 'from="%s" %s\n' "$ip" "$(cat "$out/ctl.pub")" > "$out/ctlkey" ;;
+                404) ;;
+                *) log "ssh: $base/controller_key.pub unreachable (HTTP $code)"; return 1 ;;
+            esac
+            rm -f "$out/ctl.pub"
+            code=$(_ssh_fetch "$base/user_ca.pub" "$out/ca")
+            case "$code" in
+                200) ;;
+                404) : > "$out/ca" ;;
+                *) log "ssh: $base/user_ca.pub unreachable (HTTP $code)"; return 1 ;;
+            esac
+            if [ -s "$out/ca" ]; then
+                code=$(_ssh_fetch "$base/revoked_keys.krl" "$out/krl")
+                case "$code" in
+                    200) ;;
+                    404) : > "$out/krl" ;;
+                    *) log "ssh: $base/revoked_keys.krl unreachable (HTTP $code)"; return 1 ;;
+                esac
+                code=$(_ssh_fetch "$base/login_mode" "$out/mode")
+                case "$code" in
+                    200) mode=$(tr -d '[:space:]' < "$out/mode") ;;
+                    404) mode="any" ;;
+                    *) log "ssh: $base/login_mode unreachable (HTTP $code)"; return 1 ;;
+                esac
+                rm -f "$out/mode"
+            elif [ ! -s "$out/ctlkey" ]; then
+                return 2
+            fi
+            ;;
+        *) log "ssh: no role configured"; return 1 ;;
+    esac
+    _ssh_valid_mode "$mode" || { log "ssh: unknown login mode '$mode'"; return 1; }
+    if [ -s "$out/ctlkey" ]; then
+        _ssh_auth_dropin "$mode" yes > "$out/auth"
+    else
+        _ssh_auth_dropin "$mode" > "$out/auth"
+    fi
+    echo "$mode" > "$out/.mode"
+    if [ ! -s "$out/ca" ]; then
+        : > "$out/principals"; : > "$out/dropin"
+        return 0
+    fi
+    _ssh_valid_ca "$out/ca" || { log "ssh: CA public key is not one valid key"; return 1; }
+    _ssh_valid_krl "$out/krl" || { log "ssh: revocation list is not an OpenSSH KRL"; return 1; }
+    printf '%s\n' $SSH_PRINCIPALS > "$out/principals"
+    cat > "$out/dropin" <<EOF
+# Managed by saviour-config --apply-ssh; local edits are overwritten.
+# Certificate logins signed by this deployment's SSH CA
+# (plans/ssh-certificate-auth.md).
+TrustedUserCAKeys $SSHD_DIR/saviour_user_ca.pub
+RevokedKeys $SSHD_DIR/saviour_revoked_keys.krl
+AuthorizedPrincipalsFile $SSHD_DIR/auth_principals/%u
+EOF
+    return 0
+}
+
+# "CA <fp>, controller key <fp>" for what's in files $1 (CA) and $2 (an
+# authorized_keys line, or a .pub).
+_ssh_trust_summary() {
+    local ca ctl
+    ca=$(ssh-keygen -l -f "$1" 2>/dev/null | cut -d' ' -f2)
+    ctl=$(ssh-keygen -l -f "$2" 2>/dev/null | cut -d' ' -f2)
+    echo "CA ${ca:-none}, controller key ${ctl:-none}"
+}
+
+_ssh_reload() {
+    systemctl reload ssh >> "$LOG" 2>&1 || systemctl reload sshd >> "$LOG" 2>&1 || true
+}
+
+_ssh_remove_installed() {   # drop-ins first, so sshd never names a missing file
+    rm -f "$SSHD_DIR/sshd_config.d/01-saviour-auth.conf" \
+          "$SSHD_DIR/sshd_config.d/50-saviour-ca.conf" "$SSHD_DIR/saviour_user_ca.pub" \
+          "$SSHD_DIR/saviour_revoked_keys.krl" "$SSHD_DIR/auth_principals/pi" \
+          "$SSH_CTL_TRUST_DIR/pi"
+}
+
+_ssh_same() {       # staged $1 vs installed $2; an empty staged file = absent
+    if [ -s "$1" ] || [ "${3:-}" = "keep-empty" ]; then
+        cmp -s "$1" "$2"
+    else
+        [ ! -e "$2" ]
+    fi
+}
+
+# What sshd will actually do for password logins (after every drop-in).
+_ssh_effective_passwords() {
+    "$SSHD_BIN" -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}'
+}
+
+# Brings sshd's CA trust and login mode in line with this device's source (see
+# _ssh_stage). Validates with `sshd -T`/`-t` before reloading and puts the old
+# files back if the new config fails, so it can't leave sshd unable to start.
+apply_ssh_access() {
+    local tmp bak rc pair key dest mode eff summary changed=0
+    _ssh_ensure_controller_key
+    tmp=$(mktemp -d)
+    _ssh_stage "$tmp"; rc=$?
+    if [ "$rc" = 1 ]; then
+        rm -rf "$tmp"
+        echo "SSH access: source unreachable or invalid -- left unchanged (details in $LOG)."
+        return 1
+    fi
+    if [ "$rc" = 2 ]; then
+        rm -rf "$tmp"
+        if [ -e "$SSHD_DIR/sshd_config.d/50-saviour-ca.conf" ] \
+           || [ -e "$SSHD_DIR/sshd_config.d/01-saviour-auth.conf" ] \
+           || [ -e "$SSH_CTL_TRUST_DIR/pi" ]; then
+            _ssh_remove_installed
+            "$SSHD_BIN" -t >> "$LOG" 2>&1 && _ssh_reload
+            log "ssh: no CA or controller key -- removed certificate trust and login mode"
+            echo "SSH access: none configured -- certificate login removed, login mode back to the OS default."
+        else
+            echo "SSH access: none configured."
+        fi
+        return 0
+    fi
+    mode=$(cat "$tmp/.mode")
+    for pair in $(_ssh_targets); do
+        key="${pair%%:*}"; dest="${pair#*:}"
+        # With a CA, the KRL is installed even when empty (sshd needs the file).
+        if [ "$key" = krl ] && [ -s "$tmp/ca" ]; then _ssh_same "$tmp/$key" "$dest" keep-empty || changed=1
+        else _ssh_same "$tmp/$key" "$dest" || changed=1; fi
+    done
+    summary=$(_ssh_trust_summary "$tmp/ca" "$tmp/ctlkey")
+    if [ "$changed" = 0 ]; then
+        rm -rf "$tmp"
+        echo "SSH access: up to date ($summary); login mode $mode; password login $(_ssh_effective_passwords)."
+        return 0
+    fi
+    bak=$(mktemp -d)
+    for pair in $(_ssh_targets); do
+        key="${pair%%:*}"; dest="${pair#*:}"
+        [ -e "$dest" ] && cp -p "$dest" "$bak/$key"
+    done
+    mkdir -p "$SSHD_DIR/auth_principals" "$SSHD_DIR/sshd_config.d" "$SSH_CTL_TRUST_DIR"
+    for pair in $(_ssh_targets); do
+        key="${pair%%:*}"; dest="${pair#*:}"
+        if [ -s "$tmp/$key" ] || { [ "$key" = krl ] && [ -s "$tmp/ca" ]; }; then
+            install -m 644 "$tmp/$key" "$dest"
+        else
+            rm -f "$dest"
+        fi
+    done
+    if "$SSHD_BIN" -t >> "$LOG" 2>&1; then
+        _ssh_reload
+        eff=$(_ssh_effective_passwords)
+        log "ssh: trust applied ($summary), login mode $mode, password login $eff"
+        echo "SSH access: applied ($summary); login mode $mode; password login ${eff:-unknown}."
+        if [ "$mode" != "any" ] && [ "$eff" != "no" ]; then
+            echo "WARNING: login mode $mode but sshd still allows passwords -- another sshd setting wins; check 'sshd -T'." >&2
+            rc=1
+        else
+            rc=0
+        fi
+    else
+        _ssh_remove_installed
+        for key in ca krl principals ctlkey dropin auth; do
+            for pair in $(_ssh_targets); do
+                [ "${pair%%:*}" = "$key" ] && dest="${pair#*:}"
+            done
+            [ -e "$bak/$key" ] && cp -p "$bak/$key" "$dest"
+        done
+        log "ssh: new config failed sshd -t -- previous files restored"
+        echo "SSH access: the new sshd config failed 'sshd -t'; the previous one was kept." >&2
+        rc=1
+    fi
+    rm -rf "$tmp" "$bak"
+    return "$rc"
+}
+
+# Controller: ask every connected module to re-fetch the CA now (module
+# command apply_ssh_access). Modules that are offline catch up on their next
+# mend. The admin password stays on this box, passed to curl as a header file.
+push_ssh_access() {
+    local ip base hdr ids id n=0
+    ip=$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1)
+    ip="${ip:-10.0.0.1}"
+    base="http://${ip}:5000"
+    hdr=$(mktemp)
+    chmod 600 "$hdr"
+    printf 'Authorization: Bearer %s\n' "$(tr -d '\n' < /etc/saviour/admin_credentials 2>/dev/null)" > "$hdr"
+    ids=$(curl -s -m 10 -H @"$hdr" "$base/api/v1/modules" 2>>"$LOG" | python3 -c \
+        'import sys, json; print(" ".join(json.load(sys.stdin).get("modules", {})))' 2>>"$LOG")
+    for id in $ids; do
+        if curl -sf -m 10 -X POST -H @"$hdr" -H "Content-Type: application/json" \
+            -d "{\"command\": \"apply_ssh_access\", \"module_id\": \"$id\", \"params\": {\"controller_ip\": \"$ip\"}}" \
+            "$base/facade/send_command" > /dev/null 2>>"$LOG"; then
+            n=$((n + 1))
+        fi
+    done
+    rm -f "$hdr"
+    echo "Asked $n module(s) to fetch the SSH settings now; offline ones pick them up on their next mend."
+}
+
+_ssh_require_controller() {
+    get_current_config
+    if [ "$CURRENT_ROLE" != "controller" ]; then
+        echo "Only a controller holds the rig's SSH settings; modules fetch them from theirs." >&2
+        return 1
+    fi
+}
+
+# Controller: set (or with "none", clear) the deployment's CA public key or
+# revocation list, apply it here, and push it to the modules.
+_ssh_set_source() {      # $1 user_ca.pub | revoked_keys.krl, $2 file | none
+    local name="$1" src="$2"
+    _ssh_require_controller || return 1
+    if [ "$src" = "none" ]; then
+        rm -f "$SSH_SRC_DIR/$name"
+        # A KRL is tied to the CA it revokes for, and a login mode without a
+        # CA could lock everyone out, so clearing the CA clears all three.
+        [ "$name" = "user_ca.pub" ] && rm -f "$SSH_SRC_DIR/revoked_keys.krl" "$SSH_SRC_DIR/login_mode"
+    else
+        if [ "$name" = "user_ca.pub" ]; then
+            _ssh_valid_ca "$src" || { echo "$src is not a single SSH public key." >&2; return 1; }
+        else
+            _ssh_valid_krl "$src" || { echo "$src is not an OpenSSH KRL (ssh-keygen -k)." >&2; return 1; }
+        fi
+        mkdir -p "$SSH_SRC_DIR"
+        install -m 644 "$src" "$SSH_SRC_DIR/$name"
+    fi
+    log "ssh: $name set from $src"
+    apply_ssh_access || return 1
+    push_ssh_access
+}
+
+# Certificate logins accepted by this device's sshd in the last $1 days.
+_ssh_cert_logins() {
+    journalctl -u ssh --since "-${1}d" -q --no-pager -g "Accepted publickey .*CERT" 2>/dev/null
+}
+
+# Controller: set the rig's login mode, apply it here, push it to modules.
+# Turning passwords off is refused unless the CA is set and someone has
+# logged in to this controller with a certificate in the last 30 days (proof
+# that certificate login works end to end), unless forced.
+_ssh_set_login_mode() {  # $1 any|keys|certs, $2 = --force to skip the guard
+    local mode="$1" force="${2:-}"
+    _ssh_require_controller || return 1
+    _ssh_valid_mode "$mode" || { echo "Login mode must be any, keys or certs." >&2; return 1; }
+    if [ "$mode" != "any" ] && [ "$force" != "--force" ]; then
+        if [ ! -f "$SSH_SRC_DIR/user_ca.pub" ]; then
+            echo "Refused: no CA is set. Set the CA and log in with a certificate first." >&2
+            return 1
+        fi
+        if [ -z "$(_ssh_cert_logins 30)" ]; then
+            echo "Refused: nobody has logged in to this controller with a certificate in the last 30 days." >&2
+            echo "Log in with one (ssh pi@<controller>, certificate next to your key), then retry." >&2
+            return 1
+        fi
+    fi
+    mkdir -p "$SSH_SRC_DIR"
+    if [ "$mode" = "any" ]; then rm -f "$SSH_SRC_DIR/login_mode"
+    else echo "$mode" > "$SSH_SRC_DIR/login_mode"; chmod 644 "$SSH_SRC_DIR/login_mode"; fi
+    log "ssh: login mode set to $mode${force:+ ($force)}"
+    apply_ssh_access || return 1
+    push_ssh_access
+    if [ "$mode" != "any" ] && systemctl is-active --quiet wayvnc vncserver-x11-serviced 2>/dev/null; then
+        echo "Note: VNC is running and still logs in with the pi password."
+    fi
+}
+
+# ── Controller's own SSH key (its scripts' logins to its modules) ────────
+# Made here, not signed by the CA: the public half is served at
+# /ssh/controller_key.pub and only this rig's modules accept it, from this
+# controller's address (see the section header above for why). pi's and
+# root's ssh use it through an ssh_config.d drop-in.
+SSH_CTL_KEY="$SSH_SRC_DIR/controller_key"
+
+_ssh_controller_ip() {
+    local ip
+    ip=$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1)
+    echo "${ip:-10.0.0.1}"
+}
+
+# Controller only: create the key if it's missing and keep the client
+# drop-in in place. Quiet; a failure just leaves the controller without one.
+_ssh_ensure_controller_key() {
+    get_current_config
+    [ "$CURRENT_ROLE" = "controller" ] || return 0
+    mkdir -p "$SSH_SRC_DIR" "$SSH_CLIENT_DIR"
+    if [ ! -f "$SSH_CTL_KEY" ]; then
+        rm -f "$SSH_CTL_KEY.pub"
+        ssh-keygen -q -t ed25519 -N "" -C "saviour-controller@$(hostname)" -f "$SSH_CTL_KEY" \
+            >> "$LOG" 2>&1 || { log "ssh: could not create $SSH_CTL_KEY"; return 1; }
+        log "ssh: created controller key $SSH_CTL_KEY"
+    fi
+    # pi's ssh needs to read it too; ssh only rejects a key that its own
+    # user owns with loose permissions, so root can use a pi-owned 600 key.
+    chown pi:pi "$SSH_CTL_KEY" "$SSH_CTL_KEY.pub" 2>/dev/null || true
+    chmod 600 "$SSH_CTL_KEY"
+    chmod 644 "$SSH_CTL_KEY.pub"
+    # Any IdentityFile in the config stops ssh trying its default keys, so
+    # they're listed too: without them pi's own ~/.ssh/id_ed25519 was never
+    # offered and git push to GitHub failed (2026-11-05). Missing files are
+    # skipped; a heredoc never expands ~, so ssh expands it per user.
+    cat > "$SSH_CLIENT_DIR/50-saviour-controller.conf" <<EOF
+# Managed by saviour-config: the controller's own key, for its SSH to its
+# modules (plans/ssh-certificate-auth.md), plus ssh's default keys, which
+# any IdentityFile line would otherwise switch off.
+Match localuser pi,root
+    IdentityFile $SSH_CTL_KEY
+    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ecdsa
+    IdentityFile ~/.ssh/id_rsa
+EOF
+    chmod 644 "$SSH_CLIENT_DIR/50-saviour-controller.conf"
+}
+
+# Prints the controller key's public half (creating it if needed).
+ssh_controller_key() {
+    _ssh_require_controller || return 1
+    _ssh_ensure_controller_key || { echo "Could not create $SSH_CTL_KEY" >&2; return 1; }
+    cat "$SSH_CTL_KEY.pub"
+}
+
+# Replace the controller key (suspected leak, or routine): a new key here,
+# then every connected module swaps the old one out. Offline modules keep the
+# old key until they next connect or mend.
+ssh_rotate_controller_key() {
+    _ssh_require_controller || return 1
+    rm -f "$SSH_CTL_KEY" "$SSH_CTL_KEY.pub" "$SSH_CTL_KEY-cert.pub"
+    log "ssh: controller key rotated"
+    apply_ssh_access || return 1
+    echo "New controller key: $(ssh-keygen -l -f "$SSH_CTL_KEY.pub" | cut -d' ' -f2)"
+    push_ssh_access
+}
+
+# ── SSH in device setup (plans/ssh-certificate-auth.md phase 5) ──────────
+SSH_CA_PENDING=""   # a CA public key from configure_device, installed by ssh_setup_step
+
+# $1 = a pasted key or a path. Stages it in a temp file and sets
+# SSH_CA_PENDING when it's one valid public key; returns 1 otherwise.
+_ssh_stage_pending_ca() {
+    local tmp
+    tmp=$(mktemp)
+    if [ -f "$1" ]; then cp "$1" "$tmp"; else printf '%s\n' "$1" > "$tmp"; fi
+    if _ssh_valid_ca "$tmp"; then
+        SSH_CA_PENDING="$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# configure_device step: a controller with no CA yet is offered one
+# (optional; blank skips). The login mode is never offered here -- it stays
+# `any` until someone has logged in with a certificate (the mode's guard), so
+# setting up a device can't lock anyone out.
+ask_ssh_ca() {
+    [ "$DEVICE_ROLE" = "controller" ] || return 0
+    [ -f "$SSH_SRC_DIR/user_ca.pub" ] && return 0
+    local input
+    while true; do
+        input=$(wt --title "SSH certificate authority (optional)" --inputbox \
+            "\nPaste this deployment's SSH CA public key (ssh-ed25519 AAAA... comment),\nor the path to its .pub file. Leave blank to skip: it can be set\nlater under SSH access.\n\nNever the private key." \
+            15 $W) || return 1
+        [ -z "$input" ] && return 0
+        _ssh_stage_pending_ca "$input" && return 0
+        whiptail --title "Not a public key" --msgbox \
+            "\nThat isn't a single SSH public key. Try again, or leave it blank to skip." 9 $W
+    done
+}
+
+# One line for configure_device's confirmation summary.
+_ssh_setup_summary() {
+    if [ -n "$SSH_CA_PENDING" ]; then
+        echo "will trust $(ssh-keygen -l -f "$SSH_CA_PENDING" | cut -d' ' -f2)"
+    elif [ -f "$SSH_SRC_DIR/user_ca.pub" ]; then
+        echo "keeps $(ssh-keygen -l -f "$SSH_SRC_DIR/user_ca.pub" | cut -d' ' -f2)"
+    else
+        echo "none (set later under SSH access)"
+    fi
+}
+
+# run_configuration step, both roles: install a CA chosen during setup, then
+# sync sshd with this device's source. Never fatal: a module whose controller
+# isn't reachable yet keeps what it has and syncs on its first connection.
+ssh_setup_step() {
+    local out rc
+    if [ -n "$SSH_CA_PENDING" ] && [ "$DEVICE_ROLE" = "controller" ]; then
+        mkdir -p "$SSH_SRC_DIR"
+        install -m 644 "$SSH_CA_PENDING" "$SSH_SRC_DIR/user_ca.pub"
+        rm -f "$SSH_CA_PENDING"
+        SSH_CA_PENDING=""
+        log "ssh: CA set during setup"
+    fi
+    out=$(apply_ssh_access 2>&1)
+    rc=$?
+    echo "    $out"
+    log "ssh setup step: $out"
+    return "$rc"
+}
+
+# Identity refresh on a cloned controller: the clone must not share the
+# original's key (the original's modules trust it), so it starts without one
+# and makes its own on the next --apply-ssh. The CA, revocation list and
+# login mode are deployment-wide and stay.
+_ssh_forget_controller_key() {
+    rm -f "$SSH_CTL_KEY" "$SSH_CTL_KEY.pub" "$SSH_CTL_KEY-cert.pub" \
+          "$SSH_CLIENT_DIR/50-saviour-controller.conf"
+}
+
+ssh_status_text() {
+    local ca krl pw ak certs last mode ctl vnc
+    ca=$(ssh-keygen -l -f "$SSHD_DIR/saviour_user_ca.pub" 2>/dev/null | cut -d' ' -f2-)
+    if [ -s "$SSHD_DIR/saviour_revoked_keys.krl" ]; then
+        krl="set ($(date -r "$SSHD_DIR/saviour_revoked_keys.krl" '+%Y-%m-%d'))"
+    else
+        krl="empty"
+    fi
+    mode=$(sed -n 's/.*(login mode: \([a-z]*\)).*/\1/p' "$SSHD_DIR/sshd_config.d/01-saviour-auth.conf" 2>/dev/null)
+    pw=$(_ssh_effective_passwords)
+    ak=$(grep -cvE '^\s*(#|$)' /home/pi/.ssh/authorized_keys 2>/dev/null)
+    certs=$(_ssh_cert_logins 7)
+    last=$(printf '%s\n' "$certs" | tail -n1 | sed -n 's/.* ID \([^ ]*\) .*/\1/p')
+    echo "  CA trusted     : ${ca:-none (certificate login off)}"
+    echo "  Revocation list: $krl"
+    echo "  Login mode     : ${mode:-any}  (password login: ${pw:-unknown})"
+    echo "  authorized_keys: ${ak:-0} key(s) for pi"
+    echo "  Cert logins 7d : $(printf '%s' "$certs" | grep -c .)${last:+  (last: $last)}"
+    get_current_config
+    if [ "$CURRENT_ROLE" = "controller" ]; then
+        ctl=$(ssh-keygen -l -f "$SSH_CTL_KEY.pub" 2>/dev/null | cut -d' ' -f2)
+        echo "  Controller key : ${ctl:-none (made on the next sync)}"
+    else
+        ctl=$(ssh-keygen -l -f "$SSH_CTL_TRUST_DIR/pi" 2>/dev/null | cut -d' ' -f2)
+        echo "  Controller key : ${ctl:-none trusted}"
+    fi
+    if systemctl is-active --quiet wayvnc vncserver-x11-serviced 2>/dev/null; then
+        vnc="on (logs in with the pi password)"
+    else
+        vnc="off"
+    fi
+    echo "  VNC            : $vnc"
+}
+
+ssh_menu() {
+    get_current_config
+    while true; do
+        local choice status
+        status=$(ssh_status_text)
+        if [ "$CURRENT_ROLE" = "controller" ]; then
+            choice=$(wt --title "SSH access" \
+                --menu "\n$status\n\nThis controller holds the rig's SSH settings; modules fetch them." \
+                $H $W 7 \
+                "ca"     "Set the CA public key  (paste it, or a file path)" \
+                "krl"    "Set the revocation list  (file path)" \
+                "mode"   "Login mode  (any / keys / certs)" \
+                "ctl"    "Rotate the controller's own SSH key" \
+                "push"   "Push to modules now" \
+                "remove" "Remove the CA  (certificate login off)" \
+                "back"   "Back") || return
+        else
+            choice=$(wt --title "SSH access" \
+                --menu "\n$status\n\nThis module fetches its SSH settings from its controller on every mend." \
+                $H $W 2 \
+                "fetch" "Fetch from the controller now" \
+                "back"  "Back") || return
+        fi
+        local input tmp out
+        case "$choice" in
+            ca)
+                input=$(wt --title "CA public key" --inputbox \
+                    "\nPaste the CA public key (one line: ssh-ed25519 AAAA... comment),\nor give the path to the .pub file.\n\nNever the private key." \
+                    14 $W) || continue
+                tmp=$(mktemp)
+                if [ -f "$input" ]; then cp "$input" "$tmp"; else printf '%s\n' "$input" > "$tmp"; fi
+                out=$(_ssh_set_source user_ca.pub "$tmp" 2>&1)
+                rm -f "$tmp"
+                whiptail --title "CA public key" --msgbox "\n$out" 14 $W ;;
+            krl)
+                input=$(wt --title "Revocation list" --inputbox \
+                    "\nPath to the revocation list (the .krl from tools/ssh_ca.py revoke):" \
+                    10 $W) || continue
+                out=$(_ssh_set_source revoked_keys.krl "$input" 2>&1)
+                whiptail --title "Revocation list" --msgbox "\n$out" 14 $W ;;
+            mode)
+                input=$(wt --title "Login mode" --menu \
+                    "\nHow may people log in to this rig's Pis over SSH?\n\nTurning passwords off needs the CA set and a certificate login to\nthis controller in the last 30 days. Keep console access to hand." \
+                    $H $W 3 \
+                    "any"   "Passwords, keys and certificates  (OS default)" \
+                    "keys"  "No passwords: keys and certificates" \
+                    "certs" "Certificates only  (authorized_keys ignored)") || continue
+                out=$(_ssh_set_login_mode "$input" 2>&1)
+                whiptail --title "Login mode" --msgbox "\n$out" 16 $W ;;
+            ctl)
+                whiptail --title "Rotate the controller key" --yesno \
+                    "\nThis controller's own key lets it SSH to its modules (only this\nrig's, only from $(_ssh_controller_ip)). Replace it with a new one?\n\nConnected modules switch now; offline ones keep the old key\nuntil they next connect." \
+                    14 $W || continue
+                out=$(ssh_rotate_controller_key 2>&1)
+                whiptail --title "Rotate the controller key" --msgbox "\n$out" 14 $W ;;
+            push)
+                out=$(push_ssh_access 2>&1)
+                whiptail --title "Push to modules" --msgbox "\n$out" 10 $W ;;
+            remove)
+                whiptail --title "Remove the CA" --yesno \
+                    "\nStop trusting the CA here and on every module?\n\nThe login mode goes back to the OS default (passwords on)." \
+                    12 $W || continue
+                out=$(_ssh_set_source user_ca.pub none 2>&1)
+                whiptail --title "Remove the CA" --msgbox "\n$out" 12 $W ;;
+            fetch)
+                out=$(apply_ssh_access 2>&1)
+                whiptail --title "Fetch from the controller" --msgbox "\n$out" 10 $W ;;
+            back) return ;;
+        esac
+    done
+}
+
+# ── Module type change from the web UI ───────────────────────────────────────
+# The module command change_module_type (src/modules/module.py) runs
+# --prepare-module-type first, in the module's own service: it checks the type
+# and installs the new type's APT_PACKAGES *before anything changes*, so a
+# module without internet fails cleanly instead of half-way through
+# run_configuration (which installs them after rewriting the service unit).
+# Only then does the module start --set-module-type in a detached systemd
+# unit, which writes TYPE= and runs the usual --apply (stale active config
+# removed, hostname, service, dependencies, restart); detached because that
+# restart would otherwise kill it along with the service.
+_module_type_valid() {          # $1 type -> 0 if it's a module variant
+    [ -n "$1" ] && [ "$1" != "template" ] && [[ "$1" =~ ^[a-z0-9_]+$ ]] \
+        && [ -f "$DIR/src/modules/variants/$1/variant.conf" ]
+}
+
+prepare_module_type() {
+    local new="${1:-}" role cur
+    role=$(read_config_value "$CONFIG_FILE" ROLE)
+    cur=$(read_config_value "$CONFIG_FILE" TYPE)
+    [ "$role" = "module" ] || { echo "This device is not a module (ROLE=${role:-unset})" >&2; return 1; }
+    _module_type_valid "$new" || { echo "Unknown module type '$new'" >&2; return 1; }
+    [ "$new" != "$cur" ] || { echo "Already a $new module" >&2; return 1; }
+    local packages pkg missing=""
+    packages=$(read_variant_value "$DIR/src/modules/variants/$new/variant.conf" APT_PACKAGES)
+    for pkg in $packages; do
+        is_installed "$pkg" || missing="$missing $pkg"
+    done
+    if [ -n "$missing" ]; then
+        echo "Installing$missing"
+        log "prepare-module-type $new: installing$missing"
+        # shellcheck disable=SC2086  # word-split the package list on purpose
+        if ! apt-get install -y $missing >> "$LOG" 2>&1; then
+            apt-get update >> "$LOG" 2>&1 || true
+            # shellcheck disable=SC2086
+            if ! apt-get install -y $missing >> "$LOG" 2>&1; then
+                echo "Could not install$missing (no internet on this module?); nothing changed" >&2
+                return 2
+            fi
+        fi
+    fi
+    echo "Ready to become a $new module"
+}
+
+set_module_type() {
+    prepare_module_type "${1:-}" || return $?
+    sed -i "s/^TYPE=.*/TYPE=$1/" "$CONFIG_FILE"
+    log "set-module-type: TYPE=$1, applying"
+    apply_from_config
+    # Unattended (the web UI's Change type): if the new type's packages need
+    # a reboot (a kernel driver that couldn't bind, e.g. the Hailo's), do it
+    # now rather than leave a module that comes back unable to use them.
+    if [ -f /run/reboot-required ]; then
+        log "set-module-type: reboot required, rebooting"
+        systemctl reboot
+    fi
+}
+
 # ── Entry point ────────────────────────────────────────────────────────────────
 if [ "${1:-}" = "--apply" ]; then
     apply_from_config
+    exit $?
+fi
+if [ "${1:-}" = "--prepare-module-type" ]; then
+    prepare_module_type "${2:-}"
+    exit $?
+fi
+if [ "${1:-}" = "--hardware-scan" ]; then
+    hardware_scan_json
+    exit $?
+fi
+if [ "${1:-}" = "--apply-led-strips" ]; then
+    DEVICE_ROLE=$(read_config_value "$CONFIG_FILE" ROLE)
+    DEVICE_TYPE=$(read_config_value "$CONFIG_FILE" TYPE)
+    configure_ttl_led_strips
+    [ -f /run/reboot-required ] && echo "Reboot for the LED strip changes: sudo reboot"
+    exit 0
+fi
+if [ "${1:-}" = "--set-module-type" ]; then
+    set_module_type "${2:-}"
     exit $?
 fi
 
 # Install Node.js for the frontend build if it's missing (mend.sh's hook).
 if [ "${1:-}" = "--ensure-node" ]; then
     ensure_node
+    exit $?
+fi
+
+# Start the checkout owner's interactive shells in the checkout (mend.sh's hook).
+if [ "${1:-}" = "--apply-shell" ]; then
+    configure_shell_login
     exit $?
 fi
 
@@ -2243,6 +3256,16 @@ if [ "${1:-}" = "--apply-firewall" ]; then
     fi
     exit 0
 fi
+
+case "${1:-}" in
+    --apply-ssh)   apply_ssh_access; exit $? ;;
+    --set-ssh-ca)  _ssh_set_source user_ca.pub "${2:?usage: --set-ssh-ca FILE|none}"; exit $? ;;
+    --set-ssh-krl) _ssh_set_source revoked_keys.krl "${2:?usage: --set-ssh-krl FILE|none}"; exit $? ;;
+    --push-ssh)    push_ssh_access; exit $? ;;
+    --set-ssh-login-mode) _ssh_set_login_mode "${2:?usage: --set-ssh-login-mode any|keys|certs [--force]}" "${3:-}"; exit $? ;;
+    --controller-key)     ssh_controller_key; exit $? ;;
+    --rotate-controller-key) ssh_rotate_controller_key; exit $? ;;
+esac
 
 main_menu
 # whiptail/newt dialogs paint their own box without a full-screen clear, and

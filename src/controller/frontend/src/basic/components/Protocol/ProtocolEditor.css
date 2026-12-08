@@ -1,0 +1,746 @@
+/* TTL session protocol editor (Protocol tab). Theme tokens only. */
+.pe {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pe-intro {
+  margin: 0;
+  color: var(--secondary-text-color);
+  font-size: 0.88em;
+  line-height: 1.4;
+}
+
+.pe-notice {
+  padding: 8px 10px;
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+  color: var(--secondary-text-color);
+}
+
+.pe-top {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pe-top-right {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.pe-field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85em;
+}
+
+.pe-field-label {
+  color: var(--secondary-text-color);
+  font-size: 0.9em;
+}
+
+/* Controls match the config form's own (.form-field in ConfigCard.css),
+   which only styles inputs inside .form-field. */
+.pe input[type="number"],
+.pe input[type="text"],
+.pe select {
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.95em;
+  font-variant-numeric: tabular-nums;
+  /* One height for inputs and selects, so labels in a row line up. */
+  height: 28px;
+}
+.pe-top select { max-width: 18em; }
+.pe-length { padding: 4px 0; font-variant-numeric: tabular-nums; }
+.pe input:focus,
+.pe select:focus,
+.pe textarea:focus {
+  outline: none;
+  border-color: var(--accent-color);
+}
+
+/* The unit sits after the input on the same line. */
+.pe-field:has(.pe-unit) {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  column-gap: 4px;
+  align-items: end;
+}
+.pe-field:has(.pe-unit) .pe-field-label { grid-column: 1 / -1; }
+.pe-unit {
+  color: var(--secondary-text-color);
+  padding-bottom: 4px;
+}
+
+/* Buttons: the card's small outlined style (.copy-btn). */
+.pe-small,
+.pe-add {
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  font-size: 0.82em;
+  line-height: 1.3;
+}
+.pe-small:hover:not(:disabled),
+.pe-add:hover:not(:disabled) {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+.pe-add:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pe-danger { color: var(--recording-color); }
+.pe-danger:hover:not(:disabled) {
+  border-color: var(--recording-color);
+  color: var(--recording-color);
+}
+
+.pe-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-empty {
+  color: var(--secondary-text-color);
+  font-size: 0.9em;
+}
+
+.pe-step {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: color-mix(in srgb, var(--bg-color) 55%, var(--card-bg-color));
+}
+
+/* Inner steps sit on the card colour so the nesting reads. */
+.pe-repeat-body .pe-step { background: var(--card-bg-color); }
+
+.pe-step--repeat { border-left: 3px solid var(--accent-color); }
+
+.pe-step--locked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--secondary-text-color);
+  font-size: 0.9em;
+}
+
+.pe-step-main {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Pin toggles: a step drives every pressed pin at the same instants. */
+.pe-pins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 28px;
+  align-items: center;
+}
+.pe-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 13px;
+  background: var(--bg-color);
+  color: var(--secondary-text-color);
+  font-size: 0.95em;
+  cursor: pointer;
+}
+.pe-pin:hover { border-color: var(--accent-color); color: var(--text-color); }
+.pe-pin--on {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 18%, var(--bg-color));
+  color: var(--text-color);
+  font-weight: 600;
+}
+.pe-pin-gpio {
+  font-size: 0.82em;
+  font-weight: 400;
+  color: var(--secondary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+.pe-pin--bad {
+  border-color: var(--recording-color);
+  color: var(--recording-color);
+}
+
+.pe-path {
+  min-width: 2.2em;
+  align-self: center;
+  color: var(--secondary-text-color);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+}
+
+.pe-remove {
+  margin-left: auto;
+  align-self: center;
+  background: none;
+  border: none;
+  color: var(--secondary-text-color);
+  cursor: pointer;
+  font-size: 1em;
+}
+.pe-remove:hover { color: var(--recording-color); }
+
+.pe-repeat-body {
+  margin: 6px 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-add--inner { align-self: flex-start; }
+
+.pe-json textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.pe-random {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.pe-random-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pe-random-hint {
+  margin: 0;
+  color: var(--secondary-text-color);
+  font-size: 0.82em;
+  line-height: 1.4;
+}
+
+.pe-check {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Text stays in text colours; the icon carries the state. */
+.pe-summary {
+  font-size: 0.9em;
+  color: var(--text-color);
+}
+.pe-summary-icon {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 700;
+  color: var(--accent-color);
+}
+.pe-summary--bad .pe-summary-icon { color: var(--recording-color); }
+
+.pe-timeline--invalid .ptl-plot { opacity: 0.5; }
+
+.pe-msg {
+  font-size: 0.82em;
+  line-height: 1.35;
+}
+.pe-msg--error { color: var(--recording-color); }
+.pe-msg--warn { color: var(--secondary-text-color); }
+
+.pe-timeline-title {
+  font-size: 0.85em;
+  color: var(--secondary-text-color);
+  margin-bottom: 2px;
+}
+
+/* Test routine (bench run on the module). */
+.pe-test-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pe-test-start {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+  font-weight: 600;
+}
+.pe-test-start:disabled {
+  border-color: var(--border-color);
+  color: var(--secondary-text-color);
+  font-weight: 400;
+  cursor: not-allowed;
+}
+.pe-test-stop {
+  border-color: var(--recording-color);
+  color: var(--recording-color);
+  font-weight: 600;
+}
+.pe-test-stop:hover:not(:disabled) {
+  border-color: var(--recording-color);
+  color: var(--recording-color);
+}
+.pe-test-line {
+  flex: 1;
+  min-width: 14em;
+  font-size: 0.85em;
+  color: var(--secondary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+.pe-test-line--bad { color: var(--recording-color); }
+
+/* Card Protocol tab (ProtocolTab.jsx). */
+.pt-pick select { min-width: 16em; max-width: 26em; }
+.pt-designer {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+  font-weight: 600;
+}
+.pt-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.88em;
+  color: var(--secondary-text-color);
+}
+.pt-legacy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-color);
+  border-radius: 6px;
+  font-size: 0.88em;
+}
+
+/* Outputs the protocol uses: TTL lines (from Scheduled pins) and sound outputs. */
+.pe-outputs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pe-out-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pe-out-kind {
+  min-width: 7.5em;
+  font-size: 0.82em;
+  color: var(--secondary-text-color);
+}
+.pe-out-none {
+  font-size: 0.85em;
+  color: var(--secondary-text-color);
+}
+.pe-pin:disabled { cursor: default; opacity: 1; }
+
+/* Steps grouped by line, numbered per line. */
+.pe-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pe-track {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pe-track-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border-color);
+}
+.pe-track-name { font-weight: 600; }
+.pe-track-sub {
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+}
+.pe-track-flag {
+  font-size: 0.8em;
+  color: var(--warning-color, #d08a00);
+}
+.pe-track-add {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.pe-track .pe-step { margin-left: 18px; }
+
+/* A trial block: its repeat settings, then each line's steps inside. */
+.pe-block {
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-color);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pe-block-head {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pe-block-name {
+  align-self: center;
+  font-weight: 600;
+  margin-right: 4px;
+}
+.pe-block .pe-step { background: var(--card-bg-color); }
+.pe-hint-inline {
+  align-self: center;
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+}
+.pe-hint-inline--warn { color: var(--warning-color, #d08a00); }
+
+/* The step picked on the timeline, edited under it. */
+.pe-picked {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--accent-color);
+  border-radius: 6px;
+  background: var(--card-bg, transparent);
+}
+.pe-picked-head { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.35rem; }
+.pe-picked-name { font-weight: 600; }
+.pe-picked-hint { font-size: 0.82rem; opacity: 0.75; flex: 1; margin: 0; }
+.pe-picked-head .pe-remove { margin-left: auto; }
+
+/* Timeline-first: the title row carries "+ Trial block" and the help. */
+.pe-timeline-title { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.pe-timeline-help { font-size: 0.8rem; opacity: 0.65; font-weight: normal; }
+/* The step list (table / JSON), folded under the timeline. */
+.pe-list { margin-top: 0.75rem; }
+.pe-list > summary { cursor: pointer; font-weight: 600; padding: 0.3rem 0; }
+.pe-list-hint { font-weight: normal; opacity: 0.65; font-size: 0.85rem; }
+.pe-picked--block .pe-block { margin: 0; border: none; padding: 0; }
+
+/* An LED step's colour swatch. */
+.pe-color {
+  width: 2.6em;
+  height: 1.8em;
+  padding: 0;
+  border: 1px solid var(--border-color, #888);
+  border-radius: 3px;
+  background: none;
+  cursor: pointer;
+}
+
+/* Toolbar above the timeline: Hardware, duration, random times, help. */
+.pe-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.pe-hw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  text-align: left;
+}
+.pe-hw-btn:hover { border-color: var(--accent-color); }
+.pe-hw-btn--warn { border-color: var(--warning-color, #d9a441); }
+.pe-hw-icon { font-size: 1.1em; opacity: 0.75; }
+.pe-hw-text { display: flex; flex-direction: column; line-height: 1.15; }
+.pe-hw-title { font-size: 0.85em; font-weight: 600; }
+.pe-hw-sum { font-size: 0.78em; color: var(--secondary-text-color); }
+.pe-hw-flag { color: var(--warning-color, #d9a441); }
+.pe-bar-random { display: flex; align-items: flex-end; gap: 6px; }
+.pe-bar-help {
+  margin-left: auto;
+  align-self: center;
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  cursor: help;
+}
+.pe-timeline-help { cursor: help; }
+.pe-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-color);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.pe-list-tools { display: flex; gap: 6px; margin: 8px 0; }
+
+/* Hardware modal (above the designer's own overlay). */
+.modal-overlay.pe-hw-overlay { z-index: 1100; }
+.modal.pe-hw-modal {
+  max-width: 640px;
+  width: 92%;
+  max-height: 85vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pe-hw-head { display: flex; align-items: center; justify-content: space-between; }
+.pe-hw-head h3 { margin: 0; font-size: 1.05em; }
+.pe-hw-intro { margin: 0 !important; font-size: 0.85em; color: var(--secondary-text-color); }
+.pe-hw-extra {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  font-size: 0.85em;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--border-color) 18%, transparent);
+}
+.pe-hw-modal .pe-out-row { align-items: flex-start; }
+.pe-hw-modal .pe-out-kind { padding-top: 4px; }
+.pe-hw-unmet { font-size: 0.85em; border-left: 3px solid var(--warning-color, #d9a441); padding: 4px 10px; }
+.pe-hw-unmet ul { margin: 4px 0 0; padding-left: 18px; }
+.pe-hw-foot { display: flex; justify-content: flex-end; }
+.pe-hw-done { border-color: var(--accent-color); color: var(--accent-color); }
+
+/* Hardware modal: one card per module. */
+.pe-hw-modal .pe-outputs { gap: 10px; }
+.pe-hw-mod {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+.pe-hw-mod--missing { opacity: 0.7; border-style: dashed; }
+.pe-hw-mod-head { display: flex; align-items: baseline; gap: 8px; }
+.pe-hw-mod-type {
+  font-size: 0.72em;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--secondary-text-color);
+}
+.pe-hw-mod-name { font-weight: 600; font-size: 0.92em; }
+.pe-hw-mod-count { margin-left: auto; font-size: 0.78em; color: var(--secondary-text-color); }
+
+/* Steps as a vertical flow (ProtocolFlow): cards on a spine, trial blocks
+   as C-shapes around their steps. Line kinds carry a colour. */
+.pe-kind--ttl { --pe-kind: #5dba72; }
+.pe-kind--led { --pe-kind: #e0a63a; }
+.pe-kind--snd { --pe-kind: #4a90d9; }
+.pe-kind--other { --pe-kind: var(--secondary-text-color); }
+
+.pe-flow-wrap { display: flex; flex-direction: column; gap: 8px; }
+.pe-flow-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.pe-flow-title > span:first-child { font-weight: 600; }
+.pe-flow-title-hint { font-size: 0.8em; color: var(--secondary-text-color); }
+.pe-flow-tools { margin-left: auto; display: flex; gap: 6px; }
+
+.pe-flow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 18px;
+}
+.pe-flow::before {           /* the spine */
+  content: "";
+  position: absolute;
+  left: 6px; top: 10px; bottom: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--border-color) 80%, transparent);
+}
+.pe-flow-cap {
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  margin-left: -18px;
+  padding-left: 0;
+}
+.pe-flow-empty { font-size: 0.85em; color: var(--secondary-text-color); padding: 4px 0; }
+
+.pe-flow-step {
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--pe-kind);
+  border-radius: 6px;
+  background: var(--card-bg-color);
+}
+.pe-flow-step--open { box-shadow: 0 0 0 1px var(--accent-color); }
+.pe-flow-step-head,
+.pe-flow-block-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  background: none;
+  color: var(--text-color);
+  text-align: left;
+  font: inherit;
+  font-size: 0.88em;
+  cursor: pointer;
+}
+.pe-flow-time {
+  min-width: 4.5em;
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary-text-color);
+}
+.pe-flow-dot {
+  width: 8px; height: 8px; flex: none;
+  border-radius: 50%;
+  background: var(--pe-kind);
+}
+.pe-flow-line { font-weight: 600; white-space: nowrap; }
+.pe-flow-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--border-color); flex: none; }
+.pe-flow-what { color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pe-flow-chev { margin-left: auto; color: var(--secondary-text-color); }
+.pe-flow-step .pe-step { border: none; border-top: 1px dashed var(--border-color); border-radius: 0; margin: 0; }
+.pe-flow-locked { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 0.85em; }
+
+/* Trial block: a C around its steps. */
+.pe-flow-block {
+  border: 1px solid var(--border-color);
+  border-left: 6px solid var(--accent-color);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent-color) 6%, transparent);
+}
+.pe-flow-block--open { box-shadow: 0 0 0 1px var(--accent-color); }
+.pe-flow-block-head { display: flex; align-items: center; padding-right: 6px; }
+.pe-flow-block-head .pe-flow-block-title { flex: 1; min-width: 0; }
+.pe-block-fields {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
+  padding: 4px 10px 10px;
+  border-bottom: 1px dashed var(--border-color);
+}
+.pe-flow-block-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 8px 0 18px;
+}
+.pe-flow-block-foot {
+  padding: 4px 10px 6px;
+  font-size: 0.75em;
+  color: var(--secondary-text-color);
+}
+
+/* "+ Step" / "+ Trial block": quiet between items, plain at the end. */
+.pe-flow-gap { display: flex; }
+.pe-flow-add { position: relative; display: flex; gap: 6px; }
+.pe-flow-add-btn {
+  padding: 3px 10px;
+  border: 1px dashed var(--border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--secondary-text-color);
+  font-size: 0.8em;
+  cursor: pointer;
+}
+.pe-flow-add-btn:hover:not(:disabled) { border-color: var(--accent-color); color: var(--accent-color); }
+.pe-flow-add-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.pe-flow-gap:not(.pe-flow-gap--end) .pe-flow-add { opacity: 0; transition: opacity 0.12s; }
+.pe-flow-gap:hover .pe-flow-add,
+.pe-flow-gap:focus-within .pe-flow-add { opacity: 1; }
+.pe-flow-gap:not(.pe-flow-gap--end) { min-height: 6px; margin: -3px 0; }
+.pe-flow-add--compact .pe-flow-add-btn { padding: 1px 8px; }
+.pe-flow-block-body > .pe-flow-add .pe-flow-add-btn { opacity: 0.8; }
+
+.pe-flow-menu {
+  position: absolute;
+  top: 100%; left: 0;
+  z-index: 20;
+  min-width: 240px;
+  margin-top: 4px;
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg-color);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+.pe-flow-menu-group + .pe-flow-menu-group { margin-top: 6px; }
+.pe-flow-menu-title {
+  padding: 2px 6px;
+  font-size: 0.7em;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--secondary-text-color);
+}
+.pe-flow-menu-item {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-color);
+  font-size: 0.85em;
+  text-align: left;
+  cursor: pointer;
+}
+.pe-flow-menu-item:hover { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
+.pe-flow-menu-sub { margin-left: auto; font-size: 0.85em; color: var(--secondary-text-color); }
+
+/* Test routine in the toolbar; a block's Test in its card header. */
+.pe-test-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pe-test-bar .pe-test-line {
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 34em;
+}
+.pe-test-bar .pe-test-line--bad { color: var(--recording-color); }
+.pe-bar-help { margin-left: auto; }
+.pe-test-block { margin-right: 6px; padding: 2px 10px; font-size: 0.8em; }

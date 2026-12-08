@@ -49,6 +49,38 @@ in `.env.local` (gitignored).
    builders). Edit fixtures freely to reproduce a state you're working on —
    a module in fault, a full disk, a session mid-recording.
 
+## Habitat build: the simulated habitat
+
+With `VITE_VARIANT=habitat` the mock runs on the habitat simulator
+(`habitatSim/`, `plans/habitat-simulator.md`): 10 tagged rats moving
+through the 16 boxes, driving every feed from one model.
+
+- Modules: 16 `habitat_camera` (A1-D4), 4 microphone modules (A-D) with 4
+  labelled AudioMoths each, the RFID gate bus, the DMX lights.
+- Gate reads (`gate_map_hit`) are the rats' crossings; AudioMoth levels
+  follow who's in each box and the calls.
+- The dev server renders the camera streams (top-down view of each box with
+  its rats) and the microphone spectrograms (`mock-server/habitatMedia.js`,
+  hooked in by `vite.config.js`). Each stream comes from its own
+  `<name>.localhost` host, because the browser keeps only 6 connections per
+  host; open the app at `http://localhost:<port>` for that to work.
+- The model is deterministic per sim day, so the browser and the dev server
+  agree without talking. Tune it in `src/shared/habitat_sim.json` (rats,
+  nests, light schedule, dwell times, call rates, which gates are
+  unmapped / closed / faulty).
+- `__mockSocket.sim`: where every rat is now, recent crossings.
+- **Gates page: Simulated bus panel** (`habitat/pages/Gates/SimulatedBusPanel.jsx`;
+  on a real controller it drives an `rfid` module's simulated bus, here the
+  mock's). Plays the RFID bus by hand for a mapping run: click Read on the
+  antenna you "put the probe on" (a second one within 1.5 s is a double
+  read; one already in the map at another gate is caught as a duplicate).
+  Pick the probe or an animal tag (a run should ignore it), unplug an
+  antenna or swap its decoder (new serial) and scan, label the antennas
+  (`address, label`, kept in localStorage). Mock-only extras: clear the
+  saved map, back to the simulator's map, and untick "Answer prompts by
+  hand" for automatic answers. `gateMapMock.js` follows `MappingRun`
+  (gate_map.py).
+
 ## Console poking
 
 `window.__mockSocket` in mock mode:

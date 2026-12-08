@@ -49,7 +49,7 @@
   cursor: crosshair;
 }
 
-.crop-editor-modal__stage img {
+.crop-editor-modal__stage .stream-image {
   position: absolute;
   inset: 0;
   width: 100%;

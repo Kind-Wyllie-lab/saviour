@@ -1,6 +1,6 @@
 .post-process {
   width: 100%;
-  max-width: 1000px;
+  max-width: 1400px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -8,13 +8,54 @@
   padding: 8px 4px 40px;
 }
 
-.post-process h1 {
+/* Base form controls for the whole page (compose editor, ephys, NWB): the
+   app has no global input styling, so anything not skinned here rendered
+   as a bare browser control (white boxes in dark mode). :where() keeps
+   these at zero extra specificity, so each panel's own sizing rules win. */
+.post-process :where(input:not([type="checkbox"], [type="radio"], [type="color"],
+    [type="file"], [type="range"]), select, textarea) {
+  padding: 4px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+  line-height: 1.3;
+}
+.post-process :where(select) {
+  padding-right: 26px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23888'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+.post-process :where(input, select, textarea)::placeholder {
+  color: var(--secondary-text-color);
+  opacity: 0.7;
+}
+.post-process :where(input, select, textarea):focus-visible {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 30%, transparent);
+}
+.post-process :where(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--accent-color);
+  width: 15px;
+  height: 15px;
   margin: 0;
-  font-size: 1.2rem;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.post-process :where(input, select, textarea):disabled,
+.post-process :where(fieldset:disabled) :where(input, select, textarea) {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .post-process__intro {
-  margin: 0;
+  margin: -8px 0 0;
   color: var(--text-muted, #888);
   font-size: 0.88rem;
 }
@@ -109,4 +150,859 @@
   margin: 4px 0 0;
   font-size: 0.78rem;
   color: var(--text-muted, #999);
+}
+
+/* Every render, across sessions. */
+.post-process__renders {
+  margin-top: 16px;
+}
+
+.post-process__renders-toggle {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-color);
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+/* ---- Ephys panel: buttons, fields, accelerometer ------------------------ */
+
+/* .btn / .btn-secondary / .btn-link have no global style; scoped here the
+   same way the compose panel scopes its own. */
+.ephys-panel .btn,
+.ephys-panel .btn-secondary,
+.ephys-panel .btn-link {
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 0.4rem 1rem;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.ephys-panel .btn {
+  border: none;
+  background-color: var(--accent-color, #3f7cac);
+  color: #fff;
+}
+.ephys-panel .btn:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--accent-color, #3f7cac) 82%, #000);
+}
+.ephys-panel .btn-secondary {
+  background: none;
+  color: var(--text-color);
+  border: 1px solid var(--border-color, #bbb);
+}
+.ephys-panel .btn-secondary:hover:not(:disabled) {
+  color: var(--accent-color, #4a90d9);
+  border-color: var(--accent-color, #4a90d9);
+}
+.ephys-panel .btn-link {
+  background: none;
+  border: none;
+  color: var(--accent-color, #4a90d9);
+  padding: 0.4rem 0.2rem;
+}
+.ephys-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ephys-panel__run {
+  flex-wrap: wrap;
+}
+.ephys-panel__field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-width: 0;
+}
+.ephys-panel__field select {
+  max-width: min(520px, 70vw);
+  font-weight: 400;
+}
+.ephys-panel__model {
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
+}
+.ephys-panel__warnings {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: var(--secondary-text-color);
+}
+
+.ephys-accel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border-color);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+.ephys-accel h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.ephys-accel__result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ephys-accel__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 6px 18px;
+  margin: 0;
+  font-size: 0.82rem;
+}
+.ephys-accel__facts dt {
+  color: var(--secondary-text-color);
+  font-size: 0.75rem;
+}
+.ephys-accel__facts dd {
+  margin: 0;
+}
+
+/* Chart series colours: categorical slots 1-6, stepped separately for the
+   dark surface (validated palette, not an automatic flip). */
+.accel-chart {
+  --viz-1: #2a78d6;
+  --viz-2: #eb6834;
+  --viz-3: #1baf7a;
+  --viz-4: #eda100;
+  --viz-5: #e87ba4;
+  --viz-6: #008300;
+  position: relative;
+  width: 100%;
+  font-size: 0.75rem;
+  user-select: none;
+}
+body.dark-mode .accel-chart {
+  --viz-1: #3987e5;
+  --viz-2: #d95926;
+  --viz-3: #199e70;
+  --viz-4: #c98500;
+  --viz-5: #d55181;
+  --viz-6: #008300;
+}
+.accel-chart svg {
+  display: block;
+  overflow: visible;
+}
+.accel-chart__legend {
+  position: absolute;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  height: 18px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.accel-chart__title {
+  font-weight: 600;
+  color: var(--text-color);
+}
+.accel-chart__key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--secondary-text-color);
+}
+.accel-chart__key i,
+.accel-chart__tip-row i {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+.accel-chart__grid {
+  stroke: var(--border-color);
+  stroke-width: 1;
+}
+.accel-chart__zero {
+  stroke: var(--secondary-text-color);
+  stroke-width: 1;
+  opacity: 0.6;
+}
+.accel-chart__tick {
+  fill: var(--secondary-text-color);
+  font-size: 11px;
+}
+.accel-chart__cursor {
+  stroke: var(--text-color);
+  stroke-width: 1;
+  opacity: 0.5;
+}
+.accel-chart__dot {
+  stroke: var(--card-bg-color);
+  stroke-width: 2;
+}
+.accel-chart__tip {
+  position: absolute;
+  top: 20px;
+  min-width: 170px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  pointer-events: none;
+  z-index: 2;
+}
+.accel-chart__tip-time {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.accel-chart__tip-time span {
+  font-weight: 400;
+  color: var(--secondary-text-color);
+}
+.accel-chart__tip-row {
+  display: grid;
+  grid-template-columns: 12px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+.accel-chart__tip-row span {
+  color: var(--secondary-text-color);
+}
+.accel-chart__tip-row b {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.accel-chart__axis-label {
+  text-align: center;
+  color: var(--secondary-text-color);
+  margin-top: 2px;
+}
+.ephys-panel__stage {
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
+}
+.ephys-panel__stage--running,
+.ephys-panel__stage--queued {
+  color: var(--accent-color, #4a90d9);
+}
+.ephys-panel__stage--done {
+  color: var(--success-color, #2e7d32);
+}
+.ephys-panel__stage--error {
+  color: var(--error-color, #c62828);
+}
+
+/* ---- NWB export panel ---------------------------------------------------- */
+.nwb-panel .nwb-install p {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+}
+.nwb-existing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+}
+.nwb-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px 14px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 12px 12px;
+}
+.nwb-form legend {
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 4px;
+  color: var(--text-color);
+}
+.nwb-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--secondary-text-color);
+}
+.nwb-form label > :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+.nwb-form__wide {
+  grid-column: 1 / -1;
+}
+.nwb-form label.nwb-form--bad {
+  color: var(--error-color, #c62828);
+}
+.nwb-form--bad input,
+.nwb-form--bad input:focus-visible {
+  border-color: var(--error-color, #c62828);
+}
+.nwb-form--include {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.nwb-form .nwb-check {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--text-color);
+  font-size: 0.85rem;
+  font-weight: 400;
+  cursor: pointer;
+}
+.nwb-check__hint {
+  color: var(--secondary-text-color);
+  font-size: 0.78rem;
+}
+.nwb-job {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+.nwb-job__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.nwb-job__stage {
+  flex: 1;
+  color: var(--text-muted, #888);
+}
+.nwb-job__done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nwb-job__ok { color: var(--success-color, #2e7d32); }
+.nwb-job__warn { color: var(--warning-color, #b26a00); }
+.nwb-job__log {
+  max-height: 220px;
+  overflow: auto;
+  font-size: 0.72rem;
+  background: color-mix(in srgb, var(--border-color, #ccc) 20%, transparent);
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* ---- Compose: Simple / Advanced ------------------------------------------ */
+.compose-mode {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.compose-mode__btn {
+  padding: 5px 14px;
+  border: none;
+  background: var(--bg-color);
+  color: var(--secondary-text-color);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.compose-mode__btn + .compose-mode__btn {
+  border-left: 1px solid var(--border-color);
+}
+.compose-mode__btn.is-active {
+  background: var(--accent-color);
+  color: #fff;
+  font-weight: 600;
+}
+.compose-simple {
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 800px) {
+  .compose-simple { grid-template-columns: minmax(0, 1fr); }
+}
+.compose-simple__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.compose-simple__row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.compose-simple__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--secondary-text-color);
+}
+.compose-simple__row > select {
+  width: 100%;
+}
+.compose-simple__choices {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.compose-simple__check {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+.compose-simple__preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.compose-simple__preview .compose-editor__full:not(:fullscreen) {
+  display: block;
+}
+.compose-simple__preview .compose-editor__full:not(:fullscreen) .stream-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: #000;
+}
+/* Inline notes: what a tool still needs, or what it leaves out. */
+.post-process__note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--secondary-text-color);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  color: var(--text-color);
+}
+.post-process__note--warn {
+  border-left-color: var(--warning-color, #b26a00);
+}
+.post-process__note .btn {
+  margin-left: auto;
+}
+
+/* Simple compose: per-microphone Audio / Spectrogram toggles */
+.compose-mics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.compose-mic {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.compose-mic__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.88rem;
+}
+.compose-mic__toggles {
+  display: inline-flex;
+  gap: 6px;
+}
+.compose-chip {
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-color);
+  color: var(--secondary-text-color);
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.compose-chip:hover:not(:disabled) {
+  border-color: var(--accent-color);
+  color: var(--text-color);
+}
+.compose-chip.is-on {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  color: var(--text-color);
+  font-weight: 600;
+}
+.compose-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.compose-chip:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+/* ---- Jobs list + New job modal (plans/post-process-page-layout.md) ------- */
+.pp-jobs-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pp-jobs-card__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.pp-jobs-card__head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.pp-jobs-card__hint {
+  flex: 1 1 260px;
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
+}
+.pp-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pp-job {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.pp-job__kind {
+  margin-top: 8px;
+  padding: 2px 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--secondary-text-color);
+}
+.pp-job__kind--video { border-color: color-mix(in srgb, var(--accent-color) 60%, transparent); }
+.pp-job__kind--nwb { border-color: color-mix(in srgb, var(--success-color, #2e7d32) 60%, transparent); }
+.pp-job__kind--ephys { border-color: color-mix(in srgb, var(--warning-color, #b26a00) 60%, transparent); }
+.pp-job__row {
+  min-width: 0;
+}
+.pp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 12px;
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  color: var(--secondary-text-color);
+}
+.pp-empty p {
+  margin: 0;
+}
+
+.pp-modal-overlay {
+  padding: 16px;
+}
+.pp-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 32px);
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.pp-modal--wide {
+  width: min(1400px, 100%);
+}
+.pp-modal__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+.pp-modal__head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.pp-modal__session {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
+}
+.pp-modal__close {
+  border: none;
+  background: none;
+  color: var(--secondary-text-color);
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.pp-modal__close:hover { color: var(--text-color); }
+.pp-modal__body {
+  padding: 16px;
+  overflow: auto;
+}
+.pp-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.pp-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  min-height: 150px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pp-tile:hover:not(:disabled) {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color) inset;
+}
+.pp-tile:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+.pp-tile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.pp-tile--muted .pp-tile__title {
+  color: var(--secondary-text-color);
+}
+.pp-tile__title {
+  font-weight: 600;
+  font-size: 1rem;
+}
+.pp-tile__blurb {
+  font-size: 0.85rem;
+  color: var(--secondary-text-color);
+}
+.pp-tile__badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning-color, #b26a00) 18%, transparent);
+  font-size: 0.75rem;
+}
+.pp-tile__meta {
+  margin-top: auto;
+  font-size: 0.78rem;
+  color: var(--secondary-text-color);
+}
+
+/* ---- Buttons: the jobs list and the New job modal ------------------------ */
+/* .btn / .btn-small / .btn-secondary / .btn-link have no global style; the
+   compose and ephys panels scope their own. The Jobs card and the modal
+   (rendered into document.body, so outside .post-process) need the same
+   set. Order matters: .btn-small after .btn, so "btn btn-small" is the
+   small outline button. */
+.post-process :is(.btn, .btn-small, .btn-secondary, .btn-link),
+.pp-modal :is(.btn, .btn-small, .btn-secondary, .btn-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0.4rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.post-process .btn,
+.pp-modal .btn {
+  background-color: var(--accent-color, #3f7cac);
+  color: #fff;
+}
+.post-process .btn:hover:not(:disabled),
+.pp-modal .btn:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--accent-color, #3f7cac) 82%, #000);
+}
+.post-process .btn-secondary,
+.pp-modal .btn-secondary {
+  background: none;
+  color: var(--text-color);
+  border-color: var(--border-color);
+}
+.post-process .btn-small,
+.pp-modal .btn-small {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.78rem;
+  background: none;
+  color: var(--secondary-text-color);
+  border-color: var(--border-color);
+}
+.post-process :is(.btn-secondary, .btn-small):hover:not(:disabled),
+.pp-modal :is(.btn-secondary, .btn-small):hover:not(:disabled) {
+  color: var(--accent-color, #4a90d9);
+  border-color: var(--accent-color, #4a90d9);
+}
+.post-process .btn-link,
+.pp-modal .btn-link {
+  padding: 0.4rem 0.2rem;
+  background: none;
+  border: none;
+  color: var(--accent-color, #4a90d9);
+}
+.post-process .btn-link:hover:not(:disabled),
+.pp-modal .btn-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.post-process .btn.btn-danger,
+.pp-modal .btn.btn-danger {
+  background: var(--error-color, #c62828);
+  border-color: var(--error-color, #c62828);
+  color: #fff;
+}
+.post-process .btn.btn-danger:hover:not(:disabled),
+.pp-modal .btn.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error-color, #c62828) 82%, #000);
+  color: #fff;
+}
+.post-process :is(.btn, .btn-small, .btn-secondary, .btn-link):focus-visible,
+.pp-modal :is(.btn, .btn-small, .btn-secondary, .btn-link):focus-visible {
+  outline: 2px solid var(--accent-color, #4a90d9);
+  outline-offset: 2px;
+}
+.post-process :is(.btn, .btn-small, .btn-secondary, .btn-link):disabled,
+.pp-modal :is(.btn, .btn-small, .btn-secondary, .btn-link):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* "+ New job": the page's main action. */
+.pp-jobs-card__head > .btn,
+.pp-empty > .btn {
+  padding: 0.5rem 1.2rem;
+  font-size: 0.9rem;
+}
+/* Row actions sit together and wrap on narrow screens. */
+.pp-jobs .compose-job__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+.pp-jobs .compose-job__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+/* ---- DANDI check (DandiReport) ------------------------------------------ */
+.dandi {
+  margin-top: 8px;
+  font-size: 0.82rem;
+}
+.dandi__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.dandi__badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  font-weight: 600;
+  font-size: 0.78rem;
+  color: var(--secondary-text-color);
+}
+.dandi__badge--ok {
+  color: var(--success-color, #2e7d32);
+  border-color: color-mix(in srgb, var(--success-color, #2e7d32) 60%, transparent);
+  background: color-mix(in srgb, var(--success-color, #2e7d32) 10%, transparent);
+}
+.dandi__badge--bad {
+  color: var(--error-color, #c62828);
+  border-color: color-mix(in srgb, var(--error-color, #c62828) 60%, transparent);
+  background: color-mix(in srgb, var(--error-color, #c62828) 8%, transparent);
+}
+.dandi__badge--warn {
+  color: var(--warning-color, #b26a00);
+  border-color: color-mix(in srgb, var(--warning-color, #b26a00) 60%, transparent);
+}
+.dandi__error {
+  margin-top: 6px;
+  color: var(--error-color, #c62828);
+}
+.dandi__details {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dandi__group-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.dandi__group--block .dandi__group-title { color: var(--error-color, #c62828); }
+.dandi__group ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.dandi__group li {
+  margin: 2px 0;
+}
+.dandi__where {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--secondary-text-color);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.dandi__foot {
+  font-size: 0.75rem;
+  color: var(--secondary-text-color);
+}
+.nwb-existing .dandi {
+  flex-basis: 100%;
+}
+.nwb-form__req {
+  margin-left: 6px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--secondary-text-color);
 }

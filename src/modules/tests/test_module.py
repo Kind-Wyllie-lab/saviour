@@ -190,3 +190,162 @@ def test_run_mend_already_running_is_a_clear_error():
     ack = inst.communication.send_status.call_args[0][0]
     assert ack["result"] == "error"
     assert "already running" in ack["output"]
+
+
+# ---------------------------------------------------------------------------
+# change_module_type -- the web UI's "Change type" action
+# ---------------------------------------------------------------------------
+
+def _retype_instance():
+    inst = _mend_instance()
+    inst.module_type = "camera"
+    inst.is_recording = False
+    inst.generate_module_id = lambda t: f"{t}_2904"
+    return inst
+
+
+def _retype(inst, *procs, new_type="rfid"):
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.subprocess.run", side_effect=list(procs)) as run:
+        ret = inst.change_module_type(new_type=new_type)
+    calls = [c[0][0] for c in run.call_args_list]
+    acks = [c[0][0] for c in inst.communication.send_status.call_args_list]
+    return ret, calls, acks
+
+
+def test_change_module_type_prepares_then_runs_detached():
+    ok = MagicMock(returncode=0, stdout="Ready", stderr="")
+    ret, calls, acks = _retype(_retype_instance(), ok, ok)
+    assert ret["result"] == "started"
+    assert calls[0][-2:] == ["--prepare-module-type", "rfid"]
+    assert calls[1][:3] == ["sudo", "systemd-run", "--unit=saviour-retype"]
+    assert calls[1][-2:] == ["--set-module-type", "rfid"]
+    assert acks[-1]["result"] == "success"
+    assert acks[-1]["new_module_id"] == "rfid_2904"
+
+
+def test_change_module_type_stops_when_prepare_fails():
+    """No internet for the new type's packages: nothing changes."""
+    bad = MagicMock(returncode=2, stdout="", stderr="Could not install x; nothing changed")
+    _ret, calls, acks = _retype(_retype_instance(), bad)
+    assert len(calls) == 1
+    assert acks[-1]["result"] == "error" and "nothing changed" in acks[-1]["output"]
+
+
+def test_change_module_type_refuses_while_the_recording_component_records():
+    """Camera/mic modules leave Module.is_recording False mid-session."""
+    inst = _retype_instance()
+    inst.recording = MagicMock(is_recording=True)
+    ret, calls, _ = _retype(inst)
+    assert ret["result"] == "error" and calls == []
+
+
+def test_change_module_type_refuses_while_recording_or_same_type():
+    inst = _retype_instance()
+    inst.is_recording = True
+    ret, calls, _ = _retype(inst)
+    assert ret["result"] == "error" and calls == []
+    ret, calls, _ = _retype(_retype_instance(), new_type="camera")
+    assert ret["result"] == "error" and "Already" in ret["output"] and calls == []
+
+
+def _scan(proc):
+    inst = _retype_instance()
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.subprocess.run", side_effect=[proc]) as run:
+        ret = inst.scan_hardware()
+    return ret, run.call_args[0][0], inst.communication.send_status.call_args[0][0]
+
+
+def test_scan_hardware_relays_saviour_config_json():
+    out = ('log noise\n{"items": [{"label": "AudioMoth", "value": "2 connected", '
+           '"present": true, "system": false}], "suggested": ["microphone"]}\n')
+    ret, argv, ack = _scan(MagicMock(returncode=0, stdout=out, stderr=""))
+    assert ret["result"] == "started"
+    assert argv == ["sudo", "/usr/local/bin/saviour-config", "--hardware-scan"]
+    assert ack["command"] == "scan_hardware" and ack["result"] == "success"
+    assert ack["suggested"] == ["microphone"] and ack["current_type"] == "camera"
+    assert ack["items"][0]["value"] == "2 connected"
+
+
+def test_scan_hardware_reports_an_old_saviour_config_as_an_error():
+    """A saviour-config without --hardware-scan opens its TUI and prints no JSON."""
+    ret, _argv, ack = _scan(MagicMock(returncode=1, stdout="", stderr="whiptail"))
+    assert ret["result"] == "started"
+    assert ack["result"] == "error" and "hardware scan failed" in ack["output"]
+
+
+# ---------------------------------------------------------------------------
+# apply_ssh_access -- controller-pushed SSH CA refresh
+# ---------------------------------------------------------------------------
+
+def test_apply_ssh_access_records_controller_and_runs_saviour_config(tmp_path):
+    inst = _mend_instance()
+    ip_file = tmp_path / "lib" / "controller_ip"
+    proc = MagicMock(returncode=0, stdout="SSH CA: applied (SHA256:x).", stderr="")
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.CONTROLLER_IP_FILE", str(ip_file)), \
+         patch("src.modules.module.subprocess.run", return_value=proc) as run:
+        ret = inst.apply_ssh_access(controller_ip="10.0.5.1")
+    assert ret["result"] == "started"
+    assert ip_file.read_text() == "10.0.5.1\n"
+    assert run.call_args[0][0] == ["sudo", "/usr/local/bin/saviour-config", "--apply-ssh"]
+    ack = inst.communication.send_status.call_args[0][0]
+    assert ack["command"] == "apply_ssh_access" and ack["result"] == "success"
+    assert "applied" in ack["output"]
+
+
+def test_apply_ssh_access_failure_is_reported():
+    inst = _mend_instance()
+    proc = MagicMock(returncode=1, stdout="SSH CA: source unreachable", stderr="")
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.subprocess.run", return_value=proc):
+        inst.apply_ssh_access()
+    assert inst.communication.send_status.call_args[0][0]["result"] == "error"
+
+
+def test_connecting_to_a_controller_syncs_ssh_settings():
+    """Phase 5: every connection fetches the controller's SSH settings, so a
+    new module (or one whose controller just set a CA) needs no push."""
+    inst = _mend_instance()
+    proc = MagicMock(returncode=0, stdout="SSH CA: up to date", stderr="")
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.time.sleep"), \
+         patch("src.modules.module.subprocess.run", return_value=proc) as run:
+        inst._sync_ssh_access_soon()
+    assert run.call_args[0][0] == ["sudo", "/usr/local/bin/saviour-config", "--apply-ssh"]
+    assert run.call_count == 1                       # success: no retry
+
+
+def test_ssh_sync_retries_while_the_controller_web_server_starts():
+    """Desk fleet 2026-10-16: modules connected over ZMQ 0.5 s before the
+    controller's web server served, so the first fetch failed."""
+    inst = _mend_instance()
+    down = MagicMock(returncode=1, stdout="SSH CA: source unreachable", stderr="")
+    up = MagicMock(returncode=0, stdout="SSH CA: up to date", stderr="")
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.time.sleep") as sleep, \
+         patch("src.modules.module.subprocess.run", side_effect=[down, up]) as run:
+        inst._sync_ssh_access_soon()
+    assert run.call_count == 2
+    assert sleep.call_args_list[0].args == (3,)
+    inst.logger.warning.assert_not_called()          # a retried failure isn't a warning
+
+
+def test_ssh_sync_gives_up_with_a_warning():
+    inst = _mend_instance()
+    down = MagicMock(returncode=1, stdout="SSH CA: source unreachable", stderr="")
+    with patch("threading.Thread", _RunSyncThread), \
+         patch("src.modules.module.time.sleep"), \
+         patch("src.modules.module.subprocess.run", return_value=down) as run:
+        inst._sync_ssh_access_soon()
+    assert run.call_count == 3
+    inst.logger.warning.assert_called_once()
+
+
+def test_connect_path_calls_the_ssh_sync():
+    import inspect
+
+    from src.modules.module import Module
+    src = inspect.getsource(Module._when_controller_discovered_inner)
+    assert src.index("_remember_controller_ip") < src.index("_sync_ssh_access_soon()")

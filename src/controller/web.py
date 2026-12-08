@@ -12,6 +12,7 @@ Created: ?
 """
 
 
+import contextlib
 import csv
 import hashlib
 import hmac
@@ -19,6 +20,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -41,11 +43,16 @@ from flask import (
 )
 from flask_socketio import SocketIO
 
-from src.controller import compose, framesync_check, rest_api
+from src.controller import compose, framesync_check, rest_api, shutdown_wait
 from src.controller import system_update as su
 from src.controller.config import Config
 from src.controller.dashboard_views import DashboardViewStore, ViewError
+from src.controller.fonts import MAX_UPLOAD_BYTES as FONT_MAX_UPLOAD_BYTES
+from src.controller.fonts import MIME_BY_EXT as FONT_MIME_BY_EXT
+from src.controller.fonts import FontError, FontStore
+from src.controller.storage_forecast import fill_forecast
 from src.controller.themes import ThemeError, ThemeStore
+from src.shared import timestamps
 from src.shared.cifs import cifs_mount_cmd, unmount
 from src.shared.data_rate import (
     bytes_per_s_to_mb_per_min,
@@ -111,6 +118,36 @@ def _journalctl(args: list, timeout: int = 20) -> str:
         return f"journalctl {' '.join(args)} failed: {e}"
 
 
+MODULE_VARIANTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "..", "modules", "variants")
+
+
+def list_module_types(variants_dir: str = MODULE_VARIANTS_DIR) -> list[dict]:
+    """[{type, name, description}] for every module variant with a
+    variant.conf (what saviour-config offers), template excluded."""
+    out = []
+    try:
+        entries = sorted(os.listdir(variants_dir))
+    except OSError:
+        return out
+    for slug in entries:
+        conf = os.path.join(variants_dir, slug, "variant.conf")
+        if slug == "template" or not os.path.isfile(conf):
+            continue
+        values = {}
+        try:
+            with open(conf) as f:
+                for line in f:
+                    key, sep, value = line.strip().partition("=")
+                    if sep and key in ("NAME", "DESCRIPTION"):
+                        values[key] = value.strip().strip('"')
+        except OSError:
+            continue
+        out.append({"type": slug, "name": values.get("NAME", slug),
+                    "description": values.get("DESCRIPTION", "")})
+    return out
+
+
 def _filter_private_keys(d: dict) -> dict:
     """Return a deep copy of *d* with all keys starting with '_' removed.
 
@@ -166,6 +203,10 @@ def _prune_dir_backups(backup_dir: str, keep: int) -> list[str]:
 # controller or its controller type changes; removed by the web UI once the
 # operator has completed first-run setup (name / location / variant confirm).
 _FIRST_RUN_SENTINEL = "/var/lib/saviour/first_run"
+# The web UI admin password a new controller starts with (saviour-config
+# writes it too when its first-time prompt is left blank). Documented, like a
+# Pi image's default login; change it from the account menu or saviour-config.
+DEFAULT_ADMIN_PASSWORD = "saviour"
 _PROVISION_CONFIG = "/etc/saviour/config"
 
 
@@ -209,6 +250,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
     # via the config-sync socket events, and a credential has no business
     # sitting somewhere "get_controller_config" could ever echo back.
     _ADMIN_CREDENTIALS_FILE = "/etc/saviour/admin_credentials"
+    # The deployment's SSH CA public key + revocation list, and this
+    # controller's own SSH public key (for its SSH to its modules), set with
+    # saviour-config on the controller; modules fetch them from /ssh/<file>.
+    # Only these names: the controller's private key sits in the same dir.
+    _SSH_TRUST_DIR = "/etc/saviour/ssh"
+    _SSH_TRUST_FILES = {"user_ca.pub": "text/plain",
+                        "revoked_keys.krl": "application/octet-stream",
+                        "login_mode": "text/plain",
+                        "controller_key.pub": "text/plain"}
 
     # Named API tokens for external programs (pyControl etc.) hitting
     # /api/v1 -- an alternative to handing out the web-UI admin password,
@@ -238,6 +288,14 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         # into every controller_config_response as frontend.custom_themes.
         self.theme_store = ThemeStore(
             os.path.join(os.path.dirname(self.config.active_config_path), "themes"),
+            logger=self.logger,
+        )
+
+        # Operator-added fonts (uploaded by a browser, served from /fonts/ so
+        # browsers without internet get them). Injected into every
+        # controller_config_response as frontend.custom_fonts.
+        self.font_store = FontStore(
+            os.path.join(os.path.dirname(self.config.active_config_path), "fonts"),
             logger=self.logger,
         )
 
@@ -314,6 +372,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         # (ts, fleet_mb_per_min, {module_id: mb_per_min}) — the per-module dict
         # only holds modules recording at that sample, so it stays small.
         self._data_rate_history: deque = deque()
+        self._load_storage_history()
         self._nas_monitor_stop = threading.Event()
 
         # Running flag
@@ -334,6 +393,9 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         self._upload_chunks: dict = {}
         self._upload_meta: dict = {}
         self._upload_lock = threading.Lock()
+        # Chunked HEF upload for one module (apa_camera's tracking model);
+        # shares _upload_lock with the update upload.
+        self._hef_upload: dict = {}
 
         # Bug report state
         self._diag_pending: dict = {}   # module_id → {'event': Event, 'data': None}
@@ -348,6 +410,21 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         # handle_connect below).
         self._authenticated_sids: set = set()
         self._auth_lock = threading.Lock()
+        # Every connected browser tab (by request.sid, guest or admin) ->
+        # {"ip", "via_proxy", "since"}, guarded by _auth_lock. Broadcast as
+        # clients_update so each UI can show who else is connected and warn
+        # before a risky action while another admin is (see _clients_payload).
+        self._clients: dict = {}
+
+        # Callables (module_id, status) that see every module status before
+        # the dispatch below, including the types it handles itself
+        # (rfid_read, cmd_ack, ...). For a rig variant that needs those as
+        # well as the web UI does (habitat gate mapping). Observers only:
+        # their return value and exceptions don't affect dispatch.
+        self.module_status_listeners: list = []
+        # new module id -> old id, for a module changing type (forget the
+        # old one when the new one first reports).
+        self._pending_retypes: dict[str, str] = {}
 
         # Short-lived tokens authorizing a plain browser GET (session file/
         # zip downloads) -- a Socket.IO connection being in
@@ -428,10 +505,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
 
 
     def _get_or_create_admin_password(self) -> str:
-        """Return the shared admin password, generating one on first use.
-        Single shared credential (no per-user accounts) -- proportionate to
-        a closed single-lab network; gates mutating/destructive actions
-        while read-only status stays open to any guest connection."""
+        """Return the shared admin password, writing the documented default
+        (DEFAULT_ADMIN_PASSWORD) on first use, like a Pi image's default
+        login. Single shared credential (no per-user accounts) --
+        proportionate to a closed single-lab network (LAN access is the
+        trust boundary); gates mutating/destructive actions so an operator
+        can't break a run by accident, while read-only status stays open to
+        any guest connection. Rigs set up before the default keep their
+        random password. The Controller Config card notes when the default
+        is still in use (_admin_password_is_default)."""
         try:
             with open(self._ADMIN_CREDENTIALS_FILE) as f:
                 password = f.read().strip()
@@ -439,14 +521,19 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     return password
         except FileNotFoundError:
             pass
-        password = secrets.token_hex(16)
+        password = DEFAULT_ADMIN_PASSWORD
         self._write_admin_password(password)
         self.logger.warning(
-            f"Generated new admin password at {self._ADMIN_CREDENTIALS_FILE} -- "
-            f"required to log in and perform any mutating/destructive action. "
-            f"Run `sudo cat {self._ADMIN_CREDENTIALS_FILE}` to retrieve it."
+            f"Wrote the default admin password to {self._ADMIN_CREDENTIALS_FILE} "
+            f"-- change it from the web UI (account menu) or saviour-config."
         )
         return password
+
+
+    def _admin_password_is_default(self) -> bool:
+        """True while the admin password is still DEFAULT_ADMIN_PASSWORD."""
+        return hmac.compare_digest(self._get_or_create_admin_password(),
+                                   DEFAULT_ADMIN_PASSWORD)
 
 
     def _check_admin_password(self, password) -> bool:
@@ -591,13 +678,45 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         return request.sid in self._authenticated_sids
 
 
+    @staticmethod
+    def _client_address() -> tuple[str, bool]:
+        """(address, via_proxy) of the current request. Behind a reverse
+        proxy (e.g. ``tailscale serve``) remote_addr is the proxy itself, so
+        prefer the first X-Forwarded-For hop. Display only: LAN clients are
+        trusted (see the threat model), so a spoofed header doesn't matter."""
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip(), True
+        return request.remote_addr or "unknown", False
+
+    @staticmethod
+    def _client_id(sid: str) -> str:
+        """A stable public id for a connection. Not the sid itself, which
+        _authenticated_sids is keyed on."""
+        return hashlib.sha256(sid.encode()).hexdigest()[:12]
+
+    def _clients_payload(self) -> dict:
+        with self._auth_lock:
+            clients = [
+                {"id": self._client_id(sid), "ip": c["ip"],
+                 "via_proxy": c["via_proxy"], "since": c["since"],
+                 "admin": sid in self._authenticated_sids}
+                for sid, c in self._clients.items()]
+        return {"clients": clients}
+
+    def _broadcast_clients(self) -> None:
+        self.socketio.emit("clients_update", self._clients_payload())
+
     def _controller_config_payload(self) -> dict:
-        """facade.get_config() with frontend.custom_themes populated from the
-        on-disk ThemeStore -- the frontend treats that list as part of the
-        config, but it's never persisted to active_config.json (see
-        handle_save_controller_config, which strips it back out)."""
+        """facade.get_config() with frontend.custom_themes and
+        frontend.custom_fonts populated from the on-disk ThemeStore and
+        FontStore -- the frontend treats both lists as part of the config,
+        but they're never persisted to active_config.json (see
+        handle_save_controller_config, which strips them back out)."""
         config = self.facade.get_config()
-        config.setdefault("frontend", {})["custom_themes"] = self.theme_store.list()
+        frontend = config.setdefault("frontend", {})
+        frontend["custom_themes"] = self.theme_store.list()
+        frontend["custom_fonts"] = self.font_store.list()
         return config
 
 
@@ -621,11 +740,33 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         ids = candidates if candidates is not None else list(self.facade.get_modules().keys())
         return [mid for mid in ids if self.facade.is_module_recording(mid)]
 
+    # Module types whose settings stay editable while they record: the DMX
+    # lighting schedule runs the animals' day whatever is recording, and the
+    # module logs each change in its session lighting CSV.
+    CONFIG_EDITABLE_WHILE_RECORDING = frozenset({"dmx_lighting"})
+    # dmx_lighting commands whose reply carries the lighting state.
+    LIGHTING_COMMANDS = frozenset({"get_lighting_state", "set_override", "blackout",
+                                   "test_strip", "clear_override"})
+
+    def _config_locked_module_ids(self, candidates=None) -> list:
+        """The recording modules among *candidates* whose config may not
+        change now: every recording module except the types in
+        CONFIG_EDITABLE_WHILE_RECORDING."""
+        modules = self.facade.get_modules()
+
+        def _type(mid):
+            m = modules.get(mid) if isinstance(modules, dict) else None
+            t = m.get("type") if isinstance(m, dict) else None
+            return t if isinstance(t, str) else (mid.rsplit("_", 1)[0] if "_" in mid else mid)
+
+        return [mid for mid in self._recording_module_ids(candidates)
+                if _type(mid) not in self.CONFIG_EDITABLE_WHILE_RECORDING]
+
     def _reject_config_change_if_recording(self, candidates=None, module_id=None) -> bool:
-        """If any target module is recording, emit module_config_error and
-        return True (caller should return). Returns False when it's safe to
-        proceed."""
-        busy = self._recording_module_ids(candidates)
+        """If any target module is recording (and locked, see
+        _config_locked_module_ids), emit module_config_error and return True
+        (caller should return). Returns False when it's safe to proceed."""
+        busy = self._config_locked_module_ids(candidates)
         if not busy:
             return False
         self.logger.warning(f"Rejected config change: modules recording: {busy}")
@@ -702,11 +843,12 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         import uuid as _uuid
 
         out = {"configured": False, "reachable": False, "writable": None,
-               "free_bytes": None, "total_bytes": None, "error": None}
+               "free_bytes": None, "total_bytes": None, "error": None,
+               "kind": "nas", "path": None}
 
         nas_ip = self.config.get("export.share_ip", "")
         if not nas_ip:
-            return out
+            return self._probe_local_share(out)
         out["configured"] = True
 
         _, share_path, username, password = self._export_share_settings()
@@ -754,6 +896,37 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             unmount(mount_point, timeout=10)
 
 
+    def _probe_local_share(self, out: dict) -> dict:
+        """No external NAS: modules export to the controller's own share
+        (export.mount_path), so measure that folder's filesystem. Used to
+        report "unconfigured" and measure nothing, so the Storage page never
+        showed the share's free space or built a history for it."""
+        import shutil as _shutil
+        import uuid as _uuid
+
+        path = self.config.get("export.mount_path", "/home/pi/controller_share")
+        out.update(configured=True, kind="local", path=path)
+        if not os.path.isdir(path):
+            out["error"] = f"Controller share folder {path} not found"
+            return out
+        out["reachable"] = True
+        try:
+            usage = _shutil.disk_usage(path)
+            out["free_bytes"], out["total_bytes"] = usage.free, usage.total
+        except OSError as e:
+            out["error"] = f"Cannot measure {path}: {e}"
+            return out
+        probe = os.path.join(path, f".saviour_probe_{_uuid.uuid4().hex}")
+        try:
+            with open(probe, "w") as f:
+                f.write("probe")
+            os.remove(probe)
+            out["writable"] = True
+        except OSError as e:
+            out["writable"] = False
+            out["error"] = f"Controller share {path} is not writable: {e}"
+        return out
+
     def _check_nas_free_space(self, probe: "dict | None" = None) -> "str | None":
         """Mount the NAS and check free space against nas_min_free_pct.
 
@@ -766,6 +939,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             probe = self._probe_nas()
         if not probe["configured"]:
             return None
+        if probe.get("kind") == "local" and not probe["reachable"]:
+            # The controller's own share folder is missing: shown on the
+            # Storage page, but not a reason to refuse a session (it never was).
+            return None
         if probe["error"] and not probe["reachable"]:
             return probe["error"]
 
@@ -775,8 +952,9 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         free_gb = free / 1_073_741_824
         min_free_pct = self.config.get("recording.nas_min_free_pct", 5)
         if free_pct < min_free_pct:
+            where = "Controller share" if probe.get("kind") == "local" else "NAS"
             return (
-                f"NAS has only {free_pct:.1f}% free ({free_gb:.1f} GB) — "
+                f"{where} has only {free_pct:.1f}% free ({free_gb:.1f} GB) — "
                 f"need at least {min_free_pct}% before starting a new session"
             )
         if probe["writable"] is False:
@@ -847,7 +1025,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         )
 
     def _write_session_metadata(self, session_name: str, target: str) -> None:
-        """Write session_metadata.json to the NAS or local share.
+        """Write session_metadata.json to the NAS or local share (with the
+        session's protocol, when it has one).
 
         If the initial attempt fails (NAS temporarily unavailable), a background
         thread retries with exponential backoff.
@@ -860,6 +1039,21 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             "target": target,
             **self.experiment_metadata,
         }
+        protocol = self.facade.get_session_protocol(session_name)
+        if protocol:
+            metadata["protocol"] = protocol
+        rig = self.facade.get_session_rig_check(session_name)
+        if rig:
+            metadata["rig_check"] = rig
+        ephys = self.facade.get_session_ephys(session_name)
+        if isinstance(ephys, dict):
+            metadata["ephys"] = bool(ephys.get("ephys"))
+            metadata["external_sync"] = ephys.get("external_sync")
+            if ephys.get("wiring"):
+                metadata["ephys_wiring"] = ephys["wiring"]
+        quick_setup = self.facade.get_session_quick_setup(session_name)
+        if quick_setup:
+            metadata["quick_setup"] = quick_setup
 
         if not self._try_write_metadata(session_name, metadata):
             self.logger.warning(
@@ -890,13 +1084,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             def _busy():
                 try:
                     return compose.any_session_busy_reason(
-                        self.facade.get_recording_sessions()
+                        self.facade.get_recording_sessions(),
+                        self.facade.get_export_queue(),
                     )
                 except Exception:  # facade not ready / transient — don't block
                     return None
 
             self._compose_worker = compose.ComposeWorker(
                 share_path=share,
+                jobs_file=compose.JOBS_FILE,
                 busy_check=_busy,
                 on_update=lambda summary: self.socketio.emit(
                     "compose_job_update", summary
@@ -922,8 +1118,32 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         @self.socketio.on("get_compose_jobs")
         def handle_get_compose_jobs(data=None):
             from flask_socketio import emit as _emit
-            worker = self._compose_worker
-            _emit("compose_jobs", {"jobs": worker.list() if worker else []})
+            # Built on first ask, so the saved render history shows straight
+            # after a restart, not only once something new is rendered.
+            _emit("compose_jobs", {"jobs": self._get_compose_worker().list()})
+
+        @self.socketio.on("delete_compose_job")
+        def handle_delete_compose_job(data=None):
+            from flask_socketio import emit as _emit
+            if not self._require_auth("compose_job_rejected"):
+                return
+            data = data or {}
+            try:
+                self._get_compose_worker().delete(
+                    data.get("job_id", ""), bool(data.get("delete_file")))
+            except compose.ComposeError as exc:
+                _emit("compose_job_rejected", {"error": str(exc)})
+                return
+            self.socketio.emit("compose_jobs", {"jobs": self._compose_worker.list()})
+
+        @self.socketio.on("rerun_compose_job")
+        def handle_rerun_compose_job(data=None):
+            from flask_socketio import emit as _emit
+            try:
+                job = self._get_compose_worker().rerun((data or {}).get("job_id", ""))
+                _emit("compose_job_accepted", job.summary())
+            except compose.ComposeError as exc:
+                _emit("compose_job_rejected", {"error": str(exc)})
 
         @self.socketio.on("compose_streams_info")
         def handle_compose_streams_info(data=None):
@@ -944,6 +1164,32 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                       {"session_name": session_name,
                        "error": f"internal error: {exc}"})
 
+        @self.socketio.on("compose_layout_template")
+        def handle_compose_layout_template(data=None):
+            # A built-in starting layout for the editor (an old layout
+            # keyword + audio arrangement), as a layout document.
+            from flask_socketio import emit as _emit
+            data = data or {}
+            share = self.config.get("export.mount_path", "/home/pi/controller_share")
+            reply = {"request_id": data.get("request_id")}
+            try:
+                reply["layout_doc"] = compose.layout_template(
+                    share, data.get("session_name", ""), data.get("date_dir") or None,
+                    template=str(data.get("template") or "auto"),
+                    audio_mode=str(data.get("audio_mode") or "none"),
+                    streams=data.get("streams") or None,
+                    mics=data.get("mics") or None,
+                    spectrogram=data.get("spectrogram") or None,
+                    canvas=data.get("canvas") or None,
+                    headstage=data.get("headstage") or None,
+                )
+            except compose.ComposeError as exc:
+                reply["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.exception("compose_layout_template failed")
+                reply["error"] = f"internal error: {exc}"
+            _emit("compose_layout_template", reply)
+
         @self.socketio.on("cancel_compose_job")
         def handle_cancel_compose_job(data=None):
             from flask_socketio import emit as _emit
@@ -962,18 +1208,36 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 import base64
                 try:
                     spec = compose.ComposeSpec.from_dict(spec_dict or {})
-                    png = compose.render_preview(
+                    result = compose.render_preview(
                         self.config.get(
                             "export.mount_path", "/home/pi/controller_share"
                         ),
                         spec,
                         rebuild=bool((spec_dict or {}).get("rebuild")),
                         logger=self.logger,
+                        at_ns=_int_or_none((spec_dict or {}).get("preview_t_ns")),
                     )
                 except compose.ComposeError as exc:
                     return {"error": str(exc)}
-                return {"image": "data:image/png;base64,"
-                        + base64.b64encode(png).decode()}
+                # The whole frame, plus each tile's own pixels for the
+                # layout editor (it draws them in their boxes).
+                return {
+                    "image": "data:image/png;base64,"
+                    + base64.b64encode(result.png).decode(),
+                    "tiles": {
+                        tid: "data:image/jpeg;base64," + base64.b64encode(b).decode()
+                        for tid, b in result.tiles.items()
+                    },
+                    "scale": result.scale,
+                    "layout_doc": result.doc,
+                    "t_ns": result.t_ns,
+                }
+
+            def _int_or_none(v):
+                try:
+                    return int(v) if v is not None else None
+                except (TypeError, ValueError):
+                    return None
 
             if self._compose_preview_queue is None:
                 self._compose_preview_queue = compose.PreviewQueue(
@@ -984,51 +1248,42 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 )
             self._compose_preview_queue.submit(request.sid, data or {})
 
-        @self.socketio.on("run_ephys_align")
-        def handle_run_ephys_align(data=None):
-            if not self._require_auth("session_error",
-                                      {"error": "Login required for this action"}):
-                return
-            import re
-            import shlex
-            session_name = (data or {}).get("session_name", "")
-            if not re.fullmatch(r"[A-Za-z0-9_\-]+", session_name):
-                self.socketio.emit("ephys_align_update",
-                                   {"session_name": session_name,
-                                    "state": "error", "error": "invalid session"})
-                return
+        # -- Post-Process: ephys (uploaded Open Ephys data in <session>/_ephys) --
+
+        repo_root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+
+        def _ephys_paths(session_name):
+            """(session_dir, ephys_dir), or None for an unsafe name."""
+            if not re.fullmatch(r"[A-Za-z0-9_\-]+", session_name or ""):
+                return None
             share = self.config.get("export.mount_path",
                                     "/home/pi/controller_share")
             session_dir = os.path.join(share, session_name)
-            ephys_dir = os.path.join(session_dir, "_ephys")
-            repo_root = os.path.dirname(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            )
-            cli = os.path.join(repo_root, "tools", "ephys", "align_cli.py")
-            # env2 carries pandas (the align tool needs it); fall back to
-            # whatever's running this process.
-            env2_py = os.path.join(repo_root, "env2", "bin", "python")
-            py = env2_py if os.path.exists(env2_py) else sys.executable
+            return session_dir, os.path.join(session_dir, "_ephys")
+
+        def _ephys_recordings(ephys_dir):
+            from src.controller import ephys_data
+            return (ephys_data.list_recordings(ephys_dir)
+                    if os.path.isdir(ephys_dir) else [])
+
+        def _run_ephys_job(event, session_name, cmd, stage, done_stage, name,
+                           on_done=None):
+            """Run a subprocess that prints a one-line JSON result
+            (align_cli / ephys_accel) and report progress on `event`."""
+            import shlex
 
             def _run():
-                self.socketio.emit("ephys_align_update",
-                                   {"session_name": session_name,
-                                    "state": "running", "stage": "fitting model"})
-                if not os.path.isdir(ephys_dir):
-                    self.socketio.emit("ephys_align_update",
-                                       {"session_name": session_name,
-                                        "state": "error",
-                                        "error": "no uploaded ephys dataset"})
-                    return
-                cmd = [py, cli, "--oe", ephys_dir, "--session", session_dir]
-                self.logger.info("ephys align: %s", shlex.join(cmd))
+                self.socketio.emit(event, {"session_name": session_name,
+                                           "state": "running", "stage": stage})
+                self.logger.info("%s: %s", name, shlex.join(cmd))
                 try:
                     proc = subprocess.run(cmd, capture_output=True, text=True,
-                                          timeout=1800)
+                                          timeout=1800, cwd=repo_root)
                 except Exception as exc:  # noqa: BLE001
-                    self.socketio.emit("ephys_align_update",
-                                       {"session_name": session_name,
-                                        "state": "error", "error": str(exc)})
+                    self.socketio.emit(event, {"session_name": session_name,
+                                               "state": "error", "error": str(exc)})
                     return
                 out = (proc.stdout or "").strip().splitlines()
                 payload = {"session_name": session_name}
@@ -1038,19 +1293,191 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     payload["raw"] = (proc.stdout or "") + (proc.stderr or "")
                 if proc.returncode == 0 and payload.get("ok"):
                     payload["state"] = "done"
-                    payload["stage"] = (
-                        f"R2 {payload.get('r2', 0):.7f}, "
-                        f"residual max {payload.get('residual_max_ms', '?')} ms"
-                    )
+                    payload["stage"] = done_stage(payload)
+                    if on_done is not None:
+                        try:
+                            on_done(payload)
+                        except Exception as exc:  # noqa: BLE001 -- never fails the job
+                            self.logger.warning("%s on_done: %s", name, exc)
                 else:
                     payload["state"] = "error"
                     payload.setdefault(
                         "error",
-                        (proc.stderr or proc.stdout or "align failed").strip()[-400:],
+                        (proc.stderr or proc.stdout or f"{name} failed").strip()[-400:],
                     )
-                self.socketio.emit("ephys_align_update", payload)
+                self.socketio.emit(event, payload)
 
-            threading.Thread(target=_run, daemon=True, name="ephys-align").start()
+            threading.Thread(target=_run, daemon=True, name=name).start()
+
+        @self.socketio.on("get_ephys_info")
+        def handle_get_ephys_info(data=None):
+            """What's uploaded for a session: its recordings (with AUX
+            ports), which one matches the session, the clock model and any
+            accelerometer results."""
+            from flask_socketio import emit as _emit
+
+            from src.controller import ephys_data
+            session_name = (data or {}).get("session_name", "")
+            paths = _ephys_paths(session_name)
+            if paths is None:
+                _emit("ephys_info", {"session_name": session_name,
+                                     "error": "invalid session"})
+                return
+            session_dir, ephys_dir = paths
+            info = {"session_name": session_name,
+                    "uploaded": os.path.isdir(ephys_dir), "recordings": [],
+                    "accel": {}}
+            try:
+                recs = _ephys_recordings(ephys_dir)
+                info["recordings"] = [r.summary() for r in recs]
+                if recs:
+                    try:
+                        rec, why = ephys_data.pick_recording(
+                            recs, ephys_data.saviour_span(session_dir))
+                        info["matched"] = {"rel": rec.rel, "reason": why}
+                    except ephys_data.EphysSelectionError as exc:
+                        info["matched"] = {"rel": None, "reason": str(exc)}
+                model_path = os.path.join(ephys_dir, "model.json")
+                if os.path.exists(model_path):
+                    with open(model_path, encoding="utf-8") as f:
+                        m = json.load(f)
+                    info["model"] = {k: m.get(k) for k in (
+                        "r2", "residual_max_ms", "drift_ms", "edges_used",
+                        "oe_recording", "pc_clock_offset_s", "pin_number")}
+                    # When it was fitted, for the Post-Process job list.
+                    info["model"]["fitted_at"] = os.path.getmtime(model_path)
+                accel_root = os.path.join(ephys_dir, "accel")
+                if os.path.isdir(accel_root):
+                    for port in sorted(os.listdir(accel_root)):
+                        sp = os.path.join(accel_root, port, "summary.json")
+                        if os.path.exists(sp):
+                            with open(sp, encoding="utf-8") as f:
+                                info["accel"][port] = json.load(f)
+                            if isinstance(info["accel"][port], dict):
+                                info["accel"][port]["processed_at"] = os.path.getmtime(sp)
+            except Exception as exc:  # noqa: BLE001 -- shown in the panel
+                self.logger.warning("get_ephys_info %s: %s", session_name, exc)
+                info["error"] = f"{type(exc).__name__}: {exc}"
+            _emit("ephys_info", info)
+
+        @self.socketio.on("run_ephys_align")
+        def handle_run_ephys_align(data=None):
+            if not self._require_auth("session_error",
+                                      {"error": "Login required for this action"}):
+                return
+            data = data or {}
+            session_name = data.get("session_name", "")
+            paths = _ephys_paths(session_name)
+
+            def _err(msg):
+                self.socketio.emit("ephys_align_update",
+                                   {"session_name": session_name,
+                                    "state": "error", "error": msg})
+
+            if paths is None:
+                return _err("invalid session")
+            session_dir, ephys_dir = paths
+            if not os.path.isdir(ephys_dir):
+                return _err("no uploaded ephys dataset")
+            cli = os.path.join(repo_root, "tools", "ephys", "align_cli.py")
+            # env2 carries pandas (the align tool needs it); fall back to
+            # whatever's running this process.
+            env2_py = os.path.join(repo_root, "env2", "bin", "python")
+            py = env2_py if os.path.exists(env2_py) else sys.executable
+            cmd = [py, cli, "--oe", ephys_dir, "--session", session_dir]
+            recording = data.get("recording")
+            if recording:
+                if recording not in {r.rel for r in _ephys_recordings(ephys_dir)}:
+                    return _err("unknown recording")
+                cmd += ["--recording", recording]
+            if data.get("pin") not in (None, ""):
+                try:
+                    cmd += ["--pin", str(int(data["pin"]))]
+                except (TypeError, ValueError):
+                    return _err("invalid pin")
+
+            def _done(p):
+                off = p.get("pc_clock_offset_s")
+                return (f"R2 {p.get('r2', 0):.9f}, residual max "
+                        f"{p.get('residual_max_ms', '?')} ms"
+                        + (f", ephys PC clock {off:+.1f} s" if off is not None else ""))
+
+            def _record(p):
+                """The alignment worked, so the sync line reached the
+                acquisition system: note it on the session's sync module(s)
+                (plans/ttl-applications-ephys-sync.md)."""
+                wiring = (self.facade.get_session_ephys(session_name) or {}).get("wiring")
+                for w in wiring or []:
+                    if w.get("application") == "ephys_sync":
+                        self.facade.record_ttl_alignment(
+                            w["module_id"], session_name, p.get("pin_number"), p)
+                self.facade.broadcast_ttl_lines()
+
+            _run_ephys_job("ephys_align_update", session_name, cmd,
+                           "fitting model", _done, "ephys-align", on_done=_record)
+
+        @self.socketio.on("run_ephys_accel")
+        def handle_run_ephys_accel(data=None):
+            """Process one headstage's accelerometer (src/controller/
+            ephys_accel.py) into <session>/_ephys/accel/<port>/."""
+            if not self._require_auth("session_error",
+                                      {"error": "Login required for this action"}):
+                return
+            data = data or {}
+            session_name = data.get("session_name", "")
+            paths = _ephys_paths(session_name)
+
+            def _err(msg):
+                self.socketio.emit("ephys_accel_update",
+                                   {"session_name": session_name,
+                                    "state": "error", "error": msg})
+
+            if paths is None:
+                return _err("invalid session")
+            session_dir, ephys_dir = paths
+            recs = _ephys_recordings(ephys_dir)
+            if not recs:
+                return _err("no uploaded ephys recording")
+            cmd = [sys.executable, "-m", "src.controller.ephys_accel",
+                   "--ephys", ephys_dir, "--session", session_dir]
+            recording = data.get("recording")
+            if recording:
+                if recording not in {r.rel for r in recs}:
+                    return _err("unknown recording")
+                cmd += ["--recording", recording]
+            port = data.get("port")
+            if port:
+                if not re.fullmatch(r"[A-Z]\d{0,2}", str(port)):
+                    return _err("invalid port")
+                cmd += ["--port", str(port)]
+
+            def _done(p):
+                cal = p.get("calibration")
+                return ("aligned to session time" if p.get("aligned")
+                        else "ephys time only (no matching clock model)") + (
+                    f"; {cal} calibration" if cal else "")
+
+            _run_ephys_job("ephys_accel_update", session_name, cmd,
+                           "reading accelerometer", _done, "ephys-accel")
+
+        @self.socketio.on("get_ephys_accel_plot")
+        def handle_get_ephys_accel_plot(data=None):
+            from flask_socketio import emit as _emit
+            data = data or {}
+            session_name = data.get("session_name", "")
+            port = str(data.get("port", ""))
+            paths = _ephys_paths(session_name)
+            reply = {"session_name": session_name, "port": port}
+            if paths is None or not re.fullmatch(r"[A-Z]\d{0,2}", port):
+                _emit("ephys_accel_plot", {**reply, "error": "invalid request"})
+                return
+            path = os.path.join(paths[1], "accel", port, "plot.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    reply["plot"] = json.load(f)
+            except (OSError, ValueError) as exc:
+                reply["error"] = f"no accelerometer plot: {exc}"
+            _emit("ephys_accel_plot", reply)
 
 
     # ------------------------------------------------------------------ #
@@ -1178,6 +1605,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         self.socketio.emit('module_update', {"modules": modules}) # Use socketio.emit instead of individual handlers to ensure proper context
 
 
+    def _emit_rig_check(self, room=None) -> None:
+        try:
+            result = self.facade.get_rig_check()
+        except Exception as e:
+            self.logger.warning(f"rig check failed: {e}")
+            return
+        if not isinstance(result, dict):
+            return
+        if room is None:
+            self.socketio.emit("rig_check", result)
+        else:
+            self.socketio.emit("rig_check", result, room=room)
+
+
     def push_module_update(self, modules: dict):
         self.socketio.emit('modules_update', modules)
         self._publish_api_event("modules", {"modules": modules})
@@ -1244,8 +1685,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         # WebSocket event handlers - for use by the web interface
         @self.socketio.on('connect')
         def handle_connect(auth=None):
-            client_ip = request.remote_addr
-            self.socketio.emit('client_ip', client_ip)
+            client_ip, via_proxy = self._client_address()
             self.logger.info(f"Client connected from {client_ip}")
 
             # Silently re-authenticate a returning connection that already
@@ -1253,16 +1693,22 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             # blip) -- no explicit "login" event needed for this path, since
             # the frontend already knows it was logged in and just wants the
             # new connection to carry the same privilege.
-            if auth and self._check_admin_password(auth.get("password")):
-                with self._auth_lock:
+            is_admin = bool(auth) and self._check_admin_password(auth.get("password"))
+            with self._auth_lock:
+                if is_admin:
                     self._authenticated_sids.add(request.sid)
+                self._clients[request.sid] = {
+                    "ip": client_ip, "via_proxy": via_proxy, "since": time.time()}
 
             # Send initial module list -- event name/payload shape must match
             # what useModules.js listens for (modules_update, raw dict), the
             # same as the 'get_modules' handler, so a reconnect refreshes the
             # client's module/readiness state.
             modules = self.facade.get_modules()
-            self.logger.info(f"Page load get_modules() returned: {modules}, sending {len(modules)} modules to new client")
+            # Only the ids: the full dicts carry each module's config,
+            # including export.share_password.
+            self.logger.info(
+                f"Sending {len(modules)} modules to new client: {sorted(modules)}")
             self.socketio.emit('modules_update', modules)
 
             # Send current experiment name to new client
@@ -1276,13 +1722,70 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             self.socketio.emit("first_run_state", self._first_run_state(),
                                room=request.sid)
 
+            self.socketio.emit("client_self", {"id": self._client_id(request.sid)},
+                               room=request.sid)
+            self._emit_rig_check(room=request.sid)
+            self._broadcast_clients()
+
+
+        @self.socketio.on('get_rig_check')
+        def handle_get_rig_check(data=None):
+            """Expected-vs-present hardware (rig_check.py); also pushed as
+            `rig_check` whenever it changes."""
+            self._emit_rig_check(room=request.sid)
+
+
+        @self.socketio.on('add_rig_expected_item')
+        def handle_add_rig_expected_item(data=None):
+            """Quick setup: append one item to `rig.expected` (admin)."""
+            if not self._require_auth("rig_expected_error"):
+                return
+            from src.controller.rig_check import RigProfileError
+            item = (data or {}).get("item") if isinstance(data, dict) else None
+            try:
+                entry = self.facade.add_rig_expected_item(item)
+            except RigProfileError as e:
+                self.socketio.emit("rig_expected_error", {"error": str(e)},
+                                   room=request.sid)
+                return
+            self.logger.info(f"Rig expected item added: {entry}")
+            self.socketio.emit("rig_expected_added", {"item": entry}, room=request.sid)
+            self.socketio.emit("controller_config_response",
+                               {"config": self._controller_config_payload()})
+            self._emit_rig_check()
+
+
+        @self.socketio.on('get_rig_defaults')
+        def handle_get_rig_defaults(data=None):
+            """The variant's shipped `rig` section, for the Rig tab's
+            "Reset to defaults"."""
+            self.socketio.emit("rig_defaults", self.facade.get_rig_defaults(),
+                               room=request.sid)
+
 
         @self.socketio.on('disconnect')
         def handle_disconnect():
             self.logger.info("Client disconnected")
             with self._auth_lock:
                 self._authenticated_sids.discard(request.sid)
+                self._clients.pop(request.sid, None)
+            self._broadcast_clients()
 
+
+        @self.socketio.on('get_clients')
+        def handle_get_clients(data=None):
+            self.socketio.emit("client_self", {"id": self._client_id(request.sid)},
+                               room=request.sid)
+            self.socketio.emit("clients_update", self._clients_payload(),
+                               room=request.sid)
+
+
+        @self.socketio.on('get_module_types')
+        def handle_get_module_types(data=None):
+            """Module types a module can be changed to (the actions menu's
+            Change type), from this checkout's src/modules/variants."""
+            self.socketio.emit("module_types", {"types": list_module_types()},
+                               room=request.sid)
 
         @self.socketio.on('send_command')
         def handle_command(data):
@@ -1302,8 +1805,25 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 module_id = data.get('module_id')
                 params = data.get('params', {})
 
+                # A rig variant may gate or take over a command (APA: manual
+                # shocks are refused while the rig is disarmed).
+                if self.handle_special_command(module_id, command, params):
+                    return
+
+                # Sync pulses fire a buzzer (25 kHz: in rodents' best hearing
+                # range) into a running session; only the deliberate REST
+                # route (POST /api/v1/sessions/<name>/sync_pulses) may.
+                if command == "sync_pulses":
+                    self.logger.warning(
+                        f"Refused sync_pulses for {module_id} from the web UI")
+                    self.socketio.emit("command_refused", {
+                        "module_id": module_id, "command": command,
+                        "message": "Sync pulses run only through the REST API "
+                                   "(docs/AV_SYNC_TEST.md)"}, room=request.sid)
+                    return
+
                 if command == "start_recording":
-                    params["experiment_name"] += ("-" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+                    params["experiment_name"] += ("-" + timestamps.stamp())
 
                 # Broadcast to every connected module when module_id is "all"
                 if module_id == "all":
@@ -1316,6 +1836,35 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 self.logger.error(f"Error handling command: {e!s}")
                 self.socketio.emit('error', {'message': str(e)})
 
+
+        # Test routine across the rig (Protocols page): every module named
+        # runs its part of the protocol from one start time, a little ahead
+        # on the controller's clock (the PTP grandmaster), so TTL edges and
+        # sounds land together as they would in a recording.
+        PROTOCOL_TEST_LEAD_S = 1.0
+
+        @self.socketio.on("test_protocol_rig")
+        def handle_test_protocol_rig(data):
+            if not self._require_auth("auth_required"):
+                return
+            data = data or {}
+            protocol = data.get("protocol")
+            module_ids = [m for m in (data.get("module_ids") or []) if isinstance(m, str)]
+            if not isinstance(protocol, dict) or not module_ids:
+                self.socketio.emit("error", {"message": "test_protocol_rig needs a protocol and modules"},
+                                   room=request.sid)
+                return
+            start_at = time.time() + PROTOCOL_TEST_LEAD_S
+            for mid in module_ids:
+                self.facade.send_command(mid, "test_protocol",
+                                         {"protocol": protocol, "start_at": start_at})
+
+        @self.socketio.on("stop_protocol_test_rig")
+        def handle_stop_protocol_test_rig(data):
+            if not self._require_auth("auth_required"):
+                return
+            for mid in [m for m in ((data or {}).get("module_ids") or []) if isinstance(m, str)]:
+                self.facade.send_command(mid, "stop_protocol_test", {})
 
         @self.socketio.on("start_recording")
         def start_recording(data):
@@ -1357,15 +1906,25 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
 
             # Send module update to all clients
             self.socketio.emit('modules_update', modules)
-            self.logger.info(f"Sent module update to all clients: {modules}")
+            self.logger.info(
+                f"Sent module update to all clients: {sorted(modules)}")
 
 
         @self.socketio.on("check_ready")
         def handle_check_ready(data):
             if not self._require_auth("auth_required"):
                 return
+            data = data if isinstance(data, dict) else {}
             target = data.get("target")
-            modules = list(self.facade.get_modules_by_target(target).keys())
+            # An explicit module list (a pending session's own modules, which
+            # can differ from its target after editing) wins over the target.
+            if isinstance(data.get("modules"), list):
+                known = self.facade.get_modules_by_target("all")
+                modules = [str(m) for m in data["modules"] if str(m) in known]
+                explicit = True
+            else:
+                modules = list(self.facade.get_modules_by_target(target).keys())
+                explicit = False
             # get_health is a cheap in-memory read on the module side — fire it at
             # every module immediately, no staggering needed.
             for mid in modules:
@@ -1385,7 +1944,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             # before running the PTP check.  get_health is an in-memory read on the
             # module side; ZMQ round-trip on a PoE LAN is < 5 ms, so 750 ms is ample.
             self.socketio.sleep(0.75)
-            ptp = self.facade.check_ptp_sync(target)
+            ptp = self.facade.check_ptp_sync(target, modules if explicit else None)
             self.socketio.emit("ptp_sync_status", ptp)
 
 
@@ -1585,7 +2144,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         def download_sessions_zip():
             """Several sessions as one streamed zip, each under its own
             top-level folder -- the session list's tick-to-download
-            (plans/field-install-feedback-2026-10.md, item 7). ?names=a,b,c.
+            (docs/CHANGELOG.md, "Session list grouped by day"). ?names=a,b,c.
             Sessions with no folder on the share are skipped; 404 if none
             has one."""
             if not self._check_download_token(request.args.get("token")):
@@ -1609,7 +2168,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     roots.append((session_dir, name))
             if not roots:
                 return "Not found", 404
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            stamp = timestamps.stamp()
             return _stream_zip_response(
                 roots, f"saviour-{len(roots)}-sessions-{stamp}.zip")
 
@@ -1655,7 +2214,46 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             self.logger.info(
                 f"Ephys upload: {written} file(s), {total} bytes -> {dest_root}"
             )
+            if written:
+                try:
+                    self.facade.mark_ephys_uploaded(session_name)
+                except Exception as e:  # noqa: BLE001 -- the upload itself worked
+                    self.logger.warning(f"mark_ephys_uploaded({session_name}): {e}")
             return jsonify({"files": written, "bytes": total, "dir": dest_root})
+
+        @self.app.route("/fonts/<font_id>/<filename>")
+        def serve_font(font_id, filename):
+            """An added font's file (FontStore). No auth: fonts aren't
+            sensitive and every viewer, signed in or not, needs them. Names
+            are content hashes, so a long immutable cache is safe."""
+            path = self.font_store.file_path(font_id, filename)
+            if not path:
+                return "Not found", 404
+            resp = send_file(path, mimetype=FONT_MIME_BY_EXT[filename.rsplit(".", 1)[1]])
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return resp
+
+        @self.app.route("/api/fonts", methods=["POST"])
+        def upload_font():
+            """Multipart upload of one font from the Frontend settings tab: a
+            `meta` JSON field (see FontStore.save) plus one file field per
+            face. The browser fetched the files (from Google Fonts, or files
+            dropped on the page), so the controller needs no internet. Same
+            short-lived token auth as the session downloads."""
+            if not self._check_download_token(request.args.get("token")):
+                return jsonify({"error": "Login required to add fonts"}), 401
+            if (request.content_length or 0) > FONT_MAX_UPLOAD_BYTES:
+                return jsonify({"error": "Font upload is too large"}), 413
+            try:
+                meta = json.loads(request.form.get("meta") or "{}")
+                files = {key: f.read(FONT_MAX_UPLOAD_BYTES + 1)
+                         for key, f in request.files.items()}
+                saved = self.font_store.save(meta, files)
+            except ValueError as e:   # FontError, or malformed meta JSON
+                return jsonify({"error": str(e)}), 400
+            self.socketio.emit("controller_config_response",
+                               {"config": self._controller_config_payload()})
+            return jsonify({"font": saved})
 
         @self.app.route("/api/ptp_history.csv")
         def download_ptp_history():
@@ -1747,16 +2345,21 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             duration_minutes = data.get("duration_minutes")  # None = infinite
             researcher = data.get("researcher") or None
             unattended = bool(data.get("unattended"))
+            protocol_name = data.get("protocol") or None
             self.logger.info(
                 f"Received request to create session {session_name} targeting {target} "
-                f"(duration_minutes={duration_minutes}, unattended={unattended})"
+                f"(duration_minutes={duration_minutes}, unattended={unattended}, "
+                f"protocol={protocol_name})"
             )
             nas_error = self._check_nas_free_space()
             if nas_error:
                 self.logger.error(f"NAS pre-check failed: {nas_error}")
                 self.socketio.emit("session_error", {"error": f"NAS unreachable — {nas_error}"})
                 return
-            result = self.facade.create_session(session_name, target, duration_minutes, researcher, unattended=unattended)
+            result = self.facade.create_session(session_name, target, duration_minutes, researcher,
+                                                unattended=unattended, protocol_name=protocol_name,
+                                                ephys=bool(data.get("ephys")),
+                                                external_sync=data.get("external_sync") or None)
             if result and not result.get("success"):
                 self.socketio.emit("session_error", {"error": result.get("error")})
             elif result and result.get("success"):
@@ -1804,7 +2407,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             days = data.get("days")  # list of ints (0=Mon…6=Sun), None/[] = every day
             researcher = data.get("researcher") or None
             self.logger.info(f"Received request to create scheduled session {session_name} targeting {target} between {start_time} and {end_time} on days={days}")
-            result = self.facade.create_scheduled_session(session_name, target, start_time, end_time, days, researcher)
+            result = self.facade.create_scheduled_session(session_name, target, start_time, end_time, days, researcher,
+                                                          protocol_name=data.get("protocol") or None,
+                                                          ephys=bool(data.get("ephys")),
+                                                          external_sync=data.get("external_sync") or None)
             if result and not result.get("success"):
                 self.socketio.emit("session_error", {"error": result.get("error")})
             elif result and result.get("success"):
@@ -1849,6 +2455,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             result = self.facade.create_habitat_session(
                 data.get("session_name"), data.get("plans") or [],
                 data.get("researcher") or None, data.get("duration_minutes"),
+                ephys=bool(data.get("ephys")),
+                external_sync=data.get("external_sync") or None,
             )
             if result and not result.get("success"):
                 self.socketio.emit("session_error", {"error": result.get("error")})
@@ -1909,6 +2517,18 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             result = self.facade.retry_failed_exports(session_name)
             if "error" in result:
                 self.socketio.emit("session_error", result)
+
+        @self.socketio.on("resolve_pending_exports")
+        def handle_resolve_pending_exports(data):
+            if not self._require_auth("session_error", {"error": "Login required for this action"}):
+                return
+            session_name = (data or {}).get("session_name")
+            self.logger.info(f"Received request to resolve pending exports for session '{session_name}'")
+            result = self.facade.resolve_pending_exports(session_name)
+            if "error" in result:
+                self.socketio.emit("session_error", result)
+            else:
+                self.socketio.emit("storage_overview", self._storage_overview())
 
         @self.socketio.on("clear_fault")
         def handle_clear_fault(data):
@@ -1975,6 +2595,36 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     "export_warning": True,
                     "skipped_sessions": result["skipped_sessions"],
                 })
+
+        @self.socketio.on("delete_sessions")
+        def handle_delete_sessions(data):
+            """Delete the sessions ticked on the session list. Ones held back
+            by unresolved/failed exports come back with the same
+            export_warning shape as clear_ended_sessions, so the list offers
+            a force follow-up for just those."""
+            if not self._require_auth("session_error", {"error": "Login required for this action"}):
+                return
+            data = data or {}
+            names = [n for n in (data.get("names") or []) if isinstance(n, str)]
+            if not names:
+                return
+            force = bool(data.get("force"))
+            self.logger.info(f"Received request to delete {len(names)} session(s) (force={force})")
+            result = self.facade.delete_sessions(
+                names, bool(data.get("delete_files", True)), force)
+            if result["skipped_sessions"]:
+                skipped = result["skipped_sessions"]
+                self.socketio.emit("session_error", {
+                    "error": (
+                        f"Deleted {len(result['deleted'])} session(s). Skipped "
+                        f"{len(skipped)} with unresolved or failed exports: "
+                        f"{', '.join(skipped)}."
+                    ),
+                    "export_warning": True,
+                    "skipped_sessions": skipped,
+                })
+            for err in result["errors"]:
+                self.socketio.emit("session_error", {"error": f"{err['name']}: {err['error']}"})
 
         @self.socketio.on("add_module_to_session")
         def handle_add_module_to_session(data):
@@ -2045,7 +2695,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             module_id = data['id']
             config = _filter_private_keys(data.get("config", {}))
 
-            if self.facade.is_module_recording(module_id):
+            if self._config_locked_module_ids([module_id]):
                 self.logger.warning(
                     f"Rejected config save for {module_id}: module is recording"
                 )
@@ -2063,41 +2713,12 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 f"with data {config}"
             )
 
-            # FrameSync role (sync_mode) is no longer set directly by the operator —
-            # it's derived by facade.reconcile_framesync() from every camera's
-            # framesync_enabled flag once this save is confirmed (modules.py calls
-            # it from received_module_config()). If this module currently *is* the
-            # elected transmitter, still propagate any fps/sensor_mode_index change
-            # in this save to its clients immediately, so they stay pinned even when
-            # the transmitter's own settings change after election, not just at it.
-            camera_section = config.get("camera", {})
-            module_configs = self.facade.get_module_configs()
-            current_state = module_configs.get(module_id) or {}
-            current_true = current_state.get("true_config") or {}
-            if current_true.get("camera", {}).get("sync_mode") == "server":
-                fps = camera_section.get("fps")
-                sensor_mode_index = camera_section.get("sensor_mode_index")
-                if fps is not None or sensor_mode_index is not None:
-                    all_configs = self.facade.get_module_configs()
-                    for client_id, client_cfg in all_configs.items():
-                        if client_id == module_id:
-                            continue
-                        client_true = dict((client_cfg or {}).get("true_config") or {})
-                        if client_true.get("camera", {}).get("sync_mode") != "client":
-                            continue
-                        client_camera = dict(client_true.get("camera", {}))
-                        if fps is not None:
-                            client_camera["fps"] = fps
-                        if sensor_mode_index is not None:
-                            client_camera["sensor_mode_index"] = sensor_mode_index
-                        client_true["camera"] = client_camera
-                        self.logger.info(
-                            "Propagating server fps/sensor_mode_index to "
-                            f"sync client {client_id}"
-                        )
-                        self.facade.set_target_module_config(client_id, client_true)
-                        self.facade.send_command(client_id, "set_config", client_true)
-
+            # FrameSync role (sync_mode) is not set by the operator: it's derived
+            # by facade.reconcile_framesync() from every camera's
+            # framesync_enabled flag once this save is confirmed (modules.py
+            # calls it from received_module_config()). That is also where a
+            # transmitter's fps/sensor_mode_index change reaches its clients:
+            # after the transmitter's echo, so the server restarts before them.
             # Record intent on controller before sending - this sets status to PENDING
             # and stores the target so we can verify the round-trip when the module responds
             self.facade.set_target_module_config(module_id, config)
@@ -2221,6 +2842,13 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             info = self.facade.get_controller_own_share_info()
             self.socketio.emit("controller_samba_info_response", info)
 
+        @self.socketio.on('get_export_queue')
+        def handle_get_export_queue(data=None):
+            """The export queue snapshot (who's exporting, how far, who's
+            waiting); later changes arrive as `export_queue` pushes."""
+            from flask_socketio import emit as _emit
+            _emit('export_queue', self.facade.get_export_queue())
+
         @self.socketio.on('get_export_destination')
         def handle_get_export_destination(data=None):
             """Return where module exports are *actually* going right now --
@@ -2274,6 +2902,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                                room=request.sid)
             # Broadcast so every client's picker (and useControllerTheme)
             # sees the new theme immediately.
+            self.socketio.emit("controller_config_response",
+                               {"config": self._controller_config_payload()})
+
+        @self.socketio.on('delete_custom_font')
+        def handle_delete_custom_font(data):
+            if not self._require_auth("custom_font_error",
+                                      {"error": "Login required for this action"}):
+                return
+            try:
+                self.font_store.delete((data or {}).get("id", ""))
+            except FontError as e:
+                self.socketio.emit("custom_font_error", {"error": str(e)},
+                                   room=request.sid)
+                return
             self.socketio.emit("controller_config_response",
                                {"config": self._controller_config_payload()})
 
@@ -2336,13 +2978,16 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             # share credentials (vs. e.g. an unrelated controller.name edit)
             # -- auto-sync should fire on a real credential change, not on
             # every save regardless of section.
-            old_export = self.facade.get_config().get("export", {})
+            old_config = self.facade.get_config()
+            old_export = old_config.get("export", {})
+            old_rfid_db = old_config.get("rfid_db", {})
             new_config = _filter_private_keys(data.get("config", {}))
-            # custom_themes rides in the config payload for the frontend's
-            # convenience but lives only as on-disk theme files -- never let a
-            # save round-trip it into active_config.json.
+            # custom_themes / custom_fonts ride in the config payload for the
+            # frontend's convenience but live only as on-disk files -- never
+            # let a save round-trip them into active_config.json.
             if isinstance(new_config.get("frontend"), dict):
                 new_config["frontend"].pop("custom_themes", None)
+                new_config["frontend"].pop("custom_fonts", None)
             self.facade.set_config(new_config)
             self.socketio.emit("controller_config_response", {
                 "config": self._controller_config_payload()
@@ -2366,6 +3011,34 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 if creds:
                     _sync_export_to_all_modules(creds)
 
+            # Same rule for the RFID database settings: a real change is
+            # pushed to every RFID module straight away.
+            if "rfid_db" in new_config and new_config["rfid_db"] != old_rfid_db:
+                self.socketio.emit("rfid_db_sync_result",
+                                   self.facade.push_rfid_db_settings_to_all())
+
+        @self.socketio.on('sync_rfid_db_to_all')
+        def handle_sync_rfid_db_to_all(data=None):
+            """Re-push the saved rfid_db settings to every RFID module."""
+            if not self._require_auth("auth_required"):
+                return
+            self.socketio.emit("rfid_db_sync_result",
+                               self.facade.push_rfid_db_settings_to_all(),
+                               room=request.sid)
+
+        @self.socketio.on('test_rfid_db')
+        def handle_test_rfid_db(data=None):
+            """Ask one RFID module to try its saved database settings; the
+            module's answer comes back as rfid_db_test_result."""
+            if not self._require_auth("auth_required"):
+                return
+            module_id = (data or {}).get("module_id", "")
+            if not self.facade.test_rfid_db(module_id):
+                self.socketio.emit("rfid_db_test_result", {
+                    "module_id": module_id, "ok": False,
+                    "message": "Not a connected RFID module",
+                }, room=request.sid)
+
 
         @self.socketio.on("get_controller_info")
         def handle_get_controller_info(data=None):
@@ -2380,7 +3053,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             except Exception:
                 ip = "unknown"
             name = self.config.get("controller.name", _socket.gethostname())
-            self.socketio.emit("controller_info_response", {"ip": ip, "version": version, "hostname": name})
+            self.socketio.emit("controller_info_response", {
+                "ip": ip, "version": version, "hostname": name,
+                "default_admin_password": self._admin_password_is_default(),
+            })
 
 
         @self.socketio.on("get_controller_health")
@@ -2602,6 +3278,21 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                              download_name="saviour-update.zip",
                              mimetype="application/zip")
 
+        @self.app.route("/ssh/<name>")
+        def serve_ssh_trust(name):
+            """The SSH CA public key, revocation list, login mode and this
+            controller's own public key, for modules' `saviour-config
+            --apply-ssh` (plans/ssh-certificate-auth.md). Unauthenticated
+            like /update/package: all four are public by design (two public
+            keys, revoked serials, "keys"/"certs"). 404 on the CA = none
+            configured, which makes modules drop their certificate trust and
+            login mode."""
+            mimetype = self._SSH_TRUST_FILES.get(name)
+            path = os.path.join(self._SSH_TRUST_DIR, name)
+            if mimetype is None or not os.path.isfile(path):
+                return "Not configured", 404
+            return send_file(path, mimetype=mimetype, max_age=0)
+
         def _controller_build_and_restart(rebuild_frontend: bool = True):
             """pip + optional frontend rebuild, then restart saviour.service
             (su.build_and_restart). Run on a worker thread. rebuild_frontend=
@@ -2620,6 +3311,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 pass
             controller_url = f"http://{controller_ip}:5000"
             modules = list(self.facade.get_modules().keys())
+            # Every module restarts: don't flag them as missing meanwhile.
+            self.facade.restart_rig_grace()
             for mid in modules:
                 try:
                     self.facade.send_command(
@@ -2649,6 +3342,23 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 "staged": staged,
                 "git": _git_checkout_info(),
             })
+
+        @self.socketio.on("check_git_remote")
+        def handle_check_git_remote(data=None):
+            """Separate from get_update_info (which several components emit on
+            mount) because ls-remote can take seconds offline — only the
+            update modal asks, and the answer comes back off a worker thread
+            to the requesting client."""
+            sid = request.sid
+
+            def _check():
+                info = _git_checkout_info()
+                result = (su.origin_reachable(_SRC_ROOT) if info.get("available")
+                          else {"reachable": False, "reason": info.get("reason")})
+                self.socketio.emit("git_remote_status", result, room=sid)
+
+            threading.Thread(target=_check, daemon=True,
+                             name="saviour-git-remote-check").start()
 
         @self.socketio.on("upload_update_start")
         def handle_upload_update_start(data):
@@ -2727,7 +3437,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     "version":     version,
                     "filename":    filename,
                     "size_bytes":  len(assembled),
-                    "uploaded_at": datetime.now().isoformat(),
+                    "uploaded_at": timestamps.iso(),
                 }
                 with open(_UPDATE_META, "w") as f:
                     json.dump(meta, f, indent=2)
@@ -2739,6 +3449,95 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             except Exception as e:
                 self.logger.error(f"Upload assembly failed: {e}")
                 _emit("upload_update_error", {"error": str(e)})
+
+        # ── HEF model upload (apa_camera tracking, hailo_camera AI tab) ───────
+        # Browser -> controller (authenticated chunked upload, like the update
+        # package) -> staged in _HEF_UPLOAD_DIR and served at
+        # /hailo_models/<name> -> the module's fetch_hef command downloads it.
+        _HEF_UPLOAD_DIR = "/var/lib/saviour/hailo_uploads"
+        _HEF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.hef$")
+        _HEF_MAX_BYTES = 256 * 1024 * 1024
+
+        @self.app.route("/hailo_models/<name>")
+        def serve_hailo_model(name):
+            """Unauthenticated like /update/package: modules fetch from here
+            on the closed LAN (see the threat model in CLAUDE.md)."""
+            path = os.path.join(_HEF_UPLOAD_DIR, name)
+            if not _HEF_NAME_RE.match(name) or not os.path.isfile(path):
+                return "Not found", 404
+            return send_file(path, as_attachment=True, download_name=name,
+                             mimetype="application/octet-stream")
+
+        @self.socketio.on("upload_hef_start")
+        def handle_upload_hef_start(data):
+            from flask_socketio import emit as _emit
+            if not self._require_auth("auth_required"):
+                return
+            data = data or {}
+            module_id = data.get("module_id")
+            filename = os.path.basename(str(data.get("filename", "")))
+            total_bytes = int(data.get("total_bytes", 0))
+            if module_id not in self.facade.get_modules():
+                _emit("hef_upload_error", {"module_id": module_id, "error": "Unknown module"})
+                return
+            if not _HEF_NAME_RE.match(filename):
+                _emit("hef_upload_error", {"module_id": module_id, "error":
+                      "Filename must end in .hef and use only letters, digits, . _ -"})
+                return
+            if total_bytes <= 0 or total_bytes > _HEF_MAX_BYTES:
+                _emit("hef_upload_error", {"module_id": module_id,
+                      "error": "HEF must be between 1 byte and 256 MB"})
+                return
+            with self._upload_lock:
+                self._hef_upload = {
+                    "module_id": module_id, "filename": filename,
+                    "total_chunks": int(data.get("total_chunks", 0)),
+                    "total_bytes": total_bytes, "chunks": {},
+                }
+
+        @self.socketio.on("upload_hef_chunk")
+        def handle_upload_hef_chunk(data):
+            from flask_socketio import emit as _emit
+            if not self._require_auth("auth_required"):
+                return
+            index, chunk = (data or {}).get("index"), (data or {}).get("data")
+            if index is None or chunk is None:
+                return
+            with self._upload_lock:
+                up = self._hef_upload
+                if not up:
+                    return
+                up["chunks"][index] = bytes(chunk)
+                received, total = len(up["chunks"]), up["total_chunks"]
+                module_id, filename = up["module_id"], up["filename"]
+            _emit("hef_upload_progress", {"module_id": module_id,
+                                          "received": received, "total": total})
+            if received < total:
+                return
+            with self._upload_lock:
+                assembled = b"".join(up["chunks"][i] for i in range(total))
+                self._hef_upload = {}
+            try:
+                if len(assembled) != up["total_bytes"]:
+                    raise ValueError("Upload incomplete: size mismatch")
+                os.makedirs(_HEF_UPLOAD_DIR, exist_ok=True)
+                dest = os.path.join(_HEF_UPLOAD_DIR, filename)
+                with open(dest + ".tmp", "wb") as f:
+                    f.write(assembled)
+                os.replace(dest + ".tmp", dest)
+                controller_ip = "localhost"
+                with contextlib.suppress(Exception):
+                    controller_ip = self.facade.controller.network.ip
+                self.facade.send_command(module_id, "fetch_hef", {
+                    "controller_url": f"http://{controller_ip}:5000",
+                    "filename": filename,
+                })
+                self.logger.info(f"HEF {filename} staged for {module_id} "
+                                 f"({len(assembled) // 1024} KiB)")
+                _emit("hef_upload_complete", {"module_id": module_id, "filename": filename})
+            except Exception as e:
+                self.logger.error(f"HEF upload failed: {e}")
+                _emit("hef_upload_error", {"module_id": module_id, "error": str(e)})
 
         @self.socketio.on("deploy_update")
         def handle_deploy_update(data=None):
@@ -3002,16 +3801,34 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             if not self._require_auth("auth_required"):
                 return
             self.logger.info("Shutdown SAVIOUR requested — sending shutdown to all modules then shutting down controller")
-            for mid in list(self.facade.get_modules().keys()):
+            modules = self.facade.get_modules() or {}
+            for mid in list(modules.keys()):
                 try:
                     self.facade.send_command(mid, "shutdown", {})
                 except Exception as e:
                     self.logger.error(f"Failed to send shutdown to module {mid}: {e}")
-            self.socketio.emit("shutdown_saviour_ack", {})
+            targets = [{"id": mid, "name": (m or {}).get("name") or mid,
+                        "ip": (m or {}).get("ip")}
+                       for mid, m in modules.items()]
+            self.socketio.emit("shutdown_saviour_ack", {
+                "modules": [{"id": t["id"], "name": t["name"], "down": False}
+                            for t in targets]})
+
             def _shutdown():
-                time.sleep(5)
+                # Wait (up to SHUTDOWN_WAIT_S) until every module has
+                # actually halted (stops answering ping), reporting each one,
+                # so the browser can say when it's safe to cut the power.
+                down = shutdown_wait.wait_for_modules_down(
+                    targets, timeout_s=shutdown_wait.SHUTDOWN_WAIT_S,
+                    on_change=lambda st: self.socketio.emit(
+                        "shutdown_saviour_progress", {"modules": st}),
+                    sleep=self.socketio.sleep)
+                self.socketio.emit("shutdown_saviour_controller", {
+                    "all_down": all(down.values()),
+                    "halt_s": shutdown_wait.CONTROLLER_HALT_S})
+                self.socketio.sleep(1)
                 subprocess.Popen(['sudo', 'shutdown', 'now'])
-            threading.Thread(target=_shutdown, daemon=True).start()
+            self.socketio.start_background_task(_shutdown)
 
 
         @self.socketio.on('reboot_saviour')
@@ -3078,6 +3895,18 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 success, detail = self.facade.controller.notifier.send_test(webhook_url=override_url)
                 self.socketio.emit("teams_test_result", {"success": success, "detail": detail})
             threading.Thread(target=_run, daemon=True, name="teams-test").start()
+
+        @self.socketio.on("test_ntfy")
+        def handle_test_ntfy(data=None):
+            if not self._require_auth("auth_required"):
+                return
+            # Like test_teams_webhook: tests the typed (maybe unsaved) URL/token.
+            data = data if isinstance(data, dict) else {}
+            def _run():
+                success, detail = self.facade.controller.notifier.send_ntfy_test(
+                    url=data.get("url"), token=data.get("token"))
+                self.socketio.emit("ntfy_test_result", {"success": success, "detail": detail})
+            threading.Thread(target=_run, daemon=True, name="ntfy-test").start()
 
         @self.socketio.on("get_bug_report")
         def handle_get_bug_report(data=None):
@@ -3182,6 +4011,53 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     'error': str(e)
                 })
 
+        @self.socketio.on('get_network_overview')
+        def handle_get_network_overview(data=None):
+            """System -> Network tab. Read-only; guests may view it, like the
+            rest of the System page. Replies to the asking client only."""
+            try:
+                overview = self.facade.get_network_overview()
+            except Exception as e:
+                self.logger.exception("get_network_overview failed")
+                overview = {"error": str(e)}
+            from flask_socketio import emit as _emit
+            _emit('network_overview', overview)
+
+        @self.socketio.on('release_dhcp_lease')
+        def handle_release_dhcp_lease(data=None):
+            """System -> Network tab "Release lease" (admin). Replies to the
+            asking client with release_dhcp_lease_result."""
+            from flask_socketio import emit as _emit
+
+            from src.controller.network_overview import LeaseReleaseError
+            if not self._require_auth('release_dhcp_lease_result',
+                                      {"ok": False, "detail": "Login required for this action"}):
+                return
+            data = data if isinstance(data, dict) else {}
+            ip, mac = data.get("ip"), data.get("mac")
+            try:
+                result = self.facade.release_dhcp_lease(ip, mac)
+            except LeaseReleaseError as e:
+                result = {"ok": False, "ip": ip, "mac": mac, "detail": str(e)}
+            except Exception as e:
+                self.logger.exception("release_dhcp_lease failed")
+                result = {"ok": False, "ip": ip, "mac": mac, "detail": str(e)}
+            _emit('release_dhcp_lease_result', result)
+
+        @self.socketio.on('get_sync_overview')
+        def handle_get_sync_overview(data=None):
+            """System -> Sync tab. Read-only, so guests may view it like the
+            rest of the System page. Replies to the asking client only: the
+            payload carries up to 240 history points per module."""
+            window_s = (data or {}).get("window_s") if isinstance(data, dict) else None
+            try:
+                overview = self.facade.get_sync_overview(window_s)
+            except Exception as e:
+                self.logger.exception("get_sync_overview failed")
+                overview = {"error": str(e)}
+            from flask_socketio import emit as _emit
+            _emit('sync_overview', overview)
+
         @self.socketio.on('get_module_health')
         def handle_get_module_health():
             """Handle request for module health status"""
@@ -3218,8 +4094,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 with self._auth_lock:
                     self._authenticated_sids.add(request.sid)
                 self.socketio.emit("login_success", room=request.sid)
+                self._broadcast_clients()
             else:
                 self.socketio.emit("login_error", "Wrong password", room=request.sid)
+
+
+        @self.socketio.on("logout")
+        def handle_logout(data=None):
+            # The browser forgets the password itself (auth.js logOut); this
+            # drops the live connection's admin rights too, which otherwise
+            # lasted until its next reconnect.
+            with self._auth_lock:
+                self._authenticated_sids.discard(request.sid)
+            self.socketio.emit("logout_success", room=request.sid)
+            self._broadcast_clients()
 
 
         @self.socketio.on("request_download_token")
@@ -3459,7 +4347,6 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         modules' current logs, the session_events.log / metadata /
         per-module stop journals already on the share — zipped and handed
         back as a download token (same store/route as the fleet report)."""
-        import re
 
         self.socketio.emit("bug_report_status", {"status": "collecting"},
                            room=requester_sid)
@@ -3474,17 +4361,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                  else dict(session))
         mods = list(sdict.get("modules", []))
 
-        # journal window: 10 min before the session's start_time
-        # ("YYYYMMDD-HHMMSS"), so a module already in a bad state / PTP
+        # journal window: 10 min before the session's start_time (a
+        # timestamps.py stamp, UTC), so a module already in a bad state / PTP
         # already drifting before recording began is in the bundle too.
+        # journalctl takes the time with an explicit " UTC".
         from datetime import timedelta
         since = None
-        st = sdict.get("start_time") or ""
-        m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})", st)
-        if m:
-            start_dt = datetime(int(m[1]), int(m[2]), int(m[3]),
-                                int(m[4]), int(m[5]), int(m[6]))
-            since = (start_dt - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+        start_dt = timestamps.parse(sdict.get("start_time"))
+        if start_dt:
+            since = (start_dt - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S") + " UTC"
 
         modules = self.facade.get_modules() if self.facade else {}
         online = [mid for mid in mods if modules.get(mid, {}).get("online")]
@@ -3524,8 +4409,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             try:
                 hours = 24.0
                 if since:
-                    age = (datetime.now() - datetime.strptime(
-                        since, "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600
+                    age = (timestamps.utc_now() - (start_dt - timedelta(minutes=10))
+                           ).total_seconds() / 3600
                     hours = max(1.0, min(age + 1, 24 * 30))
                 zf.writestr(f"{root}/controller/ptp_history.csv",
                             "".join(self.facade.export_ptp_history_csv(hours)))
@@ -3614,6 +4499,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             "error": error or probe["error"],
             "checked_at": now,
             "destination": self._export_destination_label(),
+            "kind": probe.get("kind", "nas"),
+            "path": probe.get("path"),
             "reachable": probe["reachable"],
             "writable": probe["writable"],
             "free_bytes": free,
@@ -3641,6 +4528,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
 
         overview = self._storage_overview()
         self._sample_data_rate_history(now, overview)
+        self._save_storage_history()
 
         self.socketio.emit("nas_health_update", new)
         self.socketio.emit("storage_overview", overview)
@@ -3665,6 +4553,40 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         except Exception as e:
             self.logger.debug(f"_sample_data_rate_history failed: {e}")
 
+    # Both Storage-page histories, kept across restarts (they were in memory
+    # only, so every update or reboot emptied the charts). Written after each
+    # sample (default every 5 min); only where the controller state dir exists.
+    _STORAGE_HISTORY_FILE = "/var/lib/saviour/controller/storage_history.json"
+
+    def _load_storage_history(self) -> None:
+        path = self._STORAGE_HISTORY_FILE
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            self._nas_history.extend(
+                (float(t), int(free), int(total)) for t, free, total in data.get("nas", []))
+            self._data_rate_history.extend(
+                (float(t), float(fleet), dict(per or {}))
+                for t, fleet, per in data.get("rate", []))
+            self._prune_nas_history()
+        except (OSError, ValueError, TypeError) as e:
+            self.logger.warning(f"Storage history unreadable ({e}); starting empty")
+
+    def _save_storage_history(self) -> None:
+        path = self._STORAGE_HISTORY_FILE
+        if not os.path.isdir(os.path.dirname(path)):
+            return
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"nas": [list(s) for s in self._nas_history],
+                           "rate": [list(s) for s in self._data_rate_history]}, f)
+            os.replace(tmp, path)
+        except OSError as e:
+            self.logger.warning(f"Could not save storage history: {e}")
+
     def _prune_nas_history(self):
         cutoff = time.time() - self._NAS_HISTORY_RETENTION_S
         h = self._nas_history
@@ -3676,7 +4598,9 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         fallback when none is configured."""
         ip = self.config.get("export.share_ip", "")
         share = self.config.get("export.share_path", "controller_share")
-        return f"//{ip}/{share}" if ip else "controller local share"
+        if ip:
+            return f"//{ip}/{share}"
+        return self.config.get("export.mount_path", "/home/pi/controller_share")
 
     def _storage_overview(self) -> dict:
         """Snapshot for the Storage page: destination/NAS state, aggregate
@@ -3786,8 +4710,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             est_share_runway_hours = round(
                 share_free_gb * 1024 / fleet_est_mb_per_min / 60, 1)
 
+        try:
+            min_free_pct = float(nas.get("min_free_pct")
+                                 if nas.get("min_free_pct") is not None
+                                 else self.config.get("recording.nas_min_free_pct", 5))
+        except (TypeError, ValueError):
+            min_free_pct = None
+        forecast = fill_forecast(list(self._nas_history), time.time(),
+                                 min_free_pct=min_free_pct)
+
         return {
             "nas": self._nas_health,
+            # GB/day the share has filled at over the last 7 days, and when
+            # it fills (and crosses the new-session floor) at that rate.
+            "fill_forecast": forecast,
             "exports": {
                 "pending": pending,
                 "failed": failed,
@@ -3980,7 +4916,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     recordings.append({
                         'filename': f"controller/{file.relative_to(self.habitat_share_dir)!s}",
                         'size': file.stat().st_size,
-                        'created': datetime.fromtimestamp(file.stat().st_ctime).strftime('%Y-%m-%d %H:%M:%S'),
+                        'created': timestamps.iso(timestamps.from_epoch(file.stat().st_ctime)),
                         'is_exported': True,
                         'destination': 'controller'
                     })
@@ -4060,6 +4996,11 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         """To be overriden by rig specific functionality"""
         pass
 
+    def handle_special_command(self, module_id, command, params) -> bool:
+        """Rig variants override this to gate a frontend send_command:
+        return True if it was handled (and must not be sent on)."""
+        return False
+
 
     def handle_module_status(self, module_id, status) -> bool:
         """Handle status update from a module and emit to frontend.
@@ -4075,6 +5016,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             status_type = status.get('type')
             if not status_type:
                 self.logger.warning(f"Bad status type: {status}")
+
+            old_id = self._pending_retypes.pop(module_id, None)
+            if old_id:
+                self.logger.info(f"{old_id} is back as {module_id}; forgetting {old_id}")
+                self.facade.forget_module(old_id)
+                self.socketio.emit("module_type_change_result", {
+                    "module_id": old_id, "stage": "done", "new_module_id": module_id,
+                    "output": f"{old_id} is now {module_id}"})
+
+            for listener in self.module_status_listeners:
+                try:
+                    listener(module_id, status)
+                except Exception as e:
+                    self.logger.error(f"Module status listener failed: {e!s}")
 
             match status_type:
                 # Handle recordings list response
@@ -4134,6 +5089,20 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 # and the /api/v1/events SSE stream, which is the point of this
                 # one -- an external experiment controller reacting to a TTL
                 # input (lever press, an external trigger) without polling.
+                # A bench run of the TTL session protocol (test_protocol):
+                # running / finished / stopped / error / refused, for the
+                # Protocol tab's Test routine button.
+                case "ttl_protocol_test":
+                    self.socketio.emit("ttl_protocol_test", {
+                        k: v for k, v in status.items() if k != "type"
+                    } | {"module_id": module_id})
+
+                # The sound module's half of a rig Test routine.
+                case "sound_protocol_test":
+                    self.socketio.emit("sound_protocol_test", {
+                        k: v for k, v in status.items() if k != "type"
+                    } | {"module_id": module_id})
+
                 case "ttl_edge":
                     edge = {
                         "module_id": module_id,
@@ -4145,6 +5114,31 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     }
                     self.socketio.emit("ttl_edge", edge)
                     self._publish_api_event("ttl_edge", edge)
+
+                # RFID reads and presence visits (rfid_module.py), fanned out
+                # like ttl_edge: Socket.IO for live monitoring in the web UI
+                # and the /api/v1/events SSE stream for an external experiment
+                # controller to trigger on. The durable copy is the module's
+                # local store + MariaDB sync, not this path (lossy by design).
+                case "rfid_read" | "rfid_enter" | "rfid_exit":
+                    event = {k: v for k, v in status.items() if k != "type"}
+                    event["module_id"] = module_id
+                    self.socketio.emit(status_type, event)
+                    self._publish_api_event(status_type, event)
+
+                # Per-AudioMoth level/peak/clip from microphone modules at
+                # monitoring.levels_hz (habitat dashboard meters). Display
+                # only, so Socket.IO and not the SSE stream.
+                case "audio_levels":
+                    self.socketio.emit("audio_levels", {
+                        "module_id": module_id,
+                        "levels": status.get("levels") or [],
+                        "timestamp": status.get("timestamp"),
+                    })
+
+                case "rfid_bus_status":
+                    self.socketio.emit("module_status",
+                                       {**status, "module_id": module_id})
 
                 # Generic failure path: Command._handle_error() sends this on any
                 # unhandled exception (or unknown command) while executing a command.
@@ -4182,6 +5176,12 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 case "loom_roi_updated":
                     self.socketio.emit('module_status', {**status, 'module_id': module_id})
 
+                case "lighting_state":
+                    # DMX lighting pushes this on every event (phase change,
+                    # override, fault, config change).
+                    self.socketio.emit("lighting_state", {
+                        "module_id": module_id, "state": status.get("state")})
+
                 case "heartbeat":
                     version = status.get("version")
                     if version:
@@ -4196,11 +5196,64 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                             "sensor_modes": status.get("sensor_modes", []),
                             "sensor_model": status.get("sensor_model", ""),
                             "has_autofocus": status.get("has_autofocus", False),
+                            "ir_filter_removed": status.get("ir_filter_removed"),
+                        })
+                    elif command in self.LIGHTING_COMMANDS:
+                        self.socketio.emit("lighting_state", {
+                            "module_id": module_id,
+                            "command": command,
+                            "result": status.get("result"),
+                            "error": status.get("error"),
+                            "state": status.get("state"),
+                        })
+                    elif command == "rfid_db_test":
+                        self.socketio.emit("rfid_db_test_result", {
+                            "module_id": module_id,
+                            "ok": bool(status.get("ok")),
+                            "message": status.get("message", ""),
+                            "status": status.get("status"),
+                        })
+                    elif command in ("list_hefs", "fetch_hef", "delete_hef", "set_hef_metadata"):
+                        self.socketio.emit("hef_list_response", {
+                            "module_id": module_id,
+                            "hailo_present": status.get("hailo_present", False),
+                            "hefs": status.get("hefs", []),
+                            "current": status.get("current", ""),
+                            "fetched": status.get("fetched"),
+                            "metadata_saved": status.get("metadata_saved"),
+                            "error": status.get("error"),
+                        })
+                    elif command == "sync_selftest":
+                        # "started", or the module's refusal (recording, no
+                        # buzzer pin, ultrasonic tone without the overlay).
+                        self.socketio.emit("sync_selftest_state", {
+                            "module_id": module_id,
+                            "result": status.get("result"),
+                            "message": status.get("message", ""),
+                        })
+                    elif command in ("test_led_strip", "stop_led_test"):
+                        # The TTL card's LED strip Test panel.
+                        self.socketio.emit("led_test_result", {
+                            "module_id": module_id,
+                            "command": command,
+                            "result": status.get("result"),
+                            "message": status.get("message", ""),
+                            "strips": status.get("strips"),
+                            "seconds": status.get("seconds"),
+                        })
+                    elif command == "play_sound":
+                        # The sound card's output Test buttons.
+                        self.socketio.emit("sound_test_result", {
+                            "module_id": module_id,
+                            "result": status.get("result"),
+                            "message": status.get("message", ""),
                         })
                     elif command == "list_audiomoths":
                         self.socketio.emit("audiomoth_list_response", {
                             "module_id": module_id,
                             "audiomoths": status.get("audiomoths", {}),
+                            # serial -> {external, active} microphone input
+                            "inputs": status.get("inputs", {}),
                         })
                     elif command == "update_saviour":
                         result = status.get("result")
@@ -4219,6 +5272,35 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                                 "reboot_required": result == "reboot_required",
                                 "output": status.get("output", ""),
                             })
+                    elif command == "scan_hardware":
+                        # "started" is the immediate return; the scan follows.
+                        result = status.get("result")
+                        if result in ("success", "error"):
+                            self.socketio.emit("module_hardware_scan", {
+                                "module_id": module_id,
+                                "ok": result == "success",
+                                "items": status.get("items", []),
+                                "suggested": status.get("suggested", []),
+                                "current_type": status.get("current_type"),
+                                "output": status.get("output", ""),
+                            })
+                    elif command == "change_module_type":
+                        # "started" (preparing), then "success" (reprovisioning
+                        # in a detached unit; the module restarts under
+                        # new_module_id) or "error" (nothing changed).
+                        result = status.get("result")
+                        if result == "success" and status.get("new_module_id"):
+                            # Forget the old id once the new one reports in
+                            # (top of this method), so the old row stays to
+                            # show progress until then.
+                            self._pending_retypes[status["new_module_id"]] = module_id
+                        self.socketio.emit("module_type_change_result", {
+                            "module_id": module_id,
+                            "stage": result,
+                            "output": status.get("output", ""),
+                            "new_type": status.get("new_type"),
+                            "new_module_id": status.get("new_module_id"),
+                        })
                     elif command == "shutdown":
                         self.socketio.emit("module_shutdown_ack", {"module_id": module_id})
                     elif command == "set_loom_roi" and status.get("status") == "error":
@@ -4242,8 +5324,18 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 # fell to the variant's handle_special_module_status, which
                 # logs "No logic for ..." as a WARNING on every module
                 # (re)connect and export.
-                case ("export_ready" | "export_failed" | "sync_selftest_result"
-                      | "status" | "streaming_started" | "streaming_stopped"):
+                # The microphone card's Sync tab shows the self-test result
+                # (no secrets in it; the Controller also stores it).
+                case "sync_selftest_result":
+                    self.socketio.emit("sync_selftest_result",
+                                       {**status, "module_id": module_id})
+
+                case ("export_ready" | "export_failed" | "export_progress"
+                      | "status" | "streaming_started"
+                      | "streaming_stopped" | "module_config_updated"):
+                    # module_config_updated carries the whole config
+                    # (share password): adopted in controller.py, never
+                    # forwarded to browsers.
                     pass
 
                 case _:

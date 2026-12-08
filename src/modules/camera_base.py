@@ -20,6 +20,7 @@ import collections
 import csv
 import datetime
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -39,8 +40,23 @@ from picamera2.outputs import PyavOutput, SplittableOutput
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
-from src.modules import crop_geometry
+from src.modules import crop_geometry, exposure_check
+from src.shared import frame_clock
 from src.shared.ratelimit_log import RateLimitedLogger
+
+
+def _ir_filter_removed(sensor_model: str) -> bool | None:
+    """Whether the sensor has no IR-cut filter, judged from libcamera's model
+    name alone. Official NoIR Camera Module 3s identify themselves (the
+    driver reads the variant off the module: imx708_noir, imx708_wide_noir),
+    so any imx708 is known either way. Other sensors (HQ imx477 etc.) report
+    the same name with or without the filter, so the answer is None."""
+    model = (sensor_model or "").lower()
+    if "noir" in model:
+        return True
+    if model.startswith("imx708"):
+        return False
+    return None
 
 
 @dataclass
@@ -131,6 +147,10 @@ class CameraBase(Module):
         self.sensor_modes = []
         self.sensor_model = ""
         self.has_autofocus = False
+        # True/False when the sensor model tells us (see _ir_filter_removed),
+        # None when it can't (e.g. an HQ imx477 with the filter cut off by
+        # hand looks identical to a stock one).
+        self.ir_filter_removed: bool | None = None
         # None once a sensor is confirmed present and configured; otherwise a
         # human-readable reason. Surfaced two ways: passively every heartbeat
         # via get_health(), and as the explicit failure reason from the
@@ -147,9 +167,11 @@ class CameraBase(Module):
             self.sensor_modes = self.picam2.sensor_modes
             self.sensor_model = self.picam2.camera_properties.get("Model", "").lower()
             self.has_autofocus = "imx708" in self.sensor_model
+            self.ir_filter_removed = _ir_filter_removed(self.sensor_model)
             self.logger.info(
                 f"Sensor model: {self.sensor_model!r}, "
-                f"autofocus: {self.has_autofocus}"
+                f"autofocus: {self.has_autofocus}, "
+                f"IR filter removed: {self.ir_filter_removed}"
             )
             time.sleep(0.1)
         except Exception as e:
@@ -177,6 +199,10 @@ class CameraBase(Module):
         # hooks), so this is a reliable proxy for "is libcamera still
         # delivering frames at all" for every camera variant.
         self._last_frame_wall_time = None
+        # Monotonic twins for _camera_wedged(): PTP can step the wall clock
+        # at startup, which would fake a long silence.
+        self._last_frame_mono = None
+        self._camera_started_mono = None
 
         # Rolling capture-cadence window: (monotonic_s, delta_ms, dropped_before)
         # appended every frame with a numeric inter-frame delta by
@@ -188,6 +214,15 @@ class CameraBase(Module):
         # recording-health warning as total silence). One append + a short
         # popleft loop per frame.
         self._cadence_window = collections.deque()
+        # Sum of dropped_before over _cadence_window, kept in step with it so
+        # the preview's dropped-frames badge needn't re-sum every frame.
+        self._cadence_dropped = 0
+        # Raw frame timestamps (ns) for the live FrameSync check: the newest
+        # ~10 s are fitted to a frame clock (src/shared/frame_clock.py) for
+        # each heartbeat, so the controller can compare a sync client's frame
+        # phase with its server's while recording. maxlen covers 10 s at
+        # 200 fps.
+        self._frame_clock_ts = collections.deque(maxlen=2048)
 
         # Configure camera -- skipped entirely if no sensor was found above.
         # A configure-time failure (sensor present but unhappy, e.g. a bad
@@ -283,6 +318,11 @@ class CameraBase(Module):
         self._exposure_sample_history: collections.deque = collections.deque(maxlen=3)
         self._exposure_over_pct = 0.0    # % of sampled pixels at/near white
         self._exposure_under_pct = 0.0   # % at/near black
+        # exposure_check verdict over the history: "ok" | "over" | "under" |
+        # "low_contrast"; and the latest sample (histogram etc.) for the
+        # camera card's /exposure.json.
+        self._exposure_verdict = "ok"
+        self._exposure_latest: dict | None = None
         self._exposure_last_sample_s = 0.0
         # so the WARNING log fires on the transition, not every frame
         self._exposure_warned = False
@@ -351,6 +391,7 @@ class CameraBase(Module):
             "sensor_modes": enriched,
             "sensor_model": self.sensor_model,
             "has_autofocus": self.has_autofocus,
+            "ir_filter_removed": self.ir_filter_removed,
         }
 
 
@@ -665,6 +706,7 @@ class CameraBase(Module):
             if fps != self.fps and hasattr(self, "_cadence_window"):
                 # mixed old/new inter-frame deltas would spike the cadence CV
                 self._cadence_window.clear()
+                self._cadence_dropped = 0
             self.fps = fps
             if self.config.get("camera.manual_exposure", False):
                 exposure_time = self.config.get("camera.exposure_time", 10000)
@@ -752,12 +794,74 @@ class CameraBase(Module):
         except Exception as e:
             self.logger.warning(f"CSV flush error: {e}")
 
+    def _start_picam(self) -> None:
+        """picam2.start(), stamping the time for _camera_wedged()."""
+        self.picam2.start()
+        self._camera_started_mono = time.monotonic()
+
+    def _camera_wedged(self) -> bool:
+        """True when the started camera has delivered no frame for _WEDGE_S
+        (or none at all since a start at least that long ago).
+
+        libcamera 0.5.2 wedges a FrameSync client that starts while its server
+        is down or restarting (`Camera frontend has timed out!`), and a later
+        picam2.stop() then freezes the interpreter with the GIL held, so
+        nothing but the systemd watchdog gets it back (camera_0fcc,
+        2026-10-23). The timeout message only reaches libcamera's stderr, so
+        missing frames are the signal."""
+        started = getattr(self, "_camera_started_mono", None)
+        if started is None:
+            return False
+        now = time.monotonic()
+        wedge_s = max(3.0, 10.0 / max(float(self.fps or 1), 0.1))
+        if now - started < wedge_s:
+            return False
+        last = getattr(self, "_last_frame_mono", None)
+        return last is None or last < started or now - last > wedge_s
+
+    def _watchdog_alive(self) -> tuple[bool, str | None]:
+        """Also catch a camera that wedges with no config change to notice it
+        (a FrameSync client whose server restarted under it -- APA rig fleet
+        update, 2026-10-23: no livestream for 3.5 min until a set_config
+        happened to arrive). Polled by the keep-alive thread every ~20 s."""
+        picam2 = getattr(self, "picam2", None)
+        if (picam2 is not None and getattr(picam2, "started", False)
+                and self._camera_wedged() and not self._recording_active()):
+            self._restart_service_for_wedged_camera()
+        return super()._watchdog_alive()
+
+    def _restart_service_for_wedged_camera(self) -> None:
+        """Exit so systemd (Restart=always, RestartSec=10) restarts the
+        service: ~13 s back, against ~60 s for the watchdog after a frozen
+        stop(). The new config was saved before configure_module() ran, so
+        the module comes back with it."""
+        self.logger.error(
+            "Camera has stopped delivering frames (libcamera "
+            "wedged, e.g. a FrameSync client whose server was restarting) -- "
+            "restarting the service instead of stopping the camera, which "
+            "would freeze")
+        logging.shutdown()
+        os._exit(1)
+
+    @staticmethod
+    def _split_orientation(hflip: bool, vflip: bool, rotation: int) -> tuple[bool, bool, int]:
+        """(ISP hflip, ISP vflip, software rotation) for the configured flips
+        and rotation. 180° becomes an ISP hflip+vflip, combined with the
+        user's flips by XOR; 90°/270° need a transpose the ISP can't do, so
+        they stay in software."""
+        if rotation == 180:
+            return (not hflip, not vflip, 0)
+        return (hflip, vflip, rotation)
+
     def _configure_camera(self):
         """Configure the camera with current settings — shared by every camera variant."""
         try:
             self.logger.info("Configure camera called")
 
             if self.picam2.started:
+                if self._camera_wedged() and not self._recording_active():
+                    self._restart_service_for_wedged_camera()
+                    return
                 self.picam2.stop()
 
             # Clear stale frame so reconnecting clients wait for fresh data
@@ -876,11 +980,18 @@ class CameraBase(Module):
             rotation = int(self.config.get("camera.rotation", 0))
             if rotation not in (0, 90, 180, 270):
                 rotation = 0
-            self._rotation = rotation
             self._rotation_logged = False  # reset so post_callback logs the first rotated frame
-            # hflip/vflip are supported by the ISP; rotation is done in the
-            # frame callback because the ISP drops the transpose component of
-            # rot90/rot270, producing a plain flip instead of a true rotation.
+            # hflip/vflip are supported by the ISP. 180° is exactly hflip+vflip,
+            # so it goes to the ISP too (XOR with the user's flips): rotating a
+            # 1000x1000 frame with np.rot90 on the capture thread, plus the
+            # preview copy, cost the APA camera several ms a frame (2026-11-10).
+            # 90°/270° stay in the frame callback because the ISP drops the
+            # transpose component of rot90/rot270, producing a plain flip
+            # instead of a true rotation.
+            if rotation == 180:
+                self.logger.info("Rotation 180° done in the ISP (hflip+vflip)")
+            hflip, vflip, rotation = self._split_orientation(hflip, vflip, rotation)
+            self._rotation = rotation
             transform = Transform(hflip=hflip, vflip=vflip)
             if hflip or vflip:
                 self.logger.info(f"Hardware transform: hflip={hflip} vflip={vflip}")
@@ -960,8 +1071,10 @@ class CameraBase(Module):
         self._csv_flush_thread.start()
         self.facade.add_session_file(self._current_csv_path)
 
-    def _close_timestamp_csv(self) -> None:
-        """Flush, close, and stage the current timestamp CSV for export."""
+    def _close_timestamp_csv(self, stage: bool = True) -> str | None:
+        """Flush, close, and (unless `stage` is False) stage the current
+        timestamp CSV for export. Returns its path, or None if none was open."""
+        path = None
         if self._timestamp_csv_file is not None:
             self._csv_flush_stop.set()
             if self._csv_flush_thread is not None:
@@ -974,8 +1087,11 @@ class CameraBase(Module):
             self._timestamp_csv_file = None
             self._timestamp_csv_writer = None
             if self._current_csv_path:
-                self.facade.stage_file_for_export(self._current_csv_path)
+                path = self._current_csv_path
+                if stage:
+                    self.facade.stage_file_for_export(path)
                 self._current_csv_path = None
+        return path
 
     def _probe_encoded_frames(self, video_path: str) -> int | None:
         """Frames actually in the container, via ffprobe packet count.
@@ -1026,6 +1142,9 @@ class CameraBase(Module):
                 "deficit_vs_csv": (csv_rows_written - encoded
                                    if encoded is not None else None),
                 "fps_target": self.fps,
+                "sensor_model": self.sensor_model,
+                # From the model name only: null = can't tell (HQ etc.).
+                "ir_filter_removed": self.ir_filter_removed,
                 "sync_mode": self.config.get("camera.sync_mode", "none"),
                 "dropped_before_total": int(dropped_before_total),
                 # Whether _stop_recording's ffmpeg -c copy -reset_timestamps
@@ -1099,7 +1218,7 @@ class CameraBase(Module):
             self.facade.add_session_file(filename)
 
             if not self.picam2.started:
-                self.picam2.start()
+                self._start_picam()
                 time.sleep(0.1)
 
             self.file_output = SplittableOutput(PyavOutput(filename, format="mpegts"))
@@ -1365,11 +1484,13 @@ class CameraBase(Module):
         _frame_precallback for every frame that has a numeric delta_ms."""
         now = time.monotonic()
         w = self._cadence_window
-        w.append((now, float(delta_ms), int(dropped_before or 0)))
+        dropped = int(dropped_before or 0)
+        w.append((now, float(delta_ms), dropped))
+        self._cadence_dropped += dropped
         window_s = self.config.get("recording._cadence_window_secs", 10.0)
         cutoff = now - window_s
         while w and w[0][0] < cutoff:
-            w.popleft()
+            self._cadence_dropped -= w.popleft()[2]
 
     def _capture_cadence_status(self) -> tuple[str, str | None, dict]:
         """Summarise the rolling capture-cadence window.
@@ -1421,6 +1542,23 @@ class CameraBase(Module):
             ), stats
         return "ok", f"{measured_fps:.1f} fps, gap CV {rate_cv:.3f}", stats
 
+    def frame_clock_status(self) -> dict | None:
+        """This camera's frame clock over the last ~10 s, for the heartbeat
+        (ModuleHealthSnapshot.frame_clock): the fitted time of the newest
+        frame, the frame period and the camera's own timing jitter, plus its
+        FrameSync role. The controller places sync clients on the server's
+        grid with it (controller/framesync_live.py). None when no frames have
+        arrived in the last few seconds."""
+        ts = list(self._frame_clock_ts)
+        if not ts or time.time_ns() - ts[-1] > 3_000_000_000:
+            return None
+        fit = frame_clock.fit_frame_clock(
+            ts, window_s=self.config.get("recording._cadence_window_secs", 10.0))
+        if fit is None:
+            return None
+        fit["sync_mode"] = self.config.get("camera.sync_mode", "none") or "none"
+        return fit
+
 
     """Timestamping frames"""
     # Cached wall-clock minus monotonic offset in nanoseconds.
@@ -1471,6 +1609,30 @@ class CameraBase(Module):
         interval. Default: no-op."""
         pass
 
+    def _process_main_preview_frame(self, m: "_FrameShim", timing: FrameTiming) -> None:
+        """Hook: overlays for the high-quality livestream, which is a copy of
+        the recorded main frame (so it already carries whatever
+        _process_main_frame burned in). Only add preview-only overlays here.
+        Default: no-op."""
+        pass
+
+    def _frame_request_hook(self, req, timing: FrameTiming, main_shape: tuple,
+                            main_rot_k: int) -> Any:
+        """Hook: runs on EVERY frame (recording or not) after the main-stream
+        processing, with the libcamera request (map other streams with
+        MappedArray(req, "lores")). `main_rot_k` is the number of np.rot90
+        quarter turns applied to the main frame in place (0 unless a software
+        rotation was applied: 90/270 on a square output). Whatever it returns is handed to
+        _emit_csv_row with this frame's row. Default: no-op."""
+        return None
+
+    def _emit_csv_row(self, row: list, token: Any) -> None:
+        """Queue one CSV row for the flush worker. A subclass may hold rows
+        back (keeping their order) to fill in columns computed off the
+        capture thread; it must release them before _close_timestamp_csv's
+        final drain. Default: append straight away."""
+        self._csv_row_buffer.append(row)
+
     def _after_frame_hook(self, timing: FrameTiming) -> None:
         """Hook: runs once per frame after all main/lores processing and the
         CSV write. For anything that needs to happen every frame but isn't
@@ -1478,31 +1640,74 @@ class CameraBase(Module):
         pass
 
 
+    def _warning_baseline(self, frame, line: int) -> int:
+        """Baseline y for top-left warning line `line` (0, 1, ...): under a
+        top timestamp drawn on this frame (its cached layout from
+        _apply_timestamp), so the warnings never sit on it; else from the top."""
+        y0 = 22
+        h, w = frame.shape[:2]
+        for stream in ("lores", "main"):
+            c = getattr(self, f"_ts_layout_{stream}", None)
+            # cache_key = (size_preset, view_h, view_w, text_len, compensate_k, bottom)
+            if (c and c[1] == h and c[2] == w and c[4] == 0 and not c[5]
+                    and c[-1] is not None):
+                y0 = c[-1] + c[-3] + 18      # timestamp baseline + padding + a line
+                break
+        return y0 + 22 * line
+
     def _apply_exposure_overlay(self, frame) -> None:
-        """Draw a top-left 'OVEREXPOSED N%' / 'UNDEREXPOSED N%' warning when
-        _maybe_sample_exposure's rolling figure is over camera.exposure_warn_pct.
-        No-op otherwise."""
+        """Draw a top-left 'OVEREXPOSED N%' / 'UNDEREXPOSED N%' / 'LOW
+        CONTRAST' warning when exposure_check's rolling verdict says so (a
+        clipped background with a well-exposed subject is fine). No-op
+        otherwise."""
         try:
-            warn_pct = float(self.config.get("camera.exposure_warn_pct", 5.0))
-            over, under = self._exposure_over_pct, self._exposure_under_pct
-            if max(over, under) < warn_pct:
-                return
-            if over >= under:
-                text, col = f"OVEREXPOSED {over:.0f}%", (60, 60, 255)   # BGR red
+            verdict = self._exposure_verdict
+            if verdict == "over":
+                text, col = f"OVEREXPOSED {self._exposure_over_pct:.0f}%", (60, 60, 255)   # BGR red
+            elif verdict == "under":
+                text, col = f"UNDEREXPOSED {self._exposure_under_pct:.0f}%", (0, 200, 255)  # amber
+            elif verdict == "low_contrast":
+                text, col = "LOW CONTRAST", (0, 200, 255)
             else:
-                text, col = f"UNDEREXPOSED {under:.0f}%", (0, 200, 255)  # amber
-            cv2.putText(frame, text, (10, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                return
+            y = self._warning_baseline(frame, 0)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                         0.55, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, text, (10, 22), cv2.FONT_HERSHEY_SIMPLEX,
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                         0.55, col, 1, cv2.LINE_AA)
         except Exception:
             pass
 
+    def _apply_drop_overlay(self, frame) -> None:
+        """Draw a red top-left 'DROPPED N FRAMES (last Ns)' warning while
+        the rolling capture-cadence window holds any dropped frames (gaps in
+        the sensor timestamps, as counted in the CSV's dropped_before), on
+        the line below an exposure warning. No-op when nothing was dropped,
+        so it clears itself one window after the drops stop."""
+        try:
+            dropped = self._cadence_dropped
+            if dropped <= 0:
+                return
+            w = self._cadence_window
+            span = w[-1][0] - w[0][0] if len(w) > 1 else 0.0
+            text = f"DROPPED {dropped} FRAME{'S' if dropped != 1 else ''}"
+            if span >= 1:
+                text += f" (last {span:.0f}s)"
+            exposure_shown = (self._exposure_verdict in ("over", "under", "low_contrast")
+                              and self.config.get("camera.exposure_overlay", True))
+            y = self._warning_baseline(frame, 1 if exposure_shown else 0)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (60, 60, 255), 1, cv2.LINE_AA)
+        except Exception:
+            pass
+
     def _maybe_sample_exposure(self, arr) -> None:
-        """Once per camera.exposure_check_interval_s, measure what fraction of
-        a strided subsample of the frame is clipped to white / crushed to
-        black, and roll it into _exposure_over_pct / _exposure_under_pct
-        (mean of the last few samples, ~a few seconds). Logs a WARNING on the
+        """Once per camera.exposure_check_interval_s, assess a strided
+        subsample of the frame (exposure_check.assess: clipping, spread,
+        histogram) and roll the last few into _exposure_over_pct /
+        _exposure_under_pct / _exposure_verdict. Logs a WARNING on the
         transition into a sustained-bad state, cleared on recovery. Cheap: a
         ~1/64 subsample once a second."""
         now = time.monotonic()
@@ -1513,24 +1718,29 @@ class CameraBase(Module):
         try:
             hi = int(self.config.get("camera.exposure_clip_high", 250))
             lo = int(self.config.get("camera.exposure_clip_low", 5))
+            warn_pct = float(self.config.get("camera.exposure_warn_pct", 5.0))
             sub = arr[::8, ::8]
             # any channel clipping counts as clipped
             luma = sub.max(axis=2) if sub.ndim == 3 else sub
-            n = luma.size or 1
-            over = 100.0 * int(np.count_nonzero(luma >= hi)) / n
-            under = 100.0 * int(np.count_nonzero(luma <= lo)) / n
-            self._exposure_sample_history.append((over, under))
-            h = self._exposure_sample_history
-            self._exposure_over_pct = sum(o for o, _ in h) / len(h)
-            self._exposure_under_pct = sum(u for _, u in h) / len(h)
+            sample = exposure_check.assess(luma, hi=hi, lo=lo, warn_pct=warn_pct)
+            self._exposure_latest = {**sample, "t": time.time(), "hi": hi, "lo": lo}
+            self._exposure_sample_history.append(sample)
+            rolled = exposure_check.verdict_of(list(self._exposure_sample_history), warn_pct)
+            self._exposure_over_pct = rolled["over_pct"]
+            self._exposure_under_pct = rolled["under_pct"]
+            self._exposure_verdict = rolled["verdict"]
 
-            warn_pct = float(self.config.get("camera.exposure_warn_pct", 5.0))
-            bad = max(self._exposure_over_pct, self._exposure_under_pct) >= warn_pct
+            bad = rolled["verdict"] != "ok"
             if bad and not self._exposure_warned:
-                self.logger.warning(
-                    f"Exposure out of range: {self._exposure_over_pct:.1f}% of the "
-                    f"frame is clipped white, {self._exposure_under_pct:.1f}% crushed "
-                    f"black -- check exposure/gain")
+                why = {
+                    "over": f"{rolled['over_pct']:.1f}% of the frame is clipped white "
+                            f"and nothing in it is dark -- lower exposure/gain",
+                    "under": f"{rolled['under_pct']:.1f}% of the frame is crushed black "
+                             f"and nothing in it is bright -- raise exposure/gain",
+                    "low_contrast": f"the image uses only ~{rolled['span']:.0f} grey "
+                                    f"levels -- raise contrast or exposure",
+                }[rolled["verdict"]]
+                self.logger.warning(f"Exposure: {why}")
             elif not bad and self._exposure_warned:
                 self.logger.info("Exposure back within range")
             self._exposure_warned = bad
@@ -1540,6 +1750,7 @@ class CameraBase(Module):
     def _frame_precallback(self, req) -> None:
         try:
             self._last_frame_wall_time = time.time()
+            self._last_frame_mono = time.monotonic()
 
             # Single metadata fetch — reused for timestamp, CSV fields, and overlays.
             meta = req.get_metadata()
@@ -1568,6 +1779,7 @@ class CameraBase(Module):
             else:
                 delta_ms = dropped_before = ""
             self._csv_prev_ns = timestamp
+            self._frame_clock_ts.append(timestamp)
 
             # Use cached config values — read once per config change, not per frame
             monochrome        = self._cb_monochrome
@@ -1615,6 +1827,16 @@ class CameraBase(Module):
                     self._apply_timestamp(
                         m.array, ts_label, "main", compensate_k=compensate_k,
                     )
+                main_shape = m.array.shape
+
+            # Per-frame hook with the whole request (e.g. hailo_camera hands
+            # the lores frame of EVERY frame to its pose model). Told how many
+            # quarter turns the main frame was rotated in place, so it can
+            # orient other streams the same way.
+            csv_token = self._frame_request_hook(
+                req, timing, main_shape,
+                rotation // 90 if rotated_in_place else 0,
+            )
 
             # Buffer CSV row for off-thread write — no file I/O on the capture
             # thread. Gated on _encoder_active so row i always corresponds to
@@ -1632,7 +1854,7 @@ class CameraBase(Module):
                     colour_gains[0], colour_gains[1],
                 ]
                 row.extend(extra.get(col, "") for col in self.CSV_EXTRA_COLUMNS)
-                self._csv_row_buffer.append(row)
+                self._emit_csv_row(row, csv_token)
                 self._frame_id += 1
 
             # Lores stream — only process frames that will actually be JPEG-encoded.
@@ -1846,7 +2068,7 @@ class CameraBase(Module):
             self.logger.info(f"Starting streaming from {self.network.ip}:{port}")
 
             if not self.picam2.started:
-                self.picam2.start()
+                self._start_picam()
                 time.sleep(0.1)
 
             self.is_streaming = self.monitor_stream.start(port)
@@ -1932,11 +2154,18 @@ class CameraBase(Module):
                     actual_fps = getattr(self, "_preview_actual_fps", None)
                     if actual_fps:
                         self._apply_framerate(frame, str(actual_fps), "lores")
+            else:
+                timing = getattr(self, "_preview_timing", None)
+                if timing is not None:
+                    self._process_main_preview_frame(_FrameShim(frame), timing)
 
-            # Exposure-clipping warning, top-left (timestamp is top-center, fps
-            # top-right, subclass overlays bottom-left). Shown on either stream.
+            # Warnings top-left, under the top-centre timestamp (fps top-right,
+            # subclass overlays bottom-left). Shown on either stream.
             if self.config.get("camera.exposure_overlay", True):
                 self._apply_exposure_overlay(frame)
+            # Dropped-frames warning, under the exposure one; nothing at rest.
+            if self.config.get("camera.drop_overlay", True):
+                self._apply_drop_overlay(frame)
 
             ret, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
             if not ret:
@@ -1958,6 +2187,18 @@ class CameraBase(Module):
         frontend livestream screenshot button both fetch — now lives on
         MJPEGStreamServer itself, so every module type that serves a
         monitoring stream gets it, not just cameras."""
+        @self.monitor_stream.app.route('/exposure.json')
+        def exposure_json():
+            """The latest exposure sample (histogram, clipping, verdict) for
+            the camera card's histogram. CORS-open like /snapshot.jpg."""
+            from flask import jsonify
+            latest = self._exposure_latest
+            body = jsonify({**(latest or {}), "verdict": self._exposure_verdict,
+                            "available": latest is not None})
+            body.headers["Access-Control-Allow-Origin"] = "*"
+            body.headers["Cache-Control"] = "no-store"
+            return body
+
         @self.monitor_stream.app.route('/shutdown')
         def shutdown():
             func = request.environ.get('werkzeug.server.shutdown')

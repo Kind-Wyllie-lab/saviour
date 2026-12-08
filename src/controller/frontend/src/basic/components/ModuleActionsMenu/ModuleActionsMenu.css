@@ -25,6 +25,15 @@
   white-space: nowrap;
 }
 
+/* The modals portal to <body>, but keep the wrap reset in case a parent's
+   `white-space: nowrap` ever reaches them again. */
+.actions-modal,
+.actions-confirm-modal {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .actions-modal {
   min-width: 300px;
   max-width: 380px;
@@ -84,4 +93,37 @@
   height: 1px;
   background: var(--border-color);
   margin: 4px 0;
+}
+
+.module-type-select {
+  width: 100%;
+  margin: 4px 0 8px;
+}
+
+/* Button with its status badges (Updated, Mended, Changing type…) stacked
+   under it, so a badge stays inside a narrow table cell or card header. */
+.module-actions {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.module-actions .config-sync-badge {
+  width: max-content;
+  max-width: 110px;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* Change type dialog: what the module's hardware scan found. */
+.module-hw-scan {
+  font-size: 0.85em;
+  margin: 0 0 8px;
+  opacity: 0.85;
+}
+.module-hw-scan--pending { opacity: 0.6; font-style: italic; }
+.module-type-warning {
+  font-size: 0.85em;
+  margin: 6px 0 0;
+  color: var(--warning-color, #d9822b);
 }

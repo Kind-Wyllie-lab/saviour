@@ -127,7 +127,7 @@ class TestPendingRollback:
 
             with patch.object(exp, "_setup_export", return_value=nas_dir), \
                  patch.object(exp, "_update_samba_settings"), \
-                 patch("shutil.copy2", side_effect=raise_on_copy):
+                 patch("src.modules.export._copy_with_progress", side_effect=raise_on_copy):
                 results = exp.export_staged("session")
 
             # session reports failure
@@ -145,7 +145,7 @@ class TestPendingRollback:
             filename = "session_camera_test_002.flac"
             _write_test_file(exp.to_export_folder, filename)
 
-            def partial_copy(src, dst):
+            def partial_copy(src, dst, *_args):
                 # Write a partial file to simulate interrupted copy
                 with open(dst, "wb") as f:
                     f.write(b"PARTIAL")
@@ -153,7 +153,7 @@ class TestPendingRollback:
 
             with patch.object(exp, "_setup_export", return_value=nas_dir), \
                  patch.object(exp, "_update_samba_settings"), \
-                 patch("shutil.copy2", side_effect=partial_copy):
+                 patch("src.modules.export._copy_with_progress", side_effect=partial_copy):
                 exp.export_staged("session")
 
             pending_dest = os.path.join(nas_dir, f"PENDING_{filename}")
@@ -197,6 +197,80 @@ class TestPendingRollback:
             assert results.get("mysession") is False
             # files must still be recoverable in to_export/
             assert len(os.listdir(exp.to_export_folder)) == 2
+
+
+# ---------------------------------------------------------------------------
+# Stranded PENDING_ files (export interrupted by a reboot, test D 2026-10-06)
+# ---------------------------------------------------------------------------
+
+class TestStrandedPendingRecovery:
+    MIC_FILE = ("testDfast-100744_audiomoth_4703_24FCBD0864934CA8_"
+                "(13_20261006-101254).flac")
+
+    def _exp(self, tmpdir):
+        exp = _make_export(tmpdir)
+        exp.module_id = "microphone_4703"
+        exp.facade = MagicMock()
+        exp.facade.get_module_name.return_value = "microphone_4703"
+        return exp
+
+    def test_stranded_file_exports_to_its_real_session_under_its_real_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            exp = self._exp(tmpdir)
+            nas_dir = os.path.join(tmpdir, "nas_session")
+            os.makedirs(nas_dir)
+            _write_test_file(exp.to_export_folder, f"PENDING_{self.MIC_FILE}")
+            # The half-copied stub the interrupted export left on the share.
+            with open(os.path.join(nas_dir, f"PENDING_{self.MIC_FILE}"), "wb") as f:
+                f.write(b"STUB")
+
+            with patch.object(exp, "_setup_export", return_value=nas_dir) as setup, \
+                 patch.object(exp, "_update_samba_settings"):
+                results = exp.export_staged("testDfast-100744")
+
+            target = setup.call_args.args[0]
+            assert target == "testDfast-100744/20261006/microphone_4703"
+            assert results == {"testDfast-100744": True}
+            assert sorted(os.listdir(nas_dir)) == [self.MIC_FILE]
+            assert os.path.getsize(os.path.join(nas_dir, self.MIC_FILE)) > 4
+            assert os.listdir(exp.to_export_folder) == []
+
+    def test_pending_copy_left_alone_when_original_also_present(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            exp = self._exp(tmpdir)
+            nas_dir = os.path.join(tmpdir, "nas_session")
+            os.makedirs(nas_dir)
+            _write_test_file(exp.to_export_folder, self.MIC_FILE)
+            _write_test_file(exp.to_export_folder, f"PENDING_{self.MIC_FILE}")
+
+            with patch.object(exp, "_setup_export", return_value=nas_dir), \
+                 patch.object(exp, "_update_samba_settings"):
+                exp.export_staged("testDfast-100744")
+
+            # The original exports; the stranded copy is moved aside, not
+            # overwritten by the original's own PENDING_ rename.
+            assert os.listdir(nas_dir) == [self.MIC_FILE]
+            assert os.listdir(exp.to_export_folder) == []
+            stranded = f"{exp.to_export_folder}_stranded"
+            assert os.listdir(stranded) == [f"PENDING_{self.MIC_FILE}"]
+            exp.logger.error.assert_called()
+
+    def test_both_held_back_when_stranded_copy_cannot_move(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            exp = self._exp(tmpdir)
+            nas_dir = os.path.join(tmpdir, "nas_session")
+            os.makedirs(nas_dir)
+            _write_test_file(exp.to_export_folder, self.MIC_FILE)
+            _write_test_file(exp.to_export_folder, f"PENDING_{self.MIC_FILE}")
+
+            with patch.object(exp, "_setup_export", return_value=nas_dir), \
+                 patch.object(exp, "_update_samba_settings"), \
+                 patch.object(exp, "_set_aside_stranded", return_value=False):
+                exp.export_staged("testDfast-100744")
+
+            assert os.listdir(nas_dir) == []
+            assert sorted(os.listdir(exp.to_export_folder)) == sorted(
+                [self.MIC_FILE, f"PENDING_{self.MIC_FILE}"])
 
 
 # ---------------------------------------------------------------------------
@@ -657,3 +731,52 @@ class TestExportDateFromFilename:
                 result = exp.export_staged("soak/20260930/camera_test")
 
             assert result["soak"] is False
+
+
+# ---------------------------------------------------------------------------
+# Export progress reports (files / bytes) for the controller's session page
+# ---------------------------------------------------------------------------
+
+class TestExportProgress:
+    def test_copy_with_progress_copies_and_counts(self, tmp_path):
+        from src.modules.export import _copy_with_progress
+
+        src = tmp_path / "a.bin"
+        src.write_bytes(b"x" * 10_000)
+        seen = []
+        _copy_with_progress(str(src), str(tmp_path / "b.bin"), seen.append)
+        assert (tmp_path / "b.bin").read_bytes() == src.read_bytes()
+        assert sum(seen) == 10_000
+
+    def test_progress_totals_throttle_and_final_report(self, tmp_path):
+        from src.modules import export as export_mod
+        from src.modules.export import _ExportProgress
+
+        for name, size in (("a.ts", 600), ("b.csv", 400)):
+            (tmp_path / name).write_bytes(b"x" * size)
+        sent = []
+        clock = [100.0]
+        with patch.object(export_mod.time, "monotonic", lambda: clock[0]):
+            p = _ExportProgress(sent.append, "s/d/m", ["a.ts", "b.csv"], str(tmp_path))
+            p.start_file("a.ts")          # first report
+            p.add_bytes(300)              # throttled (same instant)
+            clock[0] += 2
+            p.add_bytes(300)              # reported
+            p.end_file(600, 600)
+            p.start_file("b.csv")
+            p.end_file(400, 0)            # failed copy: still counted as done
+            p.finish()                    # always reported
+        assert sent[0]["files_total"] == 2 and sent[0]["bytes_total"] == 1000
+        assert sent[1]["bytes_done"] == 600
+        assert sent[-1]["files_done"] == 2 and sent[-1]["bytes_done"] == 1000
+        assert sent[-1]["current_file"] is None
+        assert len(sent) == 3
+
+    def test_a_failing_sender_never_breaks_the_export(self, tmp_path):
+        from src.modules.export import _ExportProgress
+
+        def boom(_d):
+            raise RuntimeError("zmq down")
+
+        p = _ExportProgress(boom, "s", [], str(tmp_path))
+        p.finish()  # must not raise

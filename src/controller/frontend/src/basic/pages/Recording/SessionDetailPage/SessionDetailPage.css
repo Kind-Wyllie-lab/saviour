@@ -164,14 +164,17 @@
 .compose-job__state--done { color: var(--success-color, #2e7d32); }
 .compose-job__state--error,
 .compose-job__state--cancelled { color: var(--error-color, #c62828); }
+.compose-job__state--interrupted { color: var(--warning-color, #b26a00); }
 
 .compose-job__pct {
   color: var(--text-muted, #888);
   font-variant-numeric: tabular-nums;
 }
 
-.compose-job__head .btn-small {
+.compose-job__actions {
   margin-left: auto;
+  display: flex;
+  gap: 6px;
 }
 
 .compose-job__bar {
@@ -323,6 +326,30 @@
 .compose-panel__preview-box {
   position: relative;
   max-width: 960px;
+}
+
+.compose-panel__preview--zoomable {
+  cursor: zoom-in;
+}
+
+/* Fullscreen preview (click the image; Esc exits). */
+.compose-panel__preview-box:fullscreen {
+  max-width: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+
+.compose-panel__preview-box:fullscreen .compose-panel__preview {
+  width: auto;
+  height: auto;
+  max-width: 100vw;
+  max-height: 100vh;
+  object-fit: contain;
+  border: none;
+  border-radius: 0;
+  cursor: zoom-out;
 }
 
 .compose-panel__preview-empty {
@@ -493,6 +520,29 @@
 .session-sync-verdict__detail {
   font-size: 0.8rem;
   color: var(--text-muted, #999);
+}
+
+.session-summary {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.session-summary__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.session-summary__text {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  line-height: 1.45;
 }
 
 .habitat-session-panel__days {
@@ -700,3 +750,169 @@
 .session-postprocess-link:hover {
   background: color-mix(in srgb, var(--accent-color, #3f7cac) 10%, transparent);
 }
+
+/* A render running for a session other than the one shown. */
+.compose-panel__elsewhere {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+.compose-panel__render-note {
+  margin: 6px 0 0;
+}
+
+.compose-job__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+
+.compose-job__session {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-color, #3f7cac);
+  cursor: pointer;
+}
+
+.compose-job__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 0.82rem;
+  background: color-mix(in srgb, var(--error-color, #c62828) 8%, transparent);
+}
+
+.compose-job__confirm-btns {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.compose-job__confirm .btn-danger {
+  background: var(--error-color, #c62828);
+  border-color: var(--error-color, #c62828);
+  color: #fff;
+}
+
+/* Session page: its finished/running renders. */
+.session-renders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.session-renders__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.85rem;
+}
+
+.session-renders__head a {
+  color: var(--accent-color, #3f7cac);
+  text-decoration: none;
+  font-size: 0.8rem;
+}
+
+.session-renders__head a:hover {
+  text-decoration: underline;
+}
+
+/* Several AudioMoths: tick which to include. */
+.compose-panel__mics {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.compose-panel__mic-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.compose-panel__mic {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* Protocol row: a small text button and a full-width timeline under it. */
+.session-protocol-toggle {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.82em;
+  cursor: pointer;
+}
+.session-protocol-toggle:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+.session-protocol-timeline {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* Pending session: its modules' readiness (SessionReadiness.jsx) */
+.session-readiness {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--warning-color, #b26a00);
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+.session-readiness--ok { border-color: var(--success-color, #2e7d32); }
+.session-readiness__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.session-readiness--ok .session-readiness__head strong { color: var(--success-color, #2e7d32); }
+.session-readiness__recheck {
+  padding: 2px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.session-readiness__recheck:disabled { opacity: 0.5; cursor: default; }
+.session-readiness__hint { margin: 6px 0 0; opacity: 0.75; }
+.session-readiness__list { list-style: none; margin: 8px 0 0; padding: 0; }
+.session-readiness__row { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
+.session-readiness__dot {
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-color);
+  transform: translateY(-1px);
+}
+.session-readiness__row--ready .session-readiness__dot { background: var(--success-color, #2e7d32); }
+.session-readiness__row--not_ready .session-readiness__dot,
+.session-readiness__row--fault .session-readiness__dot,
+.session-readiness__row--offline .session-readiness__dot { background: var(--danger-color, #c62828); }
+.session-readiness__row--recording .session-readiness__dot { background: var(--warning-color, #b26a00); }
+.session-readiness__name { font-weight: 500; }
+.session-readiness__state { opacity: 0.8; }
+.session-readiness__row--not_ready .session-readiness__state { color: var(--danger-color, #c62828); opacity: 1; }
+.session-btn--start:disabled { opacity: 0.45; cursor: not-allowed; }

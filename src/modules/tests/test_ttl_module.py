@@ -28,6 +28,11 @@ def _make_ttl(**attrs) -> TTLModule:
     m.pseudorandom_pins = []
     m.interval_pulse_pins = []
     m.experiment_start_pins = []
+    m.experiment_marker_pins = []
+    m._markers_on = set()
+    m.scheduled_pins = []
+    m._protocol_status = {"running": False}
+    m._protocol_error = None
     m.generator_threads = {}
     m.pin_state_buffers = {}
     m.pin_state_lock = threading.Lock()
@@ -404,28 +409,72 @@ class TestWriteTtlEvent:
         m._ttl_file_handle = MagicMock()
         m._write_ttl_event(123, 4, TTLValue.LOW)
         line = m._ttl_file_handle.write.call_args.args[0]
-        assert line == "123,4,input,TTLValue.LOW,lever\n"
+        assert line == "123,4,input,TTLValue.LOW,lever,marker_in\n"
 
     def test_missing_description_writes_empty_not_literal_none(self):
         m = _make_ttl(pin_configs={4: {"mode": "input"}})
         m._ttl_file_handle = MagicMock()
         m._write_ttl_event(123, 4, TTLValue.LOW)
         line = m._ttl_file_handle.write.call_args.args[0]
-        assert line == "123,4,input,TTLValue.LOW,\n"
+        assert line == "123,4,input,TTLValue.LOW,,marker_in\n"
 
     def test_source_appended_to_description(self):
         m = _make_ttl(pin_configs={19: {"mode": "None", "description": "marker"}})
         m._ttl_file_handle = MagicMock()
         m._write_ttl_event(1, 19, TTLValue.HIGH, source="api")
         line = m._ttl_file_handle.write.call_args.args[0]
-        assert line == "1,19,None,TTLValue.HIGH,marker [api]\n"
+        assert line == "1,19,None,TTLValue.HIGH,marker [api],manual\n"
 
     def test_source_with_no_description(self):
         m = _make_ttl(pin_configs={19: {"mode": "None"}})
         m._ttl_file_handle = MagicMock()
         m._write_ttl_event(1, 19, TTLValue.HIGH, source="api")
         line = m._ttl_file_handle.write.call_args.args[0]
-        assert line == "1,19,None,TTLValue.HIGH,[api]\n"
+        assert line == "1,19,None,TTLValue.HIGH,[api],manual\n"
+
+
+class TestPinRoleColumn:
+    """plans/ttl-applications-ephys-sync.md: the role travels with the data."""
+
+    def test_role_written_as_last_column(self):
+        m = _make_ttl(pin_configs={26: {"mode": "pseudorandom", "role": "sync",
+                                        "channel": 1}})
+        m._ttl_file_handle = MagicMock()
+        m._write_ttl_event(5, 26, TTLValue.HIGH)
+        assert m._ttl_file_handle.write.call_args.args[0] == \
+            "5,26,pseudorandom,TTLValue.HIGH,,sync\n"
+
+    def test_header_has_pin_role(self, tmp_path):
+        m = _make_ttl()
+        path = tmp_path / "t.csv"
+        m._open_ttl_file(str(path))
+        m._close_ttl_event_file()
+        assert path.read_text().splitlines()[0].endswith(",pin_description,pin_role")
+
+
+class TestCheckTtlApplication:
+    def _module(self, ttl):
+        m = _make_ttl()
+        m.config.get.side_effect = lambda k, d=None: ttl if k == "ttl" else d
+        return m
+
+    def test_mixed_without_roles_is_fine(self):
+        ok, msg = self._module({"pins": {"19": {"mode": "experiment_clock"}}}
+                               )._check_ttl_application()
+        assert ok and "General TTL" in msg
+
+    def test_two_sync_lines_are_a_problem(self):
+        ok, msg = self._module({"pins": {
+            "19": {"mode": "pseudorandom", "system": "open_ephys"},
+            "26": {"mode": "pseudorandom"}}}
+        )._check_ttl_application()
+        assert not ok and "at most 1" in msg and msg.startswith("Ephys sync")
+
+    def test_ephys_sync_ok(self):
+        ok, _ = self._module({"application": "ephys_sync", "pins": {
+            "26": {"mode": "pseudorandom", "role": "sync", "channel": 1}}}
+        )._check_ttl_application()
+        assert ok
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +494,7 @@ class TestSendEdgeStatus:
             m._handle_input_pin_low(pin_obj)
 
         line = m._ttl_file_handle.write.call_args.args[0]
-        assert line == "1000,4,input,TTLValue.LOW,lever\n"
+        assert line == "1000,4,input,TTLValue.LOW,lever,marker_in\n"
         m.communication.send_status.assert_called_once_with({
             "type": "ttl_edge",
             "pin": 4,
@@ -563,3 +612,442 @@ class TestSegmentRotationLock:
             with open(csv_file) as f:
                 total_rows += sum(1 for line in f) - 1  # minus header
         assert total_rows == n_writes
+
+
+# ---------------------------------------------------------------------------
+# Session protocol: scheduled pins + runner (plans/session-protocol.md)
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402 -- section-local import for the protocol tests
+import time  # noqa: E402
+
+
+def _protocol_ttl(tmp_path, protocol, pins=(17, 22), start_at=None, session="sessA"):
+    """A TTL module with scheduled output pins, a real CSV in tmp_path and
+    the session's protocol set; recording folder <tmp>/recordings/pending so the
+    resume state file lands in tmp_path."""
+    pin_objs = [_output_pin(p) for p in pins]
+    m = _make_ttl(
+        pin_configs={p: {"mode": "scheduled"} for p in pins},
+        output_pins=pin_objs,
+        scheduled_pins=list(pins),
+        _protocol_thread=None,
+        _protocol_stop=threading.Event(),
+        _protocol_status={"running": False},
+        _protocol_error=None,
+        module_id="ttl_test",
+    )
+    values = {"ttl.active_logic": "active_high"}
+    m.config.get.side_effect = lambda k, d=None: values.get(k, d)
+    rec = tmp_path / "recordings" / "pending"
+    rec.mkdir(parents=True, exist_ok=True)
+    m.facade.get_recording_folder.return_value = str(rec)
+    m.facade.get_current_session_name.return_value = session
+    m.facade.stage_file_for_export.side_effect = lambda f: None
+    m.recording = MagicMock()
+    m.recording.recording_intended_start_at = start_at
+    m.recording.recording_start_time = start_at or time.time()
+    # The session's protocol, as start_recording delivers it; no
+    # protocol_start_at unless a test sets one (the older-controller path).
+    m.recording.session_protocol = protocol
+    m.recording.session_protocol_start_at = None
+    csv_path = rec / "sessA_ttl_test_(0_20261116-120000).csv"
+    m._open_ttl_file(str(csv_path))
+    m.is_recording = True
+    return m, pin_objs, csv_path
+
+
+def _rows(csv_path):
+    lines = csv_path.read_text().splitlines()[1:]
+    return [line.split(",") for line in lines]
+
+
+def _proto(*steps, **top):
+    return {"version": 1, "steps": list(steps), **top}
+
+
+class TestScheduledPinRefusals:
+    def test_pulse_pin_refused_while_recording(self):
+        m = _make_ttl(pin_configs={17: {"mode": "scheduled"}},
+                      output_pins=[_output_pin(17)], scheduled_pins=[17],
+                      is_recording=True)
+        result = m.pulse_pin(17)
+        assert result["result"] == "error"
+        assert "scheduled" in result["message"]
+
+    def test_test_pin_refused_while_recording(self):
+        m = _make_ttl(pin_configs={17: {"mode": "scheduled"}},
+                      output_pins=[_output_pin(17)], scheduled_pins=[17],
+                      is_recording=True)
+        assert m.test_pin(17, duration=0.1)["result"] == "error"
+
+    def test_bench_pulse_allowed_outside_a_recording(self):
+        m = _make_ttl(pin_configs={17: {"mode": "scheduled"}},
+                      output_pins=[_output_pin(17)], scheduled_pins=[17])
+        m.config.get.side_effect = lambda k, d=None: d
+        with patch("src.modules.variants.ttl.ttl_module.time.sleep"):
+            assert m.pulse_pin(17, duration_ms=1)["result"] == "success"
+
+
+class TestAssignScheduledPin:
+    def test_scheduled_pin_is_an_inactive_output(self):
+        m = _make_ttl()
+        m.config.get.side_effect = _cfg({"17": {"mode": "scheduled"}})
+        with patch("src.modules.variants.ttl.ttl_module.gpiozero.LED") as led, \
+                patch("src.modules.variants.ttl.ttl_module.time.sleep"):
+            m.assign_pins()
+        led.assert_called_once_with(17)
+        assert m.scheduled_pins == [17]
+        assert len(m.output_pins) == 1
+        led.return_value.on.assert_called_once()  # active_low: inactive = on()
+
+
+class TestProtocolStart:
+    def test_invalid_protocol_refuses_the_recording(self, tmp_path):
+        m, _, _ = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 5, "width_s": 0.1}}))
+        m.is_recording = False
+        m._get_ttl_filename = MagicMock(return_value=str(tmp_path / "x.csv"))
+        m._start_pin_generators = MagicMock()
+        assert m._start_new_recording() is False
+        m._start_pin_generators.assert_not_called()
+        status = m.facade.send_status.call_args[0][0]
+        assert status["type"] == "recording_start_failed"
+        assert "pin 5" in status["error"]
+
+    def test_validate_protocol_command(self, tmp_path):
+        m, _, _ = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 1, "action": "pulse", "params": {"pin": 17, "width_s": 0.5}}))
+        r = m.validate_protocol()
+        assert r["result"] == "success"
+        assert r["edges"] == 2 and r["duration_s"] == 1.5 and r["pins"] == [17]
+        bad = m.validate_protocol({"version": 1, "steps": [{"action": "x"}]})
+        assert bad["result"] == "error" and bad["errors"]
+
+
+class TestProtocolRunner:
+    def _run(self, m, csv_path, timeout=3.0):
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        m._protocol_thread.join(timeout)
+        assert not m._protocol_thread.is_alive()
+
+    def test_fires_every_edge_on_time_and_logs_it(self, tmp_path):
+        t0 = time.time() + 0.05
+        m, pins, csv_path = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+            {"at_s": 0.1, "action": "set", "params": {"pin": 17, "level": "low"}},
+            {"at_s": 0.15, "action": "train",
+             "params": {"pin": 22, "rate_hz": 20, "width_s": 0.01, "count": 3}},
+        ), start_at=t0)
+        self._run(m, csv_path)
+        rows = _rows(csv_path)
+        assert [(r[1], r[3]) for r in rows] == [
+            ("17", "TTLValue.HIGH"), ("17", "TTLValue.LOW"),
+            ("22", "TTLValue.HIGH"), ("22", "TTLValue.LOW"),
+            ("22", "TTLValue.HIGH"), ("22", "TTLValue.LOW"),
+            ("22", "TTLValue.HIGH"), ("22", "TTLValue.LOW"),
+        ]
+        planned = [0, 0.1, 0.15, 0.16, 0.2, 0.21, 0.25, 0.26]
+        for row, t in zip(rows, planned):
+            late = int(row[0]) / 1e9 - (t0 + t)
+            assert -0.0005 < late < 0.015  # never early; loose bound for CI
+            assert "protocol step=" in row[4] and "late_ms=" in row[4]
+        st = m.protocol_status()
+        assert st["finished"] and not st["running"]
+        assert st["fired"] == 8 and st["missed"] == 0
+        assert pins[0].on.call_count == 1 and pins[1].on.call_count == 3
+
+        record = json.loads(
+            (tmp_path / "recordings" / "pending" /
+             "sessA_ttl_test_(0_20261116-120000)_protocol.json").read_text())
+        assert record["session_start_at"] == t0
+        assert len(record["edges"]) == 8 and record["resumed"] is False
+        m.facade.stage_file_for_export.assert_called()
+
+    def test_stop_mid_protocol_drives_held_pins_low(self, tmp_path):
+        m, pins, csv_path = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+            {"at_s": 30, "action": "set", "params": {"pin": 17, "level": "low"}},
+        ), start_at=time.time())
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        time.sleep(0.1)
+        started = time.monotonic()
+        m._stop_protocol()
+        assert time.monotonic() - started < 1.0  # stop doesn't wait out the sleep
+        rows = _rows(csv_path)
+        assert [(r[1], r[3]) for r in rows] == [
+            ("17", "TTLValue.HIGH"), ("17", "TTLValue.LOW")]
+        assert "protocol stopped" in rows[-1][4]
+        pins[0].off.assert_called()  # active_high: inactive = off()
+
+    def test_hold_end_state_leaves_pin_high_at_natural_end(self, tmp_path):
+        m, _, csv_path = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+            end_state="hold"), start_at=time.time())
+        self._run(m, csv_path)
+        assert [r[3] for r in _rows(csv_path)] == ["TTLValue.HIGH"]
+
+    def test_all_inactive_end_state_drops_pin_at_natural_end(self, tmp_path):
+        m, _, csv_path = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}}),
+            start_at=time.time())
+        self._run(m, csv_path)
+        rows = _rows(csv_path)
+        assert [r[3] for r in rows] == ["TTLValue.HIGH", "TTLValue.LOW"]
+        assert "protocol end" in rows[-1][4]
+
+    def test_rearm_resumes_on_the_session_clock(self, tmp_path):
+        """First start writes t0; a re-arm without start_at in the same session
+        skips past edges (counted as missed) and restores held levels."""
+        proto = _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+            {"at_s": 0.05, "action": "pulse", "params": {"pin": 22, "width_s": 0.01}},
+            {"at_s": 0.6, "action": "pulse", "params": {"pin": 22, "width_s": 0.01}},
+            {"at_s": 0.8, "action": "set", "params": {"pin": 17, "level": "low"}},
+        )
+        t0 = time.time() - 0.4  # session began 0.4 s ago
+        first, _, _ = _protocol_ttl(tmp_path, proto, start_at=t0)
+        # what the first start persisted
+        first._resolve_protocol_start(TTLModule._protocol_hash(proto))
+
+        m, pins, csv_path = _protocol_ttl(tmp_path, proto, start_at=None)
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        m._protocol_thread.join(3)
+        st = m.protocol_status()
+        assert st["resumed"], st
+        rows = _rows(csv_path)
+        assert rows[0][1] == "17" and "protocol resume" in rows[0][4]
+        assert st["missed"] == 3  # set high + first pulse's two edges
+        assert st["session_start_at"] == pytest.approx(t0)
+        late = int(rows[1][0]) / 1e9 - (t0 + 0.6)
+        assert -0.0005 < late < 0.015
+
+    def test_new_session_does_not_resume(self, tmp_path):
+        proto = _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 22, "width_s": 0.01}})
+        old, _, _ = _protocol_ttl(tmp_path, proto, start_at=time.time() - 100,
+                                  session="old")
+        old._resolve_protocol_start(TTLModule._protocol_hash(proto))
+        m, _, csv_path = _protocol_ttl(tmp_path, proto, start_at=None, session="new")
+        m._start_protocol(m._expand_protocol(), str(csv_path))
+        m._protocol_thread.join(3)
+        st = m.protocol_status()
+        assert not st["resumed"] and st["fired"] == 2
+
+    def test_runner_crash_fails_liveness(self, tmp_path):
+        m, _, csv_path = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}),
+            start_at=time.time())
+        m._set_output_active = MagicMock(side_effect=RuntimeError("gpio gone"))
+        self._run(m, csv_path)
+        ok, reason = m._check_recording_alive()
+        assert not ok and "gpio gone" in reason
+
+
+class TestProtocolTest:
+    """test_protocol: a bench run of the routine without recording."""
+
+    def _bench(self, tmp_path, protocol):
+        m, pins, csv_path = _protocol_ttl(tmp_path, protocol)
+        m.is_recording = False
+        m._pin_test_stop_flags = {}
+        return m, pins, csv_path
+
+    def _statuses(self, m):
+        return [c.args[0] for c in m.facade.send_status.call_args_list
+                if c.args and c.args[0].get("type") == "ttl_protocol_test"]
+
+    def test_runs_the_protocol_without_logging_and_reports(self, tmp_path):
+        m, pins, csv_path = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.02}},
+            {"at_s": 0.05, "action": "set", "params": {"pin": 22, "level": "high"}},
+        ))
+        r = m.test_protocol()
+        assert r["result"] == "success" and r["edges"] == 3
+        m._protocol_thread.join(3)
+        assert pins[0].on.call_count == 1 and pins[0].off.call_count >= 1
+        # held pin 22 goes inactive at the end of a test
+        assert pins[1].on.call_count == 1 and pins[1].off.call_count >= 1
+        assert _rows(csv_path) == []          # nothing in the CSV
+        states = [s["state"] for s in self._statuses(m)]
+        assert states == ["running", "finished"]
+        assert self._statuses(m)[-1]["fired"] == 3
+        assert m._protocol_error is None
+
+    def test_starts_at_the_controllers_start_at(self, tmp_path):
+        m, _, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}))
+        start_at = time.time() + 0.3
+        r = m.test_protocol(start_at=start_at)
+        assert r["started_at"] == start_at
+        m._protocol_thread.join(3)
+        m2, _, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}))
+        r2 = m2.test_protocol(start_at=time.time() - 60)   # stale: starts now
+        assert r2["started_at"] > time.time() - 1
+        m2._protocol_thread.join(3)
+
+    def test_uses_a_passed_protocol_over_the_saved_one(self, tmp_path):
+        m, pins, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}))
+        r = m.test_protocol(_proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 22, "width_s": 0.01}}))
+        m._protocol_thread.join(3)
+        assert r["pins"] == [22]
+        assert pins[0].on.call_count == 0 and pins[1].on.call_count == 1
+
+    def test_stop_ends_it_and_sets_pins_inactive(self, tmp_path):
+        m, pins, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+            {"at_s": 30, "action": "set", "params": {"pin": 17, "level": "low"}}))
+        m.test_protocol()
+        deadline = time.time() + 2
+        while pins[0].on.call_count == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        assert m._protocol_test_running()
+        assert m.test_pin(17)["result"] == "error"   # pin busy with the test
+        m.stop_protocol_test()
+        assert not m._protocol_test_running()
+        assert pins[0].off.call_count >= 1
+        assert [s["state"] for s in self._statuses(m)][-1] == "stopped"
+
+    def test_refused_while_recording(self, tmp_path):
+        m, _, _ = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}))
+        r = m.test_protocol()
+        assert r["result"] == "error" and "recording" in r["message"]
+        assert self._statuses(m)[-1]["state"] == "refused"
+
+    def test_refused_when_invalid_naming_the_reason(self, tmp_path):
+        m, _, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 5, "width_s": 0.01}}))
+        r = m.test_protocol()
+        assert r["result"] == "error" and "not a 'scheduled' output pin" in r["message"]
+
+    def test_runner_failure_in_a_test_is_not_a_recording_failure(self, tmp_path):
+        m, pins, _ = self._bench(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}))
+        m._set_output_active = MagicMock(side_effect=RuntimeError("gpio gone"))
+        m.test_protocol()
+        m._protocol_thread.join(3)
+        assert m._protocol_error is None
+        last = self._statuses(m)[-1]
+        assert last["state"] == "error" and "gpio gone" in last["message"]
+
+
+class TestSessionProtocol:
+    """Protocols come with the session (start_recording), not the config."""
+
+    def test_settings_protocol_is_not_run(self, tmp_path):
+        m, _, _ = _protocol_ttl(tmp_path, None)
+        old = _proto({"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}})
+        values = {"ttl.protocol": old, "ttl.active_logic": "active_high"}
+        m.config.get.side_effect = lambda k, d=None: values.get(k, d)
+        assert m._expand_protocol() is None
+
+    def test_controller_t0_wins_and_first_start_is_not_a_resume(self, tmp_path):
+        t0 = time.time() + 0.05
+        m, _, _ = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}), start_at=t0)
+        m.recording.session_protocol_start_at = t0
+        got, resumed = m._resolve_protocol_start("h")
+        assert got == t0 and resumed is False
+
+    def test_rearm_with_controller_t0_resumes_on_the_session_clock(self, tmp_path):
+        t0 = time.time() - 30
+        m, _, _ = _protocol_ttl(tmp_path, _proto(
+            {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 0.01}}), start_at=None)
+        m.recording.session_protocol_start_at = t0
+        got, resumed = m._resolve_protocol_start("h")
+        assert got == t0 and resumed is True
+
+
+class TestExperimentMarker:
+    """experiment_marker: active from recording start until it stops, both
+    edges in the events file."""
+
+    def _module(self):
+        pin = MagicMock()
+        pin.pin.number = 6
+        m = _make_ttl(output_pins=[pin], experiment_marker_pins=[6],
+                      pin_configs={6: {"mode": "experiment_marker"}})
+        m._set_output_active = MagicMock()
+        m._set_output_inactive = MagicMock()
+        m._write_ttl_event = MagicMock()
+        return m, pin
+
+    def test_active_at_start_inactive_at_stop(self):
+        m, pin = self._module()
+        m._start_experiment_markers()
+        m._set_output_active.assert_called_once_with(pin)
+        assert m._write_ttl_event.call_args[0][1:] == (6, TTLValue.HIGH)
+        m._end_experiment_markers()
+        m._set_output_inactive.assert_called_once_with(pin)
+        assert m._write_ttl_event.call_args[0][1:] == (6, TTLValue.LOW)
+
+    def test_stop_without_start_logs_nothing(self):
+        m, _pin = self._module()
+        m._end_experiment_markers()
+        m._write_ttl_event.assert_not_called()
+
+    def test_assigned_as_an_output(self):
+        m = _make_ttl()
+        m.config.get.side_effect = _cfg({"6": {"mode": "experiment_marker"}})
+        m._cleanup_gpio = MagicMock()
+        with patch("src.modules.variants.ttl.ttl_module.gpiozero") as gz:
+            gz.LED.return_value = MagicMock()
+            m.assign_pins()
+        assert m.experiment_marker_pins == [6]
+        assert len(m.output_pins) == 1
+
+
+def test_preview_names_pins_by_use():
+    from src.modules.variants.ttl.ttl_module import _use_name
+    assert _use_name({"mode": "scheduled"}) == "Protocol output"
+    assert _use_name({"mode": "pseudorandom"}) == "Sync line"
+    assert _use_name({"mode": "experiment_marker"}) == "Experiment marker"
+    assert _use_name({"mode": "warp"}) == "warp"
+
+
+class TestHoldPin:
+    """Plain line test: on at the active level whatever the mode, then off."""
+
+    def _m(self, **kw):
+        m = _make_ttl(pin_configs={17: {"mode": "pseudorandom"}},
+                      output_pins=[_output_pin(17)], **kw)
+        m.config.get.side_effect = lambda k, d=None: "active_high" if k == "ttl.active_logic" else d
+        return m
+
+    def test_on_then_released(self):
+        import time as _t
+        m = self._m()
+        pin = m.output_pins[0]
+        assert m.hold_pin(17, on=True, max_s=5)["result"] == "success"
+        for _ in range(100):
+            if pin.on.called:
+                break
+            _t.sleep(0.01)
+        pin.on.assert_called()
+        assert m.hold_pin(17, on=False)["result"] == "success"
+        for _ in range(100):
+            if 17 not in m._pin_test_stop_flags:
+                break
+            _t.sleep(0.01)
+        assert 17 not in m._pin_test_stop_flags
+        pin.off.assert_called()
+
+    def test_releases_itself(self):
+        import time as _t
+        m = self._m()
+        m.hold_pin(17, on=True, max_s=0.1)
+        _t.sleep(0.4)
+        assert 17 not in m._pin_test_stop_flags
+        m.output_pins[0].off.assert_called()
+
+    def test_refused_while_recording(self):
+        m = self._m(is_recording=True)
+        assert m.hold_pin(17)["result"] == "error"
+
+    def test_input_pin_refused(self):
+        m = self._m()
+        assert m.hold_pin(4)["result"] == "error"

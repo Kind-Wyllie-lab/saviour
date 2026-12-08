@@ -32,6 +32,13 @@
         "max_concurrent_exports": 1,
         "mount_path": "/home/pi/controller_share"
     },
+    "rfid_db": {
+        "host": "",
+        "port": 3306,
+        "database": "",
+        "username": "",
+        "password": ""
+    },
     "recording": {
         "ptp_start_gate_us": 50.0,
         "ptp_threshold_us": 1000.0,
@@ -39,7 +46,6 @@
         "nas_warn_free_pct": 15,
         "local_min_free_pct": 10,
         "export_stale_mins": 150,
-        "expected_module_counts": {},
         "ptp_gate_us": 50.0,
         "ptp_amber_us": 250.0,
         "framesync_detrended_p95_green_us": 20.0,
@@ -84,12 +90,20 @@
         "notify_ptp_degraded": true,
         "notify_recording_health": true,
         "notify_disk_space": true,
-        "notify_framesync": true
+        "notify_framesync": true,
+        "notify_rig_incomplete": true
+    },
+    "ntfy": {
+        "url": "",
+        "token": ""
     },
     "frontend": {
         "theme_id": "default",
         "dark_mode": true,
         "accent_color": "#6495ed",
-        "custom_themes": []
+        "custom_themes": [],
+        "font_body": "system",
+        "font_heading": "",
+        "custom_fonts": []
     }
 } 

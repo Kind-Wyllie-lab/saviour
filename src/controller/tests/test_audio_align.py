@@ -140,9 +140,13 @@ def test_run_progress_falls_back_to_run_without_duration(monkeypatch):
 
 def test_run_progress_raises_on_ffmpeg_failure(monkeypatch):
     class _FailProc:
+        # ffmpeg's log goes to the file passed as stderr, not a pipe: an
+        # unread stderr pipe once deadlocked a render.
         stdout = iter([])
-        stderr = type("S", (), {"read": staticmethod(lambda: "boom\nbad codec")})()
         returncode = 1
+
+        def __init__(self, stderr):
+            stderr.write("boom\nbad codec")
 
         def wait(self):
             pass
@@ -150,7 +154,7 @@ def test_run_progress_raises_on_ffmpeg_failure(monkeypatch):
         def poll(self):
             return 1
 
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FailProc())
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FailProc(k["stderr"]))
     with pytest.raises(RuntimeError, match="bad codec"):
         _run_progress(["ffmpeg"], total_s=5.0, on_frac=lambda _f: None)
 
@@ -606,3 +610,152 @@ def test_raises_without_audio_streams(tmp_path):
     date_dir.mkdir()
     with pytest.raises(ValueError, match="No audio streams"):
         align_session_audio(str(date_dir), AlignOptions(out_dir=str(tmp_path / "o")))
+
+
+
+# --------------------------------------------------------------------------- #
+# Short aligned windows (compose preview) and tempo                           #
+# --------------------------------------------------------------------------- #
+
+
+def _wfit(sample0_ns, measured=192_019.2, nominal=192_000, n_blocks=10_000):
+    from src.controller.audio_align import SidecarFit
+    return SidecarFit(sample0_ns, measured, nominal, 8192, n_blocks, 0, 0.1, 0.2, 0,
+                      sample0_ns)
+
+
+def test_window_inputs_seek_into_the_file():
+    from src.controller.audio_align import AudioStream, window_inputs
+    fit = _wfit(1_000_000_000_000)
+    t0 = fit.sample0_wall_ns + 10 * 10**9            # 10 s into the recording
+    inputs, chains = window_inputs([(AudioStream("m", "a.flac", "a.txt"), fit)], t0, 2.0)
+    seek = float(inputs[inputs.index("-ss") + 1])
+    # 10 s of wall time is 10 * measured samples = that / nominal s of file.
+    assert seek == pytest.approx(10 * 192_019.2 / 192_000, abs=1e-6)
+    assert "asetrate=192019.2" in chains[0] and "adelay" not in chains[0]
+
+
+def test_window_inputs_delay_a_segment_that_starts_inside_the_window():
+    from src.controller.audio_align import AudioStream, window_inputs
+    fit = _wfit(1_000_000_000_000)
+    t0 = fit.sample0_wall_ns - 1_500_000_000         # window opens 1.5 s early
+    inputs, chains = window_inputs([(AudioStream("m", "a.flac", "a.txt"), fit)], t0, 4.0)
+    assert float(inputs[inputs.index("-ss") + 1]) == 0.0
+    assert "adelay=1500:all=1" in chains[0]
+    # Ending before the window starts: no input at all.
+    assert window_inputs([(AudioStream("m", "a.flac", "a.txt"), fit)], t0, 1.0) == ([], [])
+
+
+def test_window_spectrogram_mixes_segments(monkeypatch, tmp_path):
+    from src.controller import audio_align as aa
+    cmds = []
+    monkeypatch.setattr(aa, "_run", lambda cmd, timeout=None: cmds.append(cmd))
+    a, b = _wfit(10**12), _wfit(10**12 + 4 * 10**9)
+    parts = [(aa.AudioStream("m", "a.flac", "a.txt"), a),
+             (aa.AudioStream("m", "b.flac", "b.txt"), b)]
+    aa.render_window_spectrogram_png(parts, 10**12 + 3 * 10**9, 2.0,
+                                     str(tmp_path / "w.png"), (320, 80))
+    graph = cmds[0][cmds[0].index("-filter_complex") + 1]
+    assert cmds[0].count("-i") == 2 and "amix=inputs=2" in graph
+    assert "legend=0" in graph and "s=320x80" in graph and "atrim=0:2.000000" in graph
+    with pytest.raises(ValueError):
+        aa.render_window_spectrogram_png(parts, 10**15, 2.0, "x.png", (10, 10))
+
+
+@pytest.mark.parametrize("speed,stages", [
+    (1.5, ["atempo=1.500000"]),
+    (0.5, ["atempo=0.500000"]),
+    (4.0, ["atempo=2.000000", "atempo=2.000000"]),
+    (0.25, ["atempo=0.500000", "atempo=0.500000"]),
+])
+def test_atempo_chain(speed, stages):
+    from src.controller.audio_align import atempo_chain
+    assert atempo_chain(speed).split(",") == stages
+
+
+def test_window_inputs_skip_a_segment_that_ended_before_the_window():
+    from src.controller.audio_align import AudioStream, window_inputs
+    fit = _wfit(10**12, n_blocks=100)                # ~4.3 s long
+    assert window_inputs([(AudioStream("m", "a.flac", "a.txt"), fit)],
+                         10**12 + 10 * 10**9, 2.0) == ([], [])
+
+
+def _add_lat_lines(src, dst, true_sample0_s, rate_hz, offset_ms=None,
+                   anchor_bias_ms=-6.0, latency_us=112_000, n=None, extra=""):
+    """Copy a synthetic sidecar, adding the recorder's LAT line after every
+    block: PipeWire's latency figure, `anchor_bias_ms` off the truth (the
+    per-AudioMoth constant), plus LATENCY_OFFSET_MS when calibrated."""
+    out, k = [], 0
+    for ln in src.read_text().splitlines():
+        out.append(ln)
+        if ln.startswith("STARTED ") and offset_ms is not None:
+            out.append(f"LATENCY_OFFSET_MS {offset_ms:.3f}")
+        if _is_float(ln) and (n is None or k < n):
+            k += 1
+            idx = k * FRAME_NUM
+            t = true_sample0_s + idx / rate_hz + latency_us / 1e6 \
+                + anchor_bias_ms / 1e3
+            out.append(f"LAT {idx} {t - 0.0005:.6f} {t + 0.0005:.6f} {latency_us}")
+    dst.write_text("\n".join(out) + "\n" + extra)
+
+
+def _parse(path, n_blocks=300):
+    with patch("src.controller.audio_align._probe_audio",
+               return_value=(n_blocks * FRAME_NUM, NOMINAL_RATE)):
+        return parse_mic_sidecar(str(path), "unused.flac")
+
+
+def test_latency_anchor_replaces_started_and_keeps_the_fit(tmp_path):
+    """STARTED is stamped 20 ms after the true sample 0; the LAT lines
+    (calibrated: offset = their -6 ms bias) put sample 0 back on the truth.
+    The rate fit is untouched."""
+    true0 = 1_700_000_000.0
+    plain, probed = tmp_path / "a_timestamps.txt", tmp_path / "b_timestamps.txt"
+    _write_sidecar(plain, true0 + 0.020, NOMINAL_RATE, 300, jitter_s=0.001, seed=3)
+    _add_lat_lines(plain, probed, true0, NOMINAL_RATE, offset_ms=-6.0)
+    a, b = _parse(plain), _parse(probed)
+    assert a.anchor == "started" and b.anchor == "latency"
+    # within the rate fit's own error over the recording (~0.1 ms here)
+    assert abs(b.sample0_wall_ns / 1e9 - true0) < 5e-4
+    assert abs(a.sample0_wall_ns / 1e9 - (true0 + 0.020)) < 1e-6
+    assert b.started_wall_ns == a.sample0_wall_ns          # the STARTED stamp
+    assert (a.measured_rate_hz, a.n_blocks) == (b.measured_rate_hz, b.n_blocks)
+    assert b.latency_offset_ms == -6.0 and b.latency_offset_calibrated
+    report = b.as_report()
+    assert report["anchor"] == "latency" and report["latency_offset_ms"] == -6.0
+
+
+def test_uncalibrated_latency_anchor_uses_the_default_offset(tmp_path):
+    true0 = 1_700_000_000.0
+    plain, probed = tmp_path / "a_timestamps.txt", tmp_path / "b_timestamps.txt"
+    _write_sidecar(plain, true0 + 0.020, NOMINAL_RATE, 300, seed=3)
+    _add_lat_lines(plain, probed, true0, NOMINAL_RATE, offset_ms=None,
+                   anchor_bias_ms=audio_align.DEFAULT_LATENCY_OFFSET_MS)
+    b = _parse(probed)
+    assert b.anchor == "latency" and not b.latency_offset_calibrated
+    assert b.latency_offset_ms == audio_align.DEFAULT_LATENCY_OFFSET_MS
+    assert abs(b.sample0_wall_ns / 1e9 - true0) < 5e-4
+
+
+def test_latency_anchor_needs_a_few_lines_and_a_sane_answer(tmp_path):
+    true0 = 1_700_000_000.0
+    plain = tmp_path / "a_timestamps.txt"
+    _write_sidecar(plain, true0, NOMINAL_RATE, 300, seed=3)
+    few, wild = tmp_path / "few_timestamps.txt", tmp_path / "wild_timestamps.txt"
+    _add_lat_lines(plain, few, true0, NOMINAL_RATE, n=2)
+    _add_lat_lines(plain, wild, true0, NOMINAL_RATE, anchor_bias_ms=5000.0)
+    for path in (few, wild):
+        fit = _parse(path)
+        assert fit.anchor == "started" and fit.latency_offset_ms is None
+        assert abs(fit.sample0_wall_ns / 1e9 - true0) < 1e-6
+
+
+def test_probe_audio_refuses_a_zero_sample_rate():
+    """ffprobe 7.x exits 0 on an unreadable file with sample_rate "0"; that
+    must read as unreadable, not as a 0 Hz stream (duration_s would divide
+    by zero and take Compose's streams info down with it)."""
+    fake = subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps({"streams": [{"sample_rate": "0"}]}), stderr="")
+    with patch("src.controller.audio_align.subprocess.run", return_value=fake):
+        with pytest.raises(ValueError, match="no audio stream"):
+            audio_align._probe_audio("x.flac")

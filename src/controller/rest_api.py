@@ -61,6 +61,8 @@ from functools import wraps
 
 from flask import Blueprint, Response, jsonify, request
 
+from src.shared.cifs import drop_masked_secrets, mask_secret_fields
+
 logger = logging.getLogger(__name__)
 
 API_PREFIX = "/api/v1"
@@ -122,6 +124,20 @@ def create_api_blueprint(web) -> Blueprint:
     """
     bp = Blueprint("rest_api_v1", __name__, url_prefix=API_PREFIX)
 
+    @bp.after_request
+    def _mask_secrets(response):
+        """No API response carries a password: module configs (in
+        /modules, .../config and its diffs) hold the Samba
+        export.share_password, readable even with a readonly token. Masked
+        here once for every JSON route; the SSE stream masks per event."""
+        if response.is_json and not response.is_streamed:
+            data = response.get_json(silent=True)
+            if data is not None:
+                masked = mask_secret_fields(data)
+                if masked != data:
+                    response.set_data(json.dumps(masked))
+        return response
+
     # ------------------------------------------------------------------ #
     # helpers
     # ------------------------------------------------------------------ #
@@ -168,6 +184,13 @@ def create_api_blueprint(web) -> Blueprint:
 
     def _session_dict(name: str) -> dict:
         return asdict(_sessions()[name])
+
+    def _rig() -> dict | None:
+        """Expected-vs-present hardware (rig_check.py), or None."""
+        try:
+            return web.facade.get_rig_check()
+        except Exception:
+            return None
 
     def _ptp_gate_ns() -> int:
         return int(web.config.get("recording.ptp_start_gate_us", 50)) * 1000
@@ -218,6 +241,13 @@ def create_api_blueprint(web) -> Blueprint:
     # state / health / ptp
     # ------------------------------------------------------------------ #
 
+    def _ui_clients() -> dict:
+        """Web UI browser tabs connected right now (not REST callers)."""
+        clients = web._clients_payload()["clients"]
+        return {"total": len(clients),
+                "admins": sum(1 for c in clients if c["admin"]),
+                "ips": sorted({c["ip"] for c in clients})}
+
     @bp.get("/state")
     @require_auth
     def get_state():
@@ -250,6 +280,8 @@ def create_api_blueprint(web) -> Blueprint:
                 "synced": worst is not None and worst <= gate_ns,
             },
             "disk": web._nas_health,
+            "ui_clients": _ui_clients(),
+            "rig": _rig(),
         })
 
     @bp.get("/readiness")
@@ -312,6 +344,8 @@ def create_api_blueprint(web) -> Blueprint:
             "target": target,
             "ready": all(c["ok"] for c in checks.values()),
             "checks": checks,
+            # Advisory only: a short rig never blocks a start (`ready`).
+            "rig": _rig(),
         })
 
     @bp.get("/health")
@@ -378,7 +412,7 @@ def create_api_blueprint(web) -> Blueprint:
                         continue
                     if wanted and event.get("type") not in wanted:
                         continue
-                    yield f"data: {json.dumps(event)}\n\n"
+                    yield f"data: {json.dumps(mask_secret_fields(event))}\n\n"
             finally:
                 web._event_unsubscribe(q)
 
@@ -489,13 +523,16 @@ def create_api_blueprint(web) -> Blueprint:
                 "compute a partial update. Retry shortly.",
                 409)
 
-        if web._recording_module_ids([module_id]):
+        if web._config_locked_module_ids([module_id]):
             return _error(
                 "module_recording",
                 "Cannot change config while this module is recording -- stop "
                 "the session first.",
                 409)
 
+        # A body built from a masked GET carries "***" for the password;
+        # drop it so the real one (in true_config) is kept.
+        patch = drop_masked_secrets(patch)
         merged = _deep_merge(
             _filter_private(true_config), _filter_private(patch))
 
@@ -586,6 +623,12 @@ def create_api_blueprint(web) -> Blueprint:
                 "pin_not_output",
                 f"Pin {pin} on '{module_id}' is configured as an input, not "
                 f"an output", 409)
+        if mode == "scheduled":
+            return _error(
+                "pin_busy",
+                f"Pin {pin} on '{module_id}' is a scheduled pin driven by the "
+                f"session protocol; manual pulses are disabled "
+                f"on it", 409)
         if mode not in (None, "None", "none"):
             return _error(
                 "pin_busy",
@@ -623,17 +666,36 @@ def create_api_blueprint(web) -> Blueprint:
     def start_sync_selftest(module_id):
         """Run the microphone module's buzz->audio delay self-test (no
         session needed). Body (all optional): {"pulses", "interval_s",
-        "pulse_ms"}. Returns 202; the result arrives as a
-        `sync_selftest_result` event and from GET on this path."""
+        "pulse_ms", "calibrate", "mic_input", "external_distance_m"}. A clean run stores each AudioMoth's audio
+        anchor offset unless "calibrate" is false. Returns 202; the result
+        arrives as a `sync_selftest_result` event and from GET on this
+        path."""
         modules = web.facade.get_modules()
         if module_id not in modules:
             return _error("not_found", f"Unknown module '{module_id}'", 404)
         if modules[module_id].get("type") != "microphone":
             return _error("wrong_module_type",
                           f"Module '{module_id}' is not a microphone module", 400)
-        params = _pulse_params(request.get_json(silent=True) or {}, "pulses")
+        body = request.get_json(silent=True) or {}
+        params = _pulse_params(body, "pulses")
         if isinstance(params, tuple):
             return params
+        if "calibrate" in body:
+            if not isinstance(body["calibrate"], bool):
+                return _error("invalid_request", "'calibrate' must be true or false", 400)
+            params["calibrate"] = body["calibrate"]
+        if "mic_input" in body:
+            if body["mic_input"] not in ("internal", "current"):
+                return _error("invalid_request",
+                              "'mic_input' must be 'internal' or 'current'", 400)
+            params["mic_input"] = body["mic_input"]
+        if "external_distance_m" in body:
+            d = body["external_distance_m"]
+            if (isinstance(d, bool) or not isinstance(d, (int, float))
+                    or not 0 <= d <= 100):
+                return _error("invalid_request",
+                              "'external_distance_m' must be a number 0-100", 400)
+            params["external_distance_m"] = float(d)
         web.facade.send_command(module_id, "sync_selftest", params)
         return jsonify({"module_id": module_id, "dispatched": True, **params}), 202
 
@@ -744,6 +806,7 @@ def create_api_blueprint(web) -> Blueprint:
                 ip = web.facade.controller.network.ip
             except Exception:
                 ip = "localhost"
+            web.facade.restart_rig_grace()
             modules_notified = su.notify_modules(
                 web.facade.send_command,
                 list(web.facade.get_modules().keys()),
@@ -819,6 +882,9 @@ def create_api_blueprint(web) -> Blueprint:
             data.get("duration_minutes"),
             data.get("researcher") or None,
             unattended=bool(data.get("unattended")),
+            protocol_name=data.get("protocol") or None,
+            ephys=bool(data.get("ephys")),
+            external_sync=data.get("external_sync") or None,
         )
         if not result or not result.get("success"):
             return _error(
@@ -831,12 +897,14 @@ def create_api_blueprint(web) -> Blueprint:
         web._write_session_metadata(session_name, target)
 
         body = _session_dict(session_name)
+        rig_warnings = result.get("rig_warnings") or []
         if data.get("autostart"):
             start = web.facade.force_start_session(session_name)
             body = _session_dict(session_name)
             if not start or not start.get("success"):
                 body["autostart_error"] = (start or {}).get(
                     "error", "Could not start session")
+        body["rig_warnings"] = rig_warnings
         return jsonify(body), 201
 
     @bp.post("/sessions/<session_name>/stop")

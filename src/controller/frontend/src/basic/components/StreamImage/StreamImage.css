@@ -1,0 +1,23 @@
+/* The connection-holding <img> behind a StreamImage canvas: present (so the
+   browser keeps decoding frames) but 1 px, invisible and unreachable by the
+   pointer, so no hover or right-click image tool can attach to it. The
+   repeated class out-ranks container rules like `.stream-video img`. */
+img.stream-image__source.stream-image__source.stream-image__source.stream-image__source {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  max-width: 1px !important;
+  max-height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  z-index: -1 !important;
+}
+
+/* A canvas has no intrinsic size until its first frame; keep it a block like
+   the <img> it replaces so layouts (width: 100%, object-fit) carry over. */
+canvas.stream-image {
+  display: block;
+}

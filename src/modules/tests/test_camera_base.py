@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from src.modules.camera_base import CameraBase, _FrameShim
+from src.modules.camera_base import CameraBase, _FrameShim, _ir_filter_removed
 from src.modules.crop_geometry import default_crop
 from src.shared.ratelimit_log import RateLimitedLogger
 
@@ -56,13 +56,15 @@ class TestGetSensorModes:
              "bit_depth": 10, "format": "SBGGR10"},
         ]
         cam = _make_camera(
-            sensor_modes=modes, sensor_model="imx708", has_autofocus=True
+            sensor_modes=modes, sensor_model="imx708_noir", has_autofocus=True,
+            ir_filter_removed=True,
         )
 
         result = cam.get_sensor_modes()
 
-        assert result["sensor_model"] == "imx708"
+        assert result["sensor_model"] == "imx708_noir"
         assert result["has_autofocus"] is True
+        assert result["ir_filter_removed"] is True
         full, partial = result["sensor_modes"]
         assert full["label"].endswith("Full FoV")
         assert partial["label"] == "Mode 1: 1280×720 @ 60fps — Partial FoV (50%)"
@@ -376,9 +378,32 @@ class TestExposureSampling:
         assert cam._exposure_under_pct == 100.0
         assert cam._exposure_over_pct == 0.0
 
+    @staticmethod
+    def _spread():
+        # A well-exposed scene: greys from 20 to 230 across the frame.
+        row = np.linspace(20, 230, 80).astype(np.uint8)
+        return np.repeat(np.tile(row, (80, 1))[:, :, None], 3, axis=2)
+
+    def test_white_arena_with_dark_rat_does_not_warn(self):
+        # 90 % clipped white (the arena), the rest spread 10-200 (the rat).
+        cam = self._cam()
+        frame = np.full((80, 80, 3), 255, dtype=np.uint8)
+        frame[:24, :24] = np.linspace(10, 200, 24).astype(np.uint8)[None, :, None]
+        with patch("src.modules.camera_base.time.monotonic", return_value=10.0):
+            cam._maybe_sample_exposure(frame)
+        assert cam._exposure_over_pct > 80
+        assert cam._exposure_verdict == "ok"
+        cam.logger.warning.assert_not_called()
+
+    def test_flat_grey_frame_is_low_contrast(self):
+        cam = self._cam()
+        with patch("src.modules.camera_base.time.monotonic", return_value=10.0):
+            cam._maybe_sample_exposure(np.full((80, 80, 3), 128, dtype=np.uint8))
+        assert cam._exposure_verdict == "low_contrast"
+
     def test_well_exposed_frame_does_not_warn(self):
         cam = self._cam()
-        mid = np.full((80, 80, 3), 128, dtype=np.uint8)
+        mid = self._spread()
         with patch("src.modules.camera_base.time.monotonic", return_value=10.0):
             cam._maybe_sample_exposure(mid)
         assert cam._exposure_over_pct == 0.0
@@ -402,7 +427,7 @@ class TestExposureSampling:
     def test_recovery_logs_once(self):
         cam = self._cam()
         white = np.full((80, 80, 3), 255, dtype=np.uint8)
-        mid = np.full((80, 80, 3), 128, dtype=np.uint8)
+        mid = self._spread()
         for t, frame in [(10.0, white), (11.1, mid), (12.2, mid), (13.3, mid)]:
             with patch("src.modules.camera_base.time.monotonic", return_value=t):
                 cam._maybe_sample_exposure(frame)
@@ -465,6 +490,7 @@ class TestCaptureCadence:
         return _make_camera(
             picam2=MagicMock(), fps=fps, config=cfg,
             _cadence_window=__import__("collections").deque(),
+            _cadence_dropped=0,
             _last_frame_wall_time=None,
         )
 
@@ -539,6 +565,46 @@ class TestCaptureCadence:
         cam._cadence_window.append((0.0, 33.3, 0))
         cam._record_cadence_sample(33.3, 0)
         assert len(cam._cadence_window) == 1   # the stale one was pruned
+
+    def test_dropped_count_follows_window(self):
+        cam = self._cam(overrides={"recording._cadence_window_secs": 1.0})
+        cam._cadence_window.append((0.0, 66.6, 2))   # stale, will be pruned
+        cam._cadence_dropped = 2
+        cam._record_cadence_sample(33.3, 0)
+        cam._record_cadence_sample(66.6, 1)
+        assert cam._cadence_dropped == 1
+
+    def test_drop_overlay_only_when_dropped(self):
+        import numpy as np
+        cam = self._cam()
+        cam._exposure_verdict = "ok"
+        for _ in range(5):
+            cam._record_cadence_sample(33.3, 0)
+        frame = np.zeros((120, 320, 3), np.uint8)
+        cam._ts_layout_lores = None
+        cam._ts_layout_main = None
+        cam._apply_drop_overlay(frame)
+        assert not frame.any()                       # at rest: nothing drawn
+        cam._record_cadence_sample(66.6, 1)
+        cam._apply_drop_overlay(frame)
+        assert frame[:30].any() and not frame[30:].any()   # top line
+        cam._exposure_verdict = "over"               # moves below that badge
+        frame[:] = 0
+        cam._apply_drop_overlay(frame)
+        assert frame[30:].any()
+
+    def test_warnings_go_under_a_top_timestamp(self):
+        import numpy as np
+        cam = self._cam()
+        cam._ts_layout_main = None
+        # (size, view_h, view_w, len, k, bottom, scale, thick, tw, th, pad, x, y)
+        cam._ts_layout_lores = ("medium", 360, 640, 40, 0, False,
+                                0.7, 1, 450, 16, 4, 95, 20)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        assert cam._warning_baseline(frame, 0) == 42
+        assert cam._warning_baseline(frame, 1) == 64
+        other = np.zeros((480, 640, 3), np.uint8)   # cache for another size
+        assert cam._warning_baseline(other, 0) == 22
 
     def test_recording_alive_silence_still_fails(self):
         cam = self._cam()
@@ -793,6 +859,20 @@ class TestCropEditing:
 
 
 # ---------------------------------------------------------------------------
+class TestIrFilterRemoved:
+    @pytest.mark.parametrize("model, expected", [
+        ("imx708_noir", True),
+        ("imx708_wide_noir", True),
+        ("IMX708_NOIR", True),
+        ("imx708", False),
+        ("imx708_wide", False),
+        ("imx477", None),          # HQ: same name with or without the filter
+        ("", None),
+    ])
+    def test_judged_from_model_name(self, model, expected):
+        assert _ir_filter_removed(model) is expected
+
+
 # _write_recording_json — the per-segment provenance sidecar (A3 of
 # plans/multicam-frame-alignment-and-sync-provenance.md)
 # ---------------------------------------------------------------------------
@@ -805,6 +885,7 @@ class TestRecordingJson:
         }.get(key, default)
         return _make_camera(
             config=cfg, fps=30, facade=MagicMock(),
+            sensor_model="imx477", ir_filter_removed=None,
         ), tmp_path
 
     def test_writes_pre_remux_authoritative_counts(self, tmp_path):
@@ -820,6 +901,8 @@ class TestRecordingJson:
         assert data["encoder_window_s"] == pytest.approx(60.0)
         assert data["sync_mode"] == "client"
         assert data["fps_target"] == 30
+        assert data["sensor_model"] == "imx477"
+        assert data["ir_filter_removed"] is None   # HQ: can't tell
         assert data["dropped_before_total"] == 4
         assert data["positioning_timestamps_remuxed"] is True
         # ffprobe absent in the test env -> encoded count unknown, not an error
@@ -1041,3 +1124,102 @@ class TestTimestampPosition:
         b = np.zeros((480, 640, 3), dtype=np.uint8)
         cam._apply_timestamp(b, self.TS)
         assert self._ink(b)[0] > 240
+
+
+# ---------------------------------------------------------------------------
+# Wedged-camera guard: never picam2.stop() a camera that stopped delivering
+# frames (libcamera freezes the interpreter); restart the service instead.
+# ---------------------------------------------------------------------------
+
+class TestWedgedCameraGuard:
+    def _cam(self, started_ago, frame_ago, fps=30, recording=False):
+        now = 1000.0
+        picam2 = MagicMock(started=True)
+        cam = _make_camera(
+            picam2=picam2, fps=fps,
+            _camera_started_mono=None if started_ago is None else now - started_ago,
+            _last_frame_mono=None if frame_ago is None else now - frame_ago,
+            recording=MagicMock(is_recording=recording),
+            monitor_stream=MagicMock(),
+            config=MagicMock(get=lambda k, d=None: d),
+        )
+        # Stop _configure_camera right after the stop/guard step.
+        cam.monitor_stream.clear_frame.side_effect = RuntimeError("past stop")
+        cam._restart_service_for_wedged_camera = MagicMock()
+        return cam, now
+
+    @pytest.mark.parametrize("started_ago, frame_ago, wedged", [
+        (None, None, False),   # never started
+        (1.0, None, False),    # just started, first frame not due yet
+        (10.0, None, True),    # started long ago, no frame ever
+        (10.0, 0.1, False),    # frames flowing
+        (10.0, 5.0, True),     # frames stopped
+        (10.0, 20.0, True),    # last frame is from before this start
+    ])
+    def test_camera_wedged(self, started_ago, frame_ago, wedged):
+        cam, now = self._cam(started_ago, frame_ago)
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            assert cam._camera_wedged() is wedged
+
+    def test_slow_fps_gets_a_longer_window(self):
+        cam, now = self._cam(started_ago=10.0, frame_ago=5.0, fps=1)
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            assert cam._camera_wedged() is False  # 10 s window at 1 fps
+
+    def test_wedged_camera_restarts_service_instead_of_stop(self):
+        cam, now = self._cam(started_ago=10.0, frame_ago=None)
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            cam._configure_camera()
+        cam.picam2.stop.assert_not_called()
+        cam._restart_service_for_wedged_camera.assert_called_once()
+
+    def test_healthy_camera_is_stopped(self):
+        cam, now = self._cam(started_ago=10.0, frame_ago=0.1)
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            cam._configure_camera()
+        cam.picam2.stop.assert_called_once()
+        cam._restart_service_for_wedged_camera.assert_not_called()
+
+    def test_recording_camera_is_never_exited(self):
+        cam, now = self._cam(started_ago=10.0, frame_ago=None, recording=True)
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            cam._configure_camera()
+        cam.picam2.stop.assert_called_once()
+        cam._restart_service_for_wedged_camera.assert_not_called()
+
+    @pytest.mark.parametrize("frame_ago, recording, started, exits", [
+        (None, False, True, True),    # wedged, idle: restart without waiting for a config
+        (0.1, False, True, False),    # frames flowing
+        (None, True, True, False),    # never mid-recording
+        (None, False, False, False),  # camera stopped (e.g. mid-reconfigure)
+    ])
+    def test_watchdog_poll_restarts_wedged_camera(
+            self, frame_ago, recording, started, exits):
+        cam, now = self._cam(started_ago=10.0, frame_ago=frame_ago, recording=recording)
+        cam.picam2.started = started
+        with patch("src.modules.camera_base.time.monotonic", return_value=now):
+            assert cam._watchdog_alive()[0] is True
+        assert cam._restart_service_for_wedged_camera.called is exits
+
+    def test_start_picam_stamps_start_time(self):
+        cam = _make_camera(picam2=MagicMock())
+        with patch("src.modules.camera_base.time.monotonic", return_value=42.0):
+            cam._start_picam()
+        cam.picam2.start.assert_called_once()
+        assert cam._camera_started_mono == 42.0
+
+
+class TestSplitOrientation:
+    """180° is done in the ISP as hflip+vflip (free) instead of np.rot90 on
+    the capture thread; 90°/270° need a transpose and stay in software."""
+
+    @pytest.mark.parametrize("hflip,vflip,rotation,expected", [
+        (False, False, 0,   (False, False, 0)),
+        (False, False, 180, (True,  True,  0)),
+        (True,  False, 180, (False, True,  0)),
+        (True,  True,  180, (False, False, 0)),
+        (False, True,  90,  (False, True,  90)),
+        (False, False, 270, (False, False, 270)),
+    ])
+    def test_split(self, hflip, vflip, rotation, expected):
+        assert CameraBase._split_orientation(hflip, vflip, rotation) == expected

@@ -8,16 +8,16 @@ import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCa
 import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
 import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
 import ModuleList from "/src/basic/components/ModuleList/ModuleList";
+import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
+import ProtocolPlaybackWidget from "/src/basic/components/ProtocolPlaybackWidget/ProtocolPlaybackWidget";
+import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
 // MJPEG stream port by module type
-const STREAM_PORTS = {
-  camera:     8080,
-  microphone: 8081,
-  ttl:        8082,
-  rfid:       8083,
-};
 
-const COMPACT_BREAKPOINT = 1280;
+// Below this width (phones, narrow tablets) the dashboard is a simple stack;
+// above it, the customisable canvas. Was 1280, which put a 1280x720 laptop
+// on the stack (3 stream columns over full-width status cards).
+const COMPACT_BREAKPOINT = 760;
 
 // Free drag/resize canvas of tiles. On the wide layout the dashboard is a
 // canvas of "widgets" — camera/sensor streams plus status widgets (health
@@ -41,6 +41,38 @@ const PANEL_MAX_H_CAP = 480;
 const PANEL_MIN_H = 160;
 const TILE_GRIP_PX = 20;      // .dash-tile__grip height — the drag strip above every body
 const STREAM_TILE_CHROME = 46; // grip + stream-card header, per stream-tile row
+
+// Random non-overlapping positions for tiles of the given sizes, all inside
+// a boxW x boxH canvas with `gap` between tiles and from the edges (so a
+// shuffle never adds scrollbars). Largest first, random spots; a dead end
+// restarts the whole arrangement. null when no arrangement was found.
+function shuffleRects(sizes, boxW, boxH, gap = ARRANGE_GAP, restarts = 80, tries = 300) {
+  const order = [...sizes].sort((a, b) => b.w * b.h - a.w * a.h);
+  for (let attempt = 0; attempt < restarts; attempt++) {
+    const placed = [];
+    const clash = (r) => placed.some((p) =>
+      r.x < p.x + p.w + gap && p.x < r.x + r.w + gap &&
+      r.y < p.y + p.h + gap && p.y < r.y + r.h + gap);
+    let ok = true;
+    for (const s of order) {
+      const spanX = boxW - s.w - 2 * gap;
+      const spanY = boxH - s.h - 2 * gap;
+      if (spanX < 0 || spanY < 0) return null; // this tile alone doesn't fit
+      let spot = null;
+      for (let i = 0; i < tries && !spot; i++) {
+        const r = { id: s.id, x: gap + Math.random() * spanX, y: gap + Math.random() * spanY,
+          w: s.w, h: s.h };
+        if (!clash(r)) spot = r;
+      }
+      if (!spot) { ok = false; break; }
+      placed.push(spot);
+    }
+    if (ok) {
+      return Object.fromEntries(placed.map((p) => [p.id, { x: Math.round(p.x), y: Math.round(p.y) }]));
+    }
+  }
+  return null;
+}
 
 // Largest aspect-locked cell (w = h * ratio) for `n` tiles laid out in some
 // cols x rows grid that still fits a boxW x boxH area — tries every column
@@ -67,6 +99,7 @@ function fitStreamGrid(boxW, boxH, n, ratio) {
 
 const LS_VIEW = "saviour_dashboard_view";       // last-selected view id (per browser)
 const LS_LEGACY_LAYOUT = "saviour_dashboard_layout"; // dead Phase 1 key — cleared on mount
+const LS_TOOLBAR = "saviour_dashboard_toolbar_open"; // "1" = view toolbar shown (per browser)
 
 const SYNTHETIC = "__unsaved__";
 
@@ -109,32 +142,16 @@ function useElementSize() {
     observer.observe(node);
     return () => observer.disconnect();
   }, [node]);
-  return [setNode, size];
+  return [setNode, size, node];
 }
 
-// Stream port + display label for a module, or null if it has no stream.
-function streamInfo(m) {
-  if (m.type?.includes("camera")) {
-    return { port: STREAM_PORTS.camera, label: m.name, isCamera: true };
-  }
-  if (m.type === "microphone") {
-    return { port: STREAM_PORTS.microphone, label: `${m.name} - Audio` };
-  }
-  if (m.type === "ttl") {
-    return { port: STREAM_PORTS.ttl, label: `${m.name} - TTL` };
-  }
-  if (m.type === "rfid") {
-    return {
-      port: m.config?.monitoring?._port ?? STREAM_PORTS.rfid,
-      label: `${m.name} - RFID`,
-    };
-  }
-  return null;
-}
-const isStreamModule = (m) => streamInfo(m) != null;
+
+const isSoundModule = (m) => String(m?.type ?? "").includes("sound");
+// Rigs that can run a protocol get the protocol playback widget by default.
+const runsProtocols = (modules) => modules.some((m) => isSoundModule(m) || String(m?.type ?? "").includes("ttl"));
 
 // The default widget set for a fresh / unsaved view: every module stream
-// (cameras first) plus the two status widgets.
+// (cameras first), the two status widgets, and a play widget per sound module.
 function defaultWidgets(modules) {
   const streams = modules
     .filter(isStreamModule)
@@ -145,10 +162,14 @@ function defaultWidgets(modules) {
       return ac - bc;
     })
     .map((m) => ({ id: `stream:${m.id}`, type: "stream", target: m.id }));
+  const sounds = modules.filter(isSoundModule)
+    .map((m) => ({ id: `sound:${m.id}`, type: "sound", target: m.id }));
   return [
     ...streams,
     { id: "widget:health", type: "health" },
     { id: "widget:module-list", type: "module-list" },
+    ...(runsProtocols(modules) ? [{ id: "widget:protocol", type: "protocol" }] : []),
+    ...sounds,
   ];
 }
 
@@ -161,7 +182,7 @@ function Dashboard() {
   } = useDashboardViews();
 
   const isCompact = useIsCompact();
-  const [canvasRef, canvasSize] = useElementSize();
+  const [canvasRef, canvasSize, canvasNode] = useElementSize();
   const [ratios, setRatios] = useState({});
   const noteRatio = (id) => (r) => {
     setRatios((p) => (p[id] === r ? p : { ...p, [id]: r }));
@@ -180,6 +201,13 @@ function Dashboard() {
     setZOrder((o) => (o[o.length - 1] === id ? o : [...o.filter((x) => x !== id), id]));
 
   const [activeViewId, setActiveViewId] = useState(() => readLS(LS_VIEW, ""));
+  // The view toolbar stays tucked behind a tab at the top of the canvas until
+  // asked for, so the tiles get the full height; remembered per browser.
+  const [toolbarOpen, setToolbarOpenState] = useState(() => readLS(LS_TOOLBAR, "") === "1");
+  const setToolbarOpen = (open) => {
+    setToolbarOpenState(open);
+    writeLS(LS_TOOLBAR, open ? "1" : "");
+  };
   // Working copy of the active view. `id: null` == an unsaved bootstrap view
   // whose widget list is derived live from the connected modules.
   const [draft, setDraft] = useState({
@@ -280,8 +308,11 @@ function Dashboard() {
     const streams = widgets.filter((w) => w.type === "stream");
     const panels = widgets.filter((w) => w.type !== "stream");
 
-    const rightX = Math.max(DEFAULT_TILE_W, canvasW - PANEL_COL_W - ARRANGE_GAP);
-    const leftW = Math.max(320, rightX - ARRANGE_GAP);
+    // The status column narrows on a small screen (down to 260 px) so the
+    // streams keep most of the width; 360 px from a ~1200 px canvas up.
+    const panelW = Math.round(Math.min(PANEL_COL_W, Math.max(260, canvasW * 0.3)));
+    const rightX = Math.max(280, canvasW - panelW - ARRANGE_GAP);
+    const leftW = Math.max(260, rightX - ARRANGE_GAP);
 
     // Streams: fitted grid filling the left region; a fixed flow only as a
     // fallback before the canvas has been measured.
@@ -316,7 +347,7 @@ function Dashboard() {
       if (draft.layout[w.id]) { out[w.id] = draft.layout[w.id]; return; }
       const roomBelow = canvasH - y - ARRANGE_GAP - TILE_GRIP_PX;
       const maxHeight = Math.min(PANEL_MAX_H_CAP, Math.max(PANEL_MIN_H, roomBelow));
-      out[w.id] = { x: rightX, y, width: PANEL_COL_W, maxHeight }; // content-sized, capped
+      out[w.id] = { x: rightX, y, width: panelW, maxHeight }; // content-sized, capped
       y += TILE_GRIP_PX + (autoHeights[w.id] ?? PANEL_H_ESTIMATE) + ARRANGE_GAP;
     });
 
@@ -346,7 +377,7 @@ function Dashboard() {
   };
   const cleanWidgets = () =>
     widgetsRef.current.map(({ id, type, target }) =>
-      type === "stream" ? { id, type, target } : { id, type });
+      type === "stream" || type === "sound" ? { id, type, target } : { id, type });
   const viewPayload = (over = {}) => {
     const d = draftRef.current;
     return {
@@ -392,6 +423,8 @@ function Dashboard() {
     let w;
     if (key === "widget:health") w = { id: key, type: "health" };
     else if (key === "widget:module-list") w = { id: key, type: "module-list" };
+    else if (key === "widget:protocol") w = { id: key, type: "protocol" };
+    else if (key.startsWith("sound:")) w = { id: key, type: "sound", target: key.slice("sound:".length) };
     else w = { id: key, type: "stream", target: key.slice("stream:".length) };
     setDraft((d) => {
       const n = d.widgets.length % 6;
@@ -409,6 +442,45 @@ function Dashboard() {
     });
   };
   const resetLayout = () => setDraft((d) => ({ ...d, layout: {} }));
+  // Shuffle: every visible tile keeps its size and moves to a random spot,
+  // none overlapping (sizes measured from the rendered tiles).
+  const shuffleLayout = () => {
+    const canvas = canvasNode;
+    if (!canvas) return;
+    const measured = [...canvas.querySelectorAll("[data-tile-id]")].map((el) => ({
+      id: el.dataset.tileId, w: el.offsetWidth, h: el.offsetHeight }));
+    if (!measured.length) return;
+    const isStreamId = (id) => id.startsWith("stream:");
+    // Everything must land inside the visible canvas. If it won't at the
+    // current sizes, shrink the stream tiles (aspect-locked: only the video
+    // part scales, the header strip doesn't) a step at a time until it does.
+    let spots = null;
+    let scale = 1;
+    for (; scale >= 0.3 && !spots; scale = +(scale - 0.1).toFixed(2)) {
+      const sizes = measured.map((m) => (isStreamId(m.id) && scale < 1
+        ? { id: m.id, w: Math.floor(m.w * scale),
+            h: Math.ceil(STREAM_TILE_CHROME + (m.h - STREAM_TILE_CHROME) * scale) }
+        : m));
+      spots = shuffleRects(sizes, canvas.clientWidth, canvas.clientHeight);
+      if (spots) break;
+    }
+    if (!spots) return; // can't fit even at 30%: leave the layout alone
+    const heights = Object.fromEntries(measured.map((m) => [m.id, m.h]));
+    setDraft((d) => {
+      const layout = { ...d.layout };
+      for (const [id, pos] of Object.entries(spots)) {
+        const prev = d.layout[id] || effLayoutRef.current[id] || { width: DEFAULT_TILE_W };
+        const next = { ...prev, ...pos };
+        if (isStreamId(id) && scale < 1) next.width = Math.floor((prev.width || DEFAULT_TILE_W) * scale);
+        // A content-sized panel keeps its measured height on this screen, so
+        // it can't grow past the bottom from its new spot (maxHeight isn't
+        // saved; see materialisedLayout).
+        if (!isStreamId(id) && next.height == null) next.maxHeight = heights[id] - TILE_GRIP_PX;
+        layout[id] = next;
+      }
+      return { ...d, layout };
+    });
+  };
 
   // ── view management (all admin-gated server-side) ────────────────────
   const newView = () => {
@@ -457,9 +529,14 @@ function Dashboard() {
     const out = [];
     if (!present.has("widget:health")) out.push({ key: "widget:health", label: "Health summary" });
     if (!present.has("widget:module-list")) out.push({ key: "widget:module-list", label: "Module list" });
+    if (!present.has("widget:protocol")) out.push({ key: "widget:protocol", label: "Protocol playback" });
     groupModules.filter(isStreamModule).forEach((m) => {
       const id = `stream:${m.id}`;
       if (!present.has(id)) out.push({ key: id, label: streamInfo(m).label });
+    });
+    groupModules.filter(isSoundModule).forEach((m) => {
+      const id = `sound:${m.id}`;
+      if (!present.has(id)) out.push({ key: id, label: `Play sound: ${m.name || m.id}` });
     });
     return out;
   }, [draft.id, widgets, groupModules]);
@@ -475,7 +552,20 @@ function Dashboard() {
 
   return (
     <div className="dashboard">
-      {!isCompact && (
+      {!isCompact && !toolbarOpen && !error && (
+        <button
+          type="button"
+          className="dashboard-toolbar-tab"
+          onClick={() => setToolbarOpen(true)}
+          aria-expanded="false"
+          title="Show the view toolbar: switch, save, rename views, add widgets, shuffle, reset"
+        >
+          {draft.id ? draft.name : "Default layout"}
+          {pendingSave && <span className="dashboard-toolbar-tab__saving"> · saving…</span>}
+          <span aria-hidden="true"> ▾</span>
+        </button>
+      )}
+      {!isCompact && (toolbarOpen || error) && (
         <div className="dashboard-toolbar">
           <div className="dashboard-view-picker">
             <label htmlFor="view-select">View:</label>
@@ -559,7 +649,26 @@ function Dashboard() {
             >
               Reset layout
             </button>
+            <button
+              type="button"
+              className="dashboard-panel-toggle"
+              onClick={shuffleLayout}
+              title="Move every tile to a random spot, keeping sizes, none overlapping"
+            >
+              Shuffle
+            </button>
             <span className="dashboard-saving-hint">{savingHint}</span>
+            {/* A tab hanging from the bar's top edge, like the show tab but
+                inside the open bar (ribbon style). */}
+            <button
+              type="button"
+              className="dashboard-toolbar-hide"
+              onClick={() => setToolbarOpen(false)}
+              aria-expanded="true"
+              title="Hide the view toolbar"
+            >
+              Hide<span aria-hidden="true"> ▴</span>
+            </button>
           </div>
 
           {error && (
@@ -579,7 +688,7 @@ function Dashboard() {
           ) : (
             <div
               className="dashboard-compact-streams"
-              style={{ gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, moduleList.filter(isStreamModule).length))}, 1fr)` }}
+              style={{ gridTemplateColumns: `repeat(${Math.min(2, Math.max(1, moduleList.filter(isStreamModule).length))}, 1fr)` }}
             >
               {moduleList.filter(isStreamModule).map((m) => {
                 const info = streamInfo(m);
@@ -600,6 +709,8 @@ function Dashboard() {
           <div className="dashboard-compact-panel">
             <HealthSummaryWidget />
             <ModuleList modules={moduleList} />
+            {runsProtocols(moduleList) && <ProtocolPlaybackWidget />}
+            {moduleList.filter(isSoundModule).map((m) => <SoundPlayWidget key={m.id} module={m} />)}
           </div>
         </div>
       ) : (
@@ -609,14 +720,16 @@ function Dashboard() {
             {widgets.map((w) => {
               const t = effectiveLayout[w.id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
               const isStream = w.type === "stream";
-              const mod = isStream ? moduleList.find((m) => m.id === w.target) : null;
-              if (isStream && draft.group && (!mod || mod.group !== draft.group)) {
+              const isSound = w.type === "sound";
+              const mod = isStream || isSound ? moduleList.find((m) => m.id === w.target) : null;
+              if ((isStream || isSound) && draft.group && (!mod || mod.group !== draft.group)) {
                 return null;
               }
               const info = isStream && mod ? streamInfo(mod) : null;
               return (
                 <DraggableTile
                   key={w.id}
+                  tileId={w.id}
                   x={t.x}
                   y={t.y}
                   width={t.width}
@@ -647,8 +760,16 @@ function Dashboard() {
                         {w.target}<br />not connected
                       </div>
                     )
+                  ) : isSound ? (
+                    mod ? <SoundPlayWidget module={mod} /> : (
+                      <div className="dashboard-widget-missing">
+                        {w.target}<br />not connected
+                      </div>
+                    )
                   ) : w.type === "health" ? (
                     <HealthSummaryWidget />
+                  ) : w.type === "protocol" ? (
+                    <ProtocolPlaybackWidget />
                   ) : (
                     <ModuleList modules={groupModules} />
                   )}

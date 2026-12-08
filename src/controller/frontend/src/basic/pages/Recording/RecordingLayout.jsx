@@ -14,6 +14,21 @@ import SessionList from "./SessionList/SessionList";
 
 const BUILT_VARIANT = import.meta.env.VITE_VARIANT || "basic";
 
+const RECORDING_STATES = new Set(["active", "paused"]);
+
+// Session to open on the Recording page: the most recently started of those
+// recording now, else the newest. Uses each session's own name (the list
+// may be keyed by index, not name).
+function defaultSessionName(sessions) {
+  if (!sessions.length) return null;
+  const started = (s) => s.recording_start_at ?? 0;
+  const live = sessions.filter((s) => RECORDING_STATES.has(s.state));
+  if (live.length) {
+    return live.reduce((a, b) => (started(b) >= started(a) ? b : a)).session_name;
+  }
+  return sessions[sessions.length - 1].session_name;
+}
+
 // Persistent shell for both /recording routes -- a narrow session-list
 // rail on the left (always visible, like a secondary nav), and the routed
 // child (SessionDetailPage, or the "nothing selected" placeholder) filling
@@ -25,14 +40,16 @@ function RecordingLayout() {
     const { sessionList } = useSessions();
     const navigate = useNavigate();
     const [drawerOpen, setDrawerOpen] = useState(false);
-    // Habitat builds open the drawer straight into the plan-based
-    // "Habitat Session" form (the common case for that rig); a link at the
-    // top switches to the standard single-strategy form. Other builds only
-    // ever see the standard form.
-    const [formMode, setFormMode] = useState(
-        BUILT_VARIANT === "habitat" ? "habitat" : "standard",
-    );
-    const habitatForm = BUILT_VARIANT === "habitat" && formMode === "habitat";
+    // Habitat Session setup is a step-by-step modal (HabitatSessionForm):
+    // null = closed, otherwise { copyFrom: session | null }. Habitat builds
+    // open it from "+ New Session" (the common case for that rig), with a
+    // link to the standard form in the drawer; Copy on a Habitat Session
+    // opens it on its Review page. Other builds only see the drawer.
+    const [habitatWizard, setHabitatWizard] = useState(null);
+    const openNewSession = () => {
+        if (BUILT_VARIANT === "habitat") setHabitatWizard({ copyFrom: null });
+        else setDrawerOpen(true);
+    };
 
     // Set by SessionDetailPage's "Copy" button (via the outlet context
     // below) to seed the New Session form with an existing session's
@@ -48,21 +65,19 @@ function RecordingLayout() {
     // corresponding row in the rail.
     const { sessionName: selectedSessionName } = useParams();
 
-    // Land on the most recently created session (sessionList's insertion
-    // order from the backend -- new sessions are only ever appended, so the
-    // last entry is the newest regardless of state) rather than the blank
-    // placeholder, so opening the Recording page shows something useful
-    // immediately. One-shot (the ref, not a dependency on sessionList) --
-    // this should only fire on initial load, not yank the operator to a
-    // different session every time a new one is created while they're
-    // deliberately sitting on the index route.
+    // Land on something useful rather than the blank placeholder: a session
+    // that's recording now (if several are, the one that started most
+    // recently -- likely the one just set going), else the most recently
+    // created session (the backend appends new sessions, so the last is the
+    // newest). One-shot per visit (the ref), so a session created while the
+    // operator sits here doesn't yank them away.
     const autoSelected = useRef(false);
     useEffect(() => {
         if (autoSelected.current || selectedSessionName) return;
-        const names = Object.keys(sessionList);
-        if (names.length === 0) return;
+        const name = defaultSessionName(Object.values(sessionList || {}));
+        if (!name) return;
         autoSelected.current = true;
-        navigate(`/recording/sessions/${encodeURIComponent(names[names.length - 1])}`, { replace: true });
+        navigate(`/recording/sessions/${encodeURIComponent(name)}`, { replace: true });
     }, [sessionList, selectedSessionName, navigate]);
 
     // Lifted out of NewSessionForm so ReadinessSummary can scope itself to
@@ -78,6 +93,10 @@ function RecordingLayout() {
     // persist globally across sessions on their own, and every session
     // name gets a fresh timestamp suffix regardless.
     const openCopyDrawer = (session) => {
+        if (session.plans?.length) {
+            setHabitatWizard({ copyFrom: session });
+            return;
+        }
         setTarget(session.target || "all");
         setCopyPrefill({
             mode: session.scheduled ? "scheduled" : session.duration_minutes ? "timed" : "immediate",
@@ -85,6 +104,7 @@ function RecordingLayout() {
             scheduledStart: session.scheduled_start_time,
             scheduledEnd: session.scheduled_end_time,
             scheduledDays: session.scheduled_days,
+            protocolName: session.protocol?.name ?? "",
         });
         setDrawerOpen(true);
     };
@@ -96,7 +116,7 @@ function RecordingLayout() {
                     <SessionList
                         sessionList={sessionList}
                         modules={moduleList}
-                        onNewSession={() => setDrawerOpen(true)}
+                        onNewSession={openNewSession}
                         selectedSessionName={selectedSessionName}
                     />
                 </div>
@@ -119,50 +139,53 @@ function RecordingLayout() {
                 {BUILT_VARIANT === "habitat" && (
                     <div className="recording-form-mode">
                         <span className="recording-form-mode__label">
-                            {habitatForm
-                                ? "Habitat Session — plan-based recording"
-                                : "Standard session"}
+                            Standard session
                         </span>
                         <button
                             type="button"
                             className="recording-form-mode__switch"
-                            onClick={() =>
-                                setFormMode(habitatForm ? "standard" : "habitat")
-                            }
+                            onClick={() => {
+                                setDrawerOpen(false);
+                                setCopyPrefill(null);
+                                setHabitatWizard({ copyFrom: null });
+                            }}
                         >
-                            {habitatForm
-                                ? "Switch to standard session"
-                                : "Switch to Habitat Session"}
+                            Set up a Habitat Session instead
                         </button>
                     </div>
                 )}
 
-                {habitatForm ? (
-                    <HabitatSessionForm
-                        modules={moduleList}
-                        onSessionCreated={(sessionName) => {
-                            setDrawerOpen(false);
-                            navigate(`/recording/sessions/${encodeURIComponent(sessionName)}`);
-                        }}
-                    />
-                ) : (
-                    <>
-                        <NewSessionForm
-                            modules={moduleList}
-                            sessionList={sessionList}
-                            target={target}
-                            setTarget={setTarget}
-                            prefill={copyPrefill}
-                            onSessionCreated={(sessionName) => {
-                                setDrawerOpen(false);
-                                setCopyPrefill(null);
-                                navigate(`/recording/sessions/${encodeURIComponent(sessionName)}`);
-                            }}
-                        />
-                        <ReadinessSummary modules={moduleList} target={target} />
-                    </>
-                )}
+                <NewSessionForm
+                    modules={moduleList}
+                    sessionList={sessionList}
+                    target={target}
+                    setTarget={setTarget}
+                    prefill={copyPrefill}
+                    onSessionCreated={(sessionName) => {
+                        setDrawerOpen(false);
+                        setCopyPrefill(null);
+                        navigate(`/recording/sessions/${encodeURIComponent(sessionName)}`);
+                    }}
+                />
+                <ReadinessSummary modules={moduleList} target={target} />
             </Drawer>
+
+            {habitatWizard && (
+                <HabitatSessionForm
+                    key={habitatWizard.copyFrom?.session_name || "new"}
+                    modules={moduleList}
+                    copyFrom={habitatWizard.copyFrom}
+                    onClose={() => setHabitatWizard(null)}
+                    onUseStandard={() => {
+                        setHabitatWizard(null);
+                        setDrawerOpen(true);
+                    }}
+                    onSessionCreated={(sessionName) => {
+                        setHabitatWizard(null);
+                        navigate(`/recording/sessions/${encodeURIComponent(sessionName)}`);
+                    }}
+                />
+            )}
         </div>
     );
 }

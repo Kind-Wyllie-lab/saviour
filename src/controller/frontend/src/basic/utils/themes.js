@@ -206,6 +206,62 @@ export const BUILTIN_THEMES = [
       "--button-color": "#ff7f51",
     },
   },
+  {
+    // Terminal -- phosphor green on black, amber as the second accent.
+    // Buttons carry white text on --accent-color, so the accent is a mid
+    // green rather than the bright text green. Light mode is the same idea
+    // on pale paper (dark green ink). Pairs with the Consolas / Monospace
+    // fonts, which are picked separately.
+    id: "terminal",
+    name: "Terminal",
+    light: {
+      "--bg-color": "#f3f7f2",
+      "--card-bg-color": "#fbfdfa",
+      "--text-color": "#0b3d16",
+      "--secondary-text-color": "#3d6b47",
+      "--accent-color": "#1a7f32",
+      "--accent-color-alt": "#b36b00",
+      "--border-color": "#cfe0d1",
+      "--button-color": "#1a7f32",
+    },
+    dark: {
+      "--bg-color": "#0a0c0a",
+      "--card-bg-color": "#111611",
+      "--text-color": "#39ff6a",
+      "--secondary-text-color": "#22b04a",
+      "--accent-color": "#1a8f36",
+      "--accent-color-alt": "#ffb000",
+      "--border-color": "#1f3a25",
+      "--button-color": "#1a8f36",
+    },
+  },
+  {
+    // Terminal amber -- #ffb000 amber-phosphor text on warm black; the
+    // button accent is a deeper amber so white button text stays readable
+    // (4.6:1 dark, 5.4:1 light). Light mode: brown ink on cream paper.
+    id: "terminal-amber",
+    name: "Terminal amber",
+    light: {
+      "--bg-color": "#f8f3e8",
+      "--card-bg-color": "#fffcf5",
+      "--text-color": "#4a2f00",
+      "--secondary-text-color": "#7a5a1f",
+      "--accent-color": "#9a5c00",
+      "--accent-color-alt": "#1a7f32",
+      "--border-color": "#e8dcc2",
+      "--button-color": "#9a5c00",
+    },
+    dark: {
+      "--bg-color": "#0c0a06",
+      "--card-bg-color": "#15110a",
+      "--text-color": "#ffb000",
+      "--secondary-text-color": "#c98a00",
+      "--accent-color": "#a86500",
+      "--accent-color-alt": "#ffd27a",
+      "--border-color": "#3a2c10",
+      "--button-color": "#a86500",
+    },
+  },
 ];
 
 /** Built-in themes followed by any operator-defined custom themes. */
@@ -232,6 +288,22 @@ export function themeTokens(theme, darkMode) {
     if (map[key]) acc[key] = map[key];
     return acc;
   }, {});
+}
+
+/**
+ * The tokens and dark/light mode a `config.frontend` block asks for:
+ * theme_id -> "default" and dark_mode -> true when absent. While the
+ * Default theme is selected, a legacy `accent_color` still overrides its
+ * accent (see useControllerTheme.js).
+ */
+export function frontendTheme(fe) {
+  const darkMode = fe?.dark_mode ?? true;
+  const themeId = fe?.theme_id ?? DEFAULT_THEME_ID;
+  const tokens = themeTokens(resolveTheme(themeId, fe?.custom_themes), darkMode);
+  if (themeId === DEFAULT_THEME_ID && fe?.accent_color) {
+    tokens["--accent-color"] = fe.accent_color;
+  }
+  return { tokens, darkMode };
 }
 
 // ─── Coolors palette import ──────────────────────────────────────────────
@@ -383,18 +455,24 @@ export const PALETTE_ROLES = [
 ];
 
 /**
- * Seeds the manual role editor with the same picks buildModeMap makes
- * automatically: lightest hex anchors bg + card, darkest anchors text, the
- * two most vivid mid-tone hexes anchor the accents. One assignment covers
- * both light and dark previews — each mode just mixes the same anchor
- * toward a different target lightness (see buildModeMapFromRoles).
+ * Seeds the role editor: lightest hex anchors bg, darkest anchors text, the
+ * two most vivid of the rest anchor the accents, and whatever is left
+ * anchors card -- so a 5-colour palette uses every colour once. Shorter
+ * palettes reuse colours (card falls back to bg, the alt accent to the
+ * accent); beyond 5, the extras go unused. One assignment covers both light
+ * and dark previews -- each mode just mixes the same anchor toward a
+ * different target lightness (see buildModeMapFromRoles).
  */
 export function defaultRoleAssignment(hexes) {
-  const byLum = [...hexes].sort((a, b) => relLum(a) - relLum(b));
-  const darkest = byLum[0];
-  const lightest = byLum[byLum.length - 1];
-  const [a1, a2] = pickAccents(hexes);
-  return { bg: lightest, card: lightest, text: darkest, accent: a1, accentAlt: a2 };
+  const byLum = [...new Set(hexes)].sort((a, b) => relLum(a) - relLum(b));
+  const text = byLum[0];
+  const bg = byLum[byLum.length - 1];
+  const rest = byLum.slice(1, -1);
+  const [accent, accentAlt] = rest.length ? pickAccents(rest) : pickAccents(byLum);
+  const leftover = rest.filter((h) => h !== accent && h !== accentAlt);
+  // Of the leftovers, the lightest makes the most card-like card.
+  const card = leftover.length ? leftover[leftover.length - 1] : bg;
+  return { bg, card, text, accent, accentAlt };
 }
 
 /**

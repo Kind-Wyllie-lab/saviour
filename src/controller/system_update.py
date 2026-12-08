@@ -28,6 +28,9 @@ import subprocess
 import zipfile
 from datetime import UTC, datetime
 
+from src.shared import timestamps
+from src.shared.dep_check import missing_dependencies
+
 try:
     import pwd  # POSIX only; the controller is Linux, dev/CI may not be
 except ImportError:  # pragma: no cover
@@ -65,6 +68,50 @@ def _as_owner(src_root: str, argv: list[str]) -> list[str]:
         return ["sudo", "-n", "-u", owner, *argv]
     return argv
 
+
+def _reclaim_tree(path: str, owner: str | None) -> int:
+    """Give *owner* back every file under *path* it doesn't own (only when
+    running as root, else a no-op). Undoes earlier root builds, whose
+    root-owned dist/ and node_modules/ broke the owner's own `npm run build`
+    with EACCES. Doesn't follow symlinks. Returns how many entries changed."""
+    if pwd is None or not owner or not os.path.exists(path) or os.geteuid() != 0:
+        return 0
+    try:
+        ent = pwd.getpwnam(owner)
+    except KeyError:
+        return 0
+    uid, gid = ent.pw_uid, ent.pw_gid
+    changed = 0
+    paths = [path]
+    for root, dirs, files in os.walk(path):
+        paths.extend(os.path.join(root, n) for n in dirs + files)
+    for p in paths:
+        try:
+            if os.lstat(p).st_uid != uid:
+                os.lchown(p, uid, gid)
+                changed += 1
+        except OSError:
+            pass
+    return changed
+
+
+def _npm_as_owner(src_root: str, npm: str, npm_env: dict,
+                  args: list[str]) -> list[str]:
+    """argv running `npm *args` as the checkout's owner when that isn't us,
+    so build output belongs to the user who edits and builds the tree.
+    sudo resets the environment, so PATH (nvm's node) and HOME (npm's cache)
+    go through `env`."""
+    owner = _tree_owner(src_root)
+    if pwd is None or not owner or owner == _current_user():
+        return [npm, *args]
+    try:
+        home = pwd.getpwnam(owner).pw_dir
+    except KeyError:
+        return [npm, *args]
+    return ["sudo", "-n", "-u", owner, "env", f"PATH={npm_env.get('PATH', '')}",
+            f"HOME={home}", npm, *args]
+
+
 SRC_ROOT = "/usr/local/src/saviour"
 UPDATE_STORE = "/var/lib/saviour/updates"
 UPDATE_ZIP = os.path.join(UPDATE_STORE, "saviour-latest.zip")
@@ -72,7 +119,6 @@ UPDATE_META = os.path.join(UPDATE_STORE, "update_meta.json")
 # Dirs never shipped in the module package.
 STAGE_SKIP_DIRS = {".git", "env", "__pycache__", ".pytest_cache", "dist",
                    ".eggs", "node_modules"}
-_ENV_PIP = "/usr/local/src/saviour/env/bin/pip"
 
 # Same location + layout web.py's revert-from-UI (revert_controller_update)
 # reads, so a snapshot taken here is revertible from the web UI unchanged.
@@ -145,6 +191,32 @@ def git_checkout_info(src_root: str = SRC_ROOT) -> dict:
         return {"available": False, "reason": str(e)}
 
 
+def origin_reachable(src_root: str = SRC_ROOT, timeout: float = 10) -> dict:
+    """Whether `origin` answers right now: `{"reachable": bool, "reason"?}`.
+
+    `git ls-remote` rather than a generic internet probe, since it exercises
+    exactly what a pull needs (DNS, route, and the SSH key / credentials the
+    remote takes); offline rigs fail it fast. BatchMode + ConnectTimeout so SSH
+    never prompts or hangs; the subprocess timeout bounds everything else."""
+    try:
+        r = subprocess.run(
+            _as_owner(src_root, [
+                "git", "-C", src_root,
+                "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=5",
+                "ls-remote", "--exit-code", "origin", "HEAD"]),
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"reachable": False, "reason": "Timed out reaching origin"}
+    except Exception as e:                                  # noqa: BLE001
+        return {"reachable": False, "reason": str(e)}
+    if r.returncode == 0:
+        return {"reachable": True}
+    err = (r.stderr or "").strip().splitlines()
+    return {"reachable": False,
+            "reason": err[-1] if err else "Could not reach origin"}
+
+
 def fetch(branch: str, src_root: str = SRC_ROOT) -> None:
     """`git fetch --prune origin <branch>`; raises `CalledProcessError`."""
     subprocess.run(
@@ -214,7 +286,7 @@ def stage_zip(version: str = "unknown", src_root: str = SRC_ROOT,
         "version": version,
         "filename": f"saviour-{version}.zip",
         "size_bytes": size,
-        "uploaded_at": datetime.now().isoformat(),
+        "uploaded_at": timestamps.iso(),
     }
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
@@ -267,11 +339,14 @@ def build_and_restart(src_root: str = SRC_ROOT, rebuild_frontend: bool = True,
     import time
 
     try:
-        pip = subprocess.run([_ENV_PIP, "install", "-q", "--no-index", src_root + "/"],
-                             capture_output=True, text=True)
-        if pip.returncode != 0:
-            _LOG.warning("build_and_restart: pip --no-index failed "
-                         "(new deps need a manual online `pip install .`)")
+        try:
+            missing = missing_dependencies(src_root)
+        except Exception as e:
+            _LOG.warning("build_and_restart: dependency check failed: %s", e)
+            missing = []
+        if missing:
+            _LOG.warning("build_and_restart: missing Python packages (install "
+                         "with internet access): %s", ", ".join(missing))
         if rebuild_frontend:
             frontend_dir = os.path.join(src_root, "src/controller/frontend")
             npm, npm_env = find_npm()
@@ -279,12 +354,22 @@ def build_and_restart(src_root: str = SRC_ROOT, rebuild_frontend: bool = True,
                 if emit:
                     emit("deploy_update_status", {"stage": "building_frontend"})
                 _LOG.info("build_and_restart: rebuilding frontend")
-                # npm runs as the service user (root): the root-owned dist/
-                # drift is a known CLAUDE.md item.
-                subprocess.run([npm, "install", "--silent"],
-                               cwd=frontend_dir, capture_output=True, env=npm_env)
-                b = subprocess.run([npm, "run", "build"], cwd=frontend_dir,
-                                   capture_output=True, text=True, env=npm_env)
+                # npm runs as the checkout's owner, not the service's root:
+                # root-built files in dist/ and node_modules/ made the owner's
+                # next `npm run build` fail with EACCES. Earlier root builds'
+                # files are handed back first.
+                owner = _tree_owner(src_root)
+                for sub in ("dist", "node_modules", ".env.local"):
+                    n = _reclaim_tree(os.path.join(frontend_dir, sub), owner)
+                    if n:
+                        _LOG.info("build_and_restart: %s: %d entries back to %s",
+                                  sub, n, owner)
+                subprocess.run(
+                    _npm_as_owner(src_root, npm, npm_env, ["install", "--silent"]),
+                    cwd=frontend_dir, capture_output=True, env=npm_env)
+                b = subprocess.run(
+                    _npm_as_owner(src_root, npm, npm_env, ["run", "build"]),
+                    cwd=frontend_dir, capture_output=True, text=True, env=npm_env)
                 if b.returncode != 0:
                     _LOG.warning("build_and_restart: frontend build failed: %s",
                                  b.stderr)

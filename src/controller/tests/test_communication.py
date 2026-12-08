@@ -89,3 +89,37 @@ def test_handle_dealer_message_uses_the_command_socket_lock():
     comm = _bare_communication()
     comm._handle_dealer_message()
     assert not comm.command_socket.busy
+
+
+class _OneHello:
+    def recv_multipart(self):
+        return [b"ttl_2904", b"hello"]
+
+
+def test_hello_calls_back_with_the_module_id():
+    """A module's hello (service restart, reconnect) reaches the controller,
+    which re-fetches its config (Controller._on_module_hello)."""
+    comm = _bare_communication()
+    comm.command_socket = _OneHello()
+    seen = []
+    comm.hello_callback = seen.append
+    comm._handle_dealer_message()
+    assert seen == ["ttl_2904"] and "ttl_2904" in comm._connected_dealers
+
+
+def test_controller_refetches_config_on_hello_only_when_cached():
+    from unittest.mock import MagicMock
+
+    from src.controller.controller import Controller
+    ctrl = MagicMock(spec=Controller)
+    ctrl._on_module_hello = Controller._on_module_hello.__get__(ctrl)
+    ctrl.logger = __import__("logging").getLogger("test")
+    ctrl.modules = MagicMock()
+    ctrl.communication = MagicMock()
+    ctrl.modules.has_config.return_value = True
+    ctrl._on_module_hello("ttl_2904")
+    ctrl.communication.send_command.assert_called_once_with("ttl_2904", "get_config", {})
+    ctrl.communication.send_command.reset_mock()
+    ctrl.modules.has_config.return_value = False
+    ctrl._on_module_hello("new_module")
+    ctrl.communication.send_command.assert_not_called()

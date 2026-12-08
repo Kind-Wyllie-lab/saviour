@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling", "setuptools>=80", "setuptools_scm>=8"]
+requires = ["setuptools>=80", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -45,20 +45,6 @@ dependencies = [
     "PyYAML>=6.0"
 ]
 
-[tool.hatch.build]
-exclude = [
-    "src/controller/frontend/node_modules",
-    "src/controller/frontend/.next",
-    "src/controller/frontend/dist",
-    "src/controller/frontend/build",
-]
-
-[tool.hatch.version]
-path = "src/__version__.py"
-
-[tool.hatch.build.targets.wheel]
-packages = ["src"]
-
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.5",
@@ -67,6 +53,12 @@ dev = [
     "pytest-cov>=7.0",
     # tools/analyse_audio_sync.py (analysis tool, not a module runtime dep)
     "scipy>=1.11",
+]
+# NWB export (src/controller/nwb_convert.py, tools/export_nwb.py). The
+# controller installs this into its own env-nwb from the Post-processing page.
+nwb = [
+    "pynwb>=3.0",
+    "nwbinspector>=0.7",
 ]
 
 [tool.setuptools_scm]

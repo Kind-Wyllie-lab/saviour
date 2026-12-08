@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import "./MiniAreaChart.css";
+import { formatUtc } from "/src/basic/utils/time";
 
 /**
  * Dependency-free time-series area chart (single series).
@@ -11,6 +12,7 @@ import "./MiniAreaChart.css";
  *   decimals:  value label precision, default 1
  *   thresholds:[{ v: number, label: string, kind: "warn"|"danger" }]
  *   yMax / yMin: optional fixed axis bounds (else derived from data + thresholds)
+ *   emptyText: shown when there are no points, default "No history yet"
  */
 export default function MiniAreaChart({
   data = [],
@@ -18,6 +20,7 @@ export default function MiniAreaChart({
   unit = "",
   decimals = 1,
   thresholds = [],
+  emptyText = "No history yet",
   yMax: yMaxProp,
   yMin: yMinProp,
 }) {
@@ -67,10 +70,7 @@ export default function MiniAreaChart({
   }, [yMin, yMax]);
 
   const fmtV = (v) => `${v.toFixed(decimals)}${unit}`;
-  const fmtT = (t) => {
-    const d = new Date(t * 1000);
-    return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  };
+  const fmtT = (t) => formatUtc(t);
 
   const nearest = useMemo(() => {
     if (hoverX == null || pts.length === 0) return null;
@@ -90,7 +90,7 @@ export default function MiniAreaChart({
   return (
     <div className="mini-area-chart" ref={wrapRef}>
       {pts.length === 0 ? (
-        <div className="mini-area-chart__empty">No history yet</div>
+        <div className="mini-area-chart__empty">{emptyText}</div>
       ) : (
         <svg
           viewBox={`0 0 ${W} ${H}`}

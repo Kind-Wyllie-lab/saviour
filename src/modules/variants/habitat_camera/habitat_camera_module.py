@@ -139,6 +139,12 @@ class HabitatCameraModule(CameraBase):
             self.config.get("habitat_motion.pre_roll_secs", 3.0))
         self._motion_ae_settle_s = float(
             self.config.get("habitat_motion.ae_settle_s", 0.75))
+        # Record the whole armed session regardless of motion: the trigger
+        # is held up, so the clip opens at arming and never closes on
+        # inactivity. One clip per session (no segment rotation yet, see
+        # _start_next_recording_segment).
+        self._motion_always_record = bool(
+            self.config.get("habitat_motion.always_record", False))
 
         self._motion_detector = HabitatMotionDetector(
             algorithm=self.config.get("habitat_motion.algorithm", "frame_diff"),
@@ -274,7 +280,8 @@ class HabitatCameraModule(CameraBase):
         # without double-counting -- once a subject stops moving, `occupied`
         # holds the streak True past inactivity_min_duration_s until the
         # classifier stops seeing it.
-        above = motion_above or occupied
+        forced = getattr(self, "_motion_always_record", False)
+        above = motion_above or occupied or forced
 
         # The state machine runs whether or not armed (see _STATE_COLOR_BGR);
         # get_recording_status() below only gates opening a clip file.
@@ -293,7 +300,8 @@ class HabitatCameraModule(CameraBase):
             # trigger's noise-debounce (activity_min_duration_s), so it fires
             # as soon as the fused signal is up.
             triggered = above and (
-                occupied or elapsed_s >= self._motion_activity_min_duration_s)
+                occupied or forced
+                or elapsed_s >= self._motion_activity_min_duration_s)
             if triggered:
                 self._motion_state = "active"
                 if self.facade.get_recording_status():
@@ -431,7 +439,7 @@ class HabitatCameraModule(CameraBase):
             self._end_crop_editing(restore=True)
 
         if not self.picam2.started:
-            self.picam2.start()
+            self._start_picam()
             time.sleep(0.1)
 
         fps = self.fps or self.config.get("camera.fps", 25)
@@ -447,7 +455,8 @@ class HabitatCameraModule(CameraBase):
         # Already triggered before arming (animal mid-activity at Start): the
         # -> active transition is one-shot and fired while unarmed, so open
         # the clip now rather than after inactivity_min_duration_s + retrigger.
-        if self._motion_state == "active":
+        if self._motion_state == "active" or getattr(self, "_motion_always_record", False):
+            self._motion_state = "active"
             self._open_clip()
         return True
 
@@ -468,7 +477,7 @@ class HabitatCameraModule(CameraBase):
         try:
             self.logger.info("Attempting to stop habitat_camera recording")
             if self._clip_open:
-                self._close_clip()
+                self._close_clip(wait=True)
             self._stop_main_encoder()
             self._circular_output = None
             self._close_diagnostic_csv()
@@ -524,13 +533,22 @@ class HabitatCameraModule(CameraBase):
         self._circular_output.fileoutput = self._clip_h264_path
         self._circular_output.start()
         self._open_timestamp_csv(ts_path)
+        # CameraBase only buffers per-frame CSV rows while _encoder_active
+        # (row i = frame i). Here frames reach a file only while a clip is
+        # open, so the clip is the window. Never set before 2026-11-06, so
+        # every habitat clip CSV since 2026-09-03 was header-only.
+        self._encoder_active = True
         self._clip_open = True
         self.logger.info(f"Motion clip opened: {ts_path}")
 
-    def _close_clip(self) -> None:
+    def _close_clip(self, wait: bool = False) -> None:
         """Stop writing the current clip and finish it on a background
         thread. Callers are the capture pre_callback thread and the command
         thread; neither may block on the CSV join (up to 5 s) or ffmpeg.
+        `wait=True` (disarm only) finishes it inline instead, so the clip and
+        its CSV are staged before the stop's export runs; finished in the
+        background, they landed a moment after it and sat in to_export until
+        the next session.
 
         No lock against a new _open_clip() racing the cleanup: re-entering
         "active" takes at least inactivity_min_duration_s, far longer than
@@ -538,12 +556,16 @@ class HabitatCameraModule(CameraBase):
         """
         if not self._clip_open or self._circular_output is None:
             return
+        self._encoder_active = False      # no rows for frames after the clip
         self._circular_output.stop()
         self._circular_output.fileoutput = None
         self._clip_open = False
 
         h264_path = self._clip_h264_path
         ts_path = self.current_video_segment
+        if wait:
+            self._finish_clip(h264_path, ts_path)
+            return
         threading.Thread(
             target=self._finish_clip, args=(h264_path, ts_path),
             daemon=True, name="habitat-clip-finish",
@@ -553,10 +575,47 @@ class HabitatCameraModule(CameraBase):
         """Background: close the timestamp CSV, remux .h264 -> .ts, stage
         for export. See _close_clip()'s docstring for why this runs off
         the calling thread."""
-        self._close_timestamp_csv()
+        csv_path = self._close_timestamp_csv(stage=False)
         final_path = self._remux_clip_to_ts(h264_path, ts_path)
+        if csv_path:
+            self._trim_trailing_csv_rows(csv_path, final_path)
+            self.facade.stage_file_for_export(csv_path)
         self.facade.stage_file_for_export(final_path)
         self.logger.info(f"Motion clip closed and staged: {final_path}")
+
+    # Frames still inside the encoder when CircularOutput stops never reach
+    # the file, but their CSV rows were already written: every clip ended
+    # with a few more rows than frames (5 on the desk rig at 30 fps, and the
+    # LED test showed row i = frame i up to there). Compose remaps any
+    # surplus proportionally, which shifted mid-clip frames by ~80 ms.
+    # A bigger surplus means something else went wrong: leave it be.
+    _MAX_TRAILING_CSV_TRIM = 30
+
+    def _trim_trailing_csv_rows(self, csv_path: str, video_path: str) -> int:
+        """Drop CSV rows past the clip's last frame. Returns rows dropped."""
+        frames = _count_video_frames(video_path)
+        try:
+            with open(csv_path) as f:
+                lines = f.readlines()
+        except OSError as e:
+            self.logger.warning(f"Clip CSV trim: can't read {csv_path}: {e}")
+            return 0
+        excess = len(lines) - 1 - frames
+        if frames <= 0 or excess <= 0:
+            return 0
+        if excess > self._MAX_TRAILING_CSV_TRIM:
+            self.logger.warning(
+                f"Clip CSV has {excess} more rows than {video_path} has frames; "
+                f"left as is")
+            return 0
+        tmp = csv_path + ".tmp"
+        with open(tmp, "w") as f:
+            f.writelines(lines[:1 + frames])
+        os.replace(tmp, csv_path)
+        self.logger.info(
+            f"Clip CSV: dropped {excess} trailing row(s) for frames the "
+            f"encoder never wrote ({frames} frames)")
+        return excess
 
     def _remux_clip_to_ts(self, h264_path: str, ts_path: str) -> str:
         """Remux CircularOutput's raw .h264 to .ts (the export format the
@@ -601,6 +660,19 @@ class HabitatCameraModule(CameraBase):
         if self._occupancy_thread is not None:
             self._occupancy_thread.join(timeout=self._occupancy_interval_s + 1)
         return super().stop()
+
+
+def _count_video_frames(path: str) -> int:
+    """Video packets (= frames) in `path` by ffprobe; 0 if it can't tell."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=120, check=True,
+        ).stdout
+        return int(out.strip().splitlines()[0].strip().rstrip(","))
+    except Exception:
+        return 0
 
 
 def main():

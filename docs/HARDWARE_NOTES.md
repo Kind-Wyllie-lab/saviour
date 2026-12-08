@@ -7,13 +7,14 @@ Full hardware findings, moved verbatim from `CLAUDE.md` on 2026-10-06
 
 - **Device name encodes sample rate.** The AudioMoth firmware names its USB audio device after its current sample rate (e.g. `250kHz AudioMoth USB Microphone`). Calling `configure_audiomoth()` to change the rate causes PulseAudio/PipeWire to drop the old device ID and register a new one. Any code that stores a PulseAudio device ID (e.g. `self.audiomoths`) must re-discover after reconfiguration — otherwise `soundcard.get_microphone(id)` raises `IndexError` intermittently while the monitoring stream (opened at startup) keeps working on the stale stream.
 - **Effective bandwidth is much lower than Nyquist at low sample rates.** The EFM32's PDM decimation filter provides only a fraction of the theoretical bandwidth: ~5 kHz usable at 48 kHz, ~20 kHz at 96 kHz, ~70 kHz+ at 192 kHz. 192 kHz is the only rate suitable for ultrasonic rodent vocalisation work. Do not assume Nyquist = usable bandwidth.
+- **External microphone input** (hardware ≥ AudioMoth 1.2.1 / USB Microphone 1.0.0, firmware ≥ 1.3.2): `AudioMoth-USB-Microphone microphone` lists each unit's inputs, `(…)` round the active one (`int (ext)` = external available and in use). It takes no serial on the query form (`microphone <serial>` → "Could not parse arguments"); `microphone int|ext <serial>` switches. Found 2026-11-11 with an EM258: the firmware switches to the external mic by itself when one is plugged in, and switching either way does **not** re-enumerate the USB device (same PipeWire device, nothing in `dmesg`). Buzz-to-audio timing on the EM258 matched the internal mic within ~0.2 ms (`docs/AV_SYNC_TEST.md` → External microphones), so one sync calibration serves both inputs. **A switch sent soon after an `update`/`config`, with a `microphone` query in between, is silently dropped** (firmware 1.3.2: "Sent MICROPHONE command", but the unit stays put and the *next* switch lands it one behind); a switch takes ~0.7 s to show in the query. The module waits 1 s after an update before any `microphone` command and confirms each switch by polling, resending once.
 - **Monitoring and recording use separate soundcard recorders** on the same physical device. PipeWire supports multiple simultaneous readers, so this is intentional and works correctly.
 
 ## Controller clock (PTP grandmaster)
 
 - The controller runs `phc2sys` to discipline the system clock from its PTP hardware clock. This means `systemd-timesyncd` / NTP is active and `timedatectl set-time` will fail with *"Automatic time synchronization is enabled"*. Any code that sets the system time must disable NTP first (`timedatectl set-ntp false`), set the time, then re-enable it (`timedatectl set-ntp true`) — ideally in a try/finally.
 
-## Hailo AI HAT / PCIe driver (`apa_camera`, `lightning_camera`)
+## Hailo AI HAT / PCIe driver (`apa_camera`, `hailo_camera`)
 
 - **`hailort-pcie-driver` needs `dkms` installed *before* it does, or it silently falls back to an unmanaged one-off kernel module build that breaks again on the next kernel upgrade** (found 2026-08-18). If `dkms` isn't present, the postinst prints `Failed to install PCIe driver to the DKMS tree. Trying to install PCIe driver without DKMS` and builds a plain module for the *currently running* kernel only — nothing rebuilds it on the next `apt upgrade`, so `modprobe hailo_pci` then fails with `Module hailo_pci not found`. Fixed for new installs by ordering `dkms` ahead of `hailo-all` in both variants' `variant.conf` `APT_PACKAGES` (the loop installs one at a time in list order). Already-provisioned Pi in this state: `sudo apt install dkms && sudo apt install --reinstall hailort-pcie-driver && sudo reboot`.
 - **Diagnostic order for "Hailo device not found"**: `lspci | grep -i hailo` first (is the PCIe link up? if not, check `dtparam=pciex1`/`dtparam=pciex1_gen=3` in `/boot/firmware/config.txt`, reboot after adding) → `lsmod | grep hailo` → `dmesg | grep -i hailo` → `dkms status` (built against the running kernel per `uname -r`?).
@@ -35,6 +36,80 @@ Every device is a Pi 5 powered over PoE — controllers via the 52Pi EP-0240 M.2
 - **✅ Persistent journald never worked on any Pi — root cause found 2026-09-30 (branch `fix/journal-persistence-and-ptp-flood`).** Raspberry Pi OS ships `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf` (`Storage=volatile`); drop-ins override `/etc/systemd/journald.conf`, so the `Storage=persistent` that `setup.sh`/`mend.sh` wrote there was always ignored and every journal was RAM-only (the earlier "cloned from an old master image" diagnosis was wrong — `mend.sh` could not have fixed it). Both now write `/etc/systemd/journald.conf.d/99-saviour.conf` (sorts after `40-rpi-*`) + restart + `journalctl --flush`; `mend.sh` checks the *effective* `Storage=` via `systemd-analyze cat-config`. Verified on the desk module: a reboot now leaves the previous boot readable (`journalctl --list-boots` shows 2). Side effect: boots no longer start with the clock at "Aug 31". Roll out with `run_mend` fleet-wide **before** the next habitat reboot investigation.
 - **`mend.sh` reboot marker: `/run/reboot-required`** — written (with a one-line `saviour mend: ...` reason) whenever step 7 (NVMe APST) or step 8 (`PSU_MAX_CURRENT`) *actually changed* something, and `mend.sh` exits `10` instead of `0`. Deliberately the same path Debian's `update-notifier` uses; `/run` is tmpfs so it self-clears on the reboot. `mend.sh --reboot` (opt-in, default off) reboots at the end iff the marker was written; `run_mend(reboot=True)` passes that through and its reply is `{"result": "reboot_required"}` (still a success). Find mended-but-not-rebooted devices: `[ -f /run/reboot-required ]` across the fleet, or exit-10 in `/var/log/saviour-mend.log`.
 - **Diagnostic checklist for "Pi went unreachable, needed a power cycle"** on any Pi 5 in this fleet: `journalctl --list-boots` (find the gap and the preceding boot) → `journalctl -b -1 -k -g nvme` (timeout bursts; NVMe only) → `vcgencmd get_throttled` (flagged undervoltage — a live/sticky-since-boot read, not historical) → `sudo rpi-eeprom-config | grep PSU_MAX_CURRENT` (missing/wrong = firmware may have been power-budget-limiting; `[ -f /run/reboot-required ]` = fix queued but not activated) → NVMe devices also: `cat /sys/class/nvme/nvme0/power/control` (`auto` = APST active) and `/sys/module/nvme_core/parameters/default_ps_max_latency_us` (100000 = default/unmitigated).
+
+## Sound HATs (`sound` module): DAC8x vs DAC Pro
+
+Checked 2026-11-24 from the overlays shipped with Raspberry Pi OS (Bookworm,
+6.12) and HiFiBerry's docs; **not yet on a fitted HAT**.
+
+- **HiFiBerry DAC8x** (Pi 5 only): 8 channels = 4 stereo outputs. Overlay
+  `hifiberry-dac8x` binds a **dummy codec** (`snd-soc-dummy`): nothing is
+  probed, so with the overlay loaded the ALSA card appears whether or not the
+  board is fitted. Software can't confirm the board; a missing DAC8x looks
+  present. HiFiBerry has Pi 5 users set `force_eeprom_read=0` and
+  `dtoverlay=hifiberry-dac8x` by hand, so its HAT ID EEPROM isn't read and
+  `/proc/device-tree/hat` stays empty.
+- **Raspberry Pi DAC Pro**: 2 channels = 1 stereo output (RCA and headphone
+  carry the same signal). Overlay `rpi-dacpro` probes a PCM5122 over I2C, so
+  the card only registers when the board answers; ALSA card name
+  "RPi DAC Pro". Has a HAT EEPROM (firmware auto-loads the overlay).
+- The fleet's PoE HATs carry **no** ID EEPROM (no `/proc/device-tree/hat` on
+  the controller), so an audio HAT's EEPROM is the only one on the ID bus.
+- Output count comes from ALSA (`aplay -D hw:CARD=<id>,DEV=0
+  --dump-hw-params` → `CHANNELS: [2 8]` / `CHANNELS: 2`), board table as a
+  fallback (`sound_hardware.py`). Output *n* = channels 2n-1, 2n.
+- Nothing in `setup.sh` / `saviour-config` writes an audio overlay yet: it
+  is set by hand in `/boot/firmware/config.txt`.
+
+## Addressable LED strips ("NeoPixels") on a Pi 5 (`ttl` module)
+
+Bench test 2026-12-05 on a bare Pi 5 (not a SAVIOUR module), strip powered
+from the Pi's 5 V pin, data on GPIO4, short leads, no level shifter.
+
+- **The strip we have is RGBW (SK6812-style), not WS2812B.** It reads
+  32 bits per LED (G, R, B, W on the wire). Driven with 24 bits per LED,
+  each LED takes in part of the next one's data. **The signature:** "fill
+  white" looks right (every byte the same, so misalignment is invisible),
+  but solid red/green/blue shows a multicolour pattern that shifts one LED
+  per colour change; pixel 1 alone red is red, pixel 2 alone red shows
+  **green**. A wrong colour *order* (RGB vs GRB) gives a *uniform* wrong
+  colour instead.
+- **The kernel's `ws2812-pio` overlay works** and is what the TTL module
+  now uses by default (`driver: "pio"`). It runs on the RP1's PIO block,
+  so timing is in hardware; no SPI; any GPIO 0-27; up to 4 strips (one PIO
+  state machine each); RGBW with `rgbw=on`. Line:
+  `dtoverlay=ws2812-pio,gpio=4,num_leds=60,brightness=255,rgbw=on`
+  (`sudo dtoverlay ws2812-pio ...` loads it without a reboot). It makes
+  `/dev/leds0` (root-only; `saviour.service` runs as root).
+- **Writing:** 4 bytes per LED, R, G, B, W, the whole strip in one write;
+  the driver reorders for the wire, shapes the bits and latches. A single
+  byte at offset 0 sets brightness instead.
+- **Brightness:** below 255 scales every channel (with gamma, per the bench
+  notes), i.e. dimming by the LEDs' own PWM, and the values logged would not
+  be the values emitted. The TTL module's suggested line uses
+  `brightness=255`; dimming goes through the protocol's `brightness`, which
+  is logged. (The bench notes also call `brightness=0` a pass-through; not
+  confirmed, and it may mean "off".)
+- **3.3 V data with no level shifter worked** on short leads. Treat that as
+  marginal (SK6812 wants ~0.7 × VDD ≈ 3.5 V); keep the 74AHCT125, ~330 Ω
+  series and 1000 µF at the strip on the rig, plus a separate 5 V supply
+  for more than a handful of LEDs.
+- **Not yet measured:** how long a write to `/dev/leds0` blocks and when the
+  LEDs latch relative to its return (SPI is ~2 ms for 60 LEDs); what the
+  driver does when a frame is shorter or longer than `num_leds`; behaviour
+  through a level shifter; the real LED count.
+
+- **`/dev/ledsN` does not follow the order of the overlay lines** (rig
+  `ttl_2904`, 2026-12-07): with `gpio=4` written first and `gpio=17`
+  second, the kernel logged `GPIO 17 as /dev/leds0` and `GPIO 4 as
+  /dev/leds1`. Nodes are numbered in probe order, which followed the device
+  tree (later overlays' nodes first). The module now takes each strip's node
+  from the kernel's `Instantiated N LEDs on GPIO g as /dev/x` line.
+- **The driver drops frames silently:** `write()` copies the frame and returns;
+  a work item sends it, and if `pio_sm_xfer_data` fails the frame is skipped
+  with no error (`drivers/misc/ws2812-pio-rp1.c`). So "off" in software isn't
+  proof; Off blanks every strip twice, and writes to different strips are
+  spaced 4 ms apart.
 
 ## Module offline detection
 

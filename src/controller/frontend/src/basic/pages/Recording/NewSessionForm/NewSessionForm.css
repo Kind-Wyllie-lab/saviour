@@ -174,3 +174,23 @@
 }
 
 /* .primary-button / .secondary-button now live in the shared index.css. */
+
+/* Protocol row: picker + designer button side by side. */
+.protocol-pick {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.protocol-pick select { flex: 1; min-width: 0; }
+.protocol-pick .secondary-button { flex: 0 0 auto; }
+
+.external-sync-field { display: flex; flex-direction: column; gap: 4px; }
+.external-sync-field__hint { margin: 0; font-size: 0.82rem; opacity: 0.65; }
+.external-sync-field__warnings {
+  margin: 2px 0 0;
+  padding: 6px 8px 6px 24px;
+  border-left: 3px solid var(--warning-color);
+  font-size: 0.84rem;
+}
+.external-sync-field__link { list-style: none; margin-left: -16px; margin-top: 4px; }

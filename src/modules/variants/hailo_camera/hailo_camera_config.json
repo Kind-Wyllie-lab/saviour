@@ -31,6 +31,7 @@
         "bitrate_mb": 2,
         "exposure_warn_pct": 5.0,
         "exposure_overlay": true,
+        "drop_overlay": true,
         "exposure_clip_high": 250,
         "exposure_clip_low": 5,
         "exposure_check_interval_s": 1.0,
@@ -48,7 +49,10 @@
         "threshold": 0.4,
         "max_labels": 40,
         "infer_every_n": 2,
-        "max_detections": 12
+        "max_detections": 12,
+        "custom_labels": [],
+        "lp_infer_every_n": 1,
+        "lp_decode": "exact"
     },
     "recording": {
         "_recording_filetype": "ts"

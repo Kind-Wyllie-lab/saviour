@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import socket from "../../../../socket";
+import { confirmIfOtherAdmins } from "/src/clients";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import "./TTLConfigCard.css";
 import { useConfigForm } from "../useConfigForm";
@@ -10,32 +11,36 @@ import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCa
 import CopyActionsBar from "../CopyActionsBar";
 import ConfigActionBar, { HeaderSaveButton } from "../ConfigActionBar";
 import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleActionsMenu";
-
-// "None" is a real output mode (a plain output pin held inactive, with no
-// automatic generator) added so test_pin()/the REST /pulse endpoint have a
-// pin to drive without racing experiment_clock/pseudorandom/interval_pulse.
-// "experiment_start" fires a single delayed pulse once, at recording start --
-// sugar over interval_pulse(repeat_count=1) with its own honest mode name and
-// a simpler delay_s/pulse_duration_s-only schema (both server-driven from
-// _mode_settings_schema, nothing hardcoded here beyond the label/badge).
-const OUTPUT_MODES = new Set([
-  "experiment_clock", "pseudorandom", "interval_pulse", "experiment_start", "None",
-]);
-const MODE_LABELS = {
-  None: "None (manual output)",
-  experiment_start: "Experiment Start (one pulse)",
-};
+import ProtocolTab from "./ProtocolTab";
+import ProtocolDesigner from "../../Protocol/ProtocolDesigner";
+import { useProtocolLibrary } from "../../Protocol/protocolLibrary";
+import { ttlPinsUsed } from "/src/basic/utils/sessionProtocol";
+import { ProtocolTestControls } from "../../Protocol/ProtocolTest";
+import useProtocolTest from "../../Protocol/useProtocolTest";
+import TTLLinesEditor from "./TTLLinesEditor";
+import LedStripsEditor from "./LedStripsEditor";
+import { ledCounts, ledStripsOf } from "../../Protocol/protocolModules";
+import useTTLLines from "/src/hooks/useTTLLines";
+import {
+  DEFAULT_APPLICATION, applicationOf, applicationLabel,
+} from "/src/basic/utils/ttlApplications";
 
 const TAB_COPY_SECTION = {
   basic:  { key: "module",    label: "Basic"  },
   pins:   { key: "ttl",       label: "TTL"    },
+  sync:   { key: "ttl",       label: "TTL"    },
+  protocol: { key: "ttl",     label: "TTL"    },
+  leds:   { key: "ttl",       label: "TTL"    },
   record: { key: "recording", label: "Record" },
   export: { key: "export",    label: "Export" },
 };
 
 const TABS = [
   { key: "basic",  label: "Basic"  },
-  { key: "pins",   label: "Pins"   },
+  { key: "sync",   label: "External sync" },
+  { key: "pins",   label: "GPIO"   },
+  { key: "leds",   label: "LED strips" },
+  { key: "protocol", label: "Protocol" },
   { key: "record", label: "Record" },
   { key: "export", label: "Export" },
 ];
@@ -45,83 +50,68 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
   const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useHashTab("basic", TABS.map(t => t.key));
-  const [newPin, setNewPin] = useState("");
-  const [newMode, setNewMode] = useState("");
   const [hasSaved, setHasSaved] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [pinTestState, setPinTestState] = useState({});
+  // Plain line test (hold_pin): pins held on now; released after 60 s.
+  const [heldPins, setHeldPins] = useState({});
+  const holdTimers = useRef({});
+  useEffect(() => () => Object.values(holdTimers.current).forEach(clearTimeout), []);
+  const protocolTest = useProtocolTest(id);
+  const protocolLibrary = useProtocolLibrary();
+  const [designer, setDesigner] = useState(null); // null = closed, else where it opens
+  const isRecording = module.status === "RECORDING";
 
   const ttlCfg = formData?.ttl ?? {};
+  // "Ephys sync" etc., from the sync line's system
+  // (plans/ttl-applications-ephys-sync.md).
+  const savedApplication = applicationOf(module.config?.ttl);
+  const { lines: ttlLines } = useTTLLines(JSON.stringify(module.config?.ttl?.pins ?? {}) + savedApplication);
+  const lineStatus = ttlLines?.modules?.[id] ?? null;
+  const tabs = TABS;
   const availablePins = module.config?.ttl?._available_pins ?? [];
-  const availableModes = module.config?.ttl?._available_modes ?? [];
   const schema = module.config?.ttl?._mode_settings_schema ?? {};
   const activeLogicOptions = module.config?.ttl?._active_logic_options ?? ["active_low", "active_high"];
 
-  const assignedPins = Object.keys(ttlCfg.pins ?? {}).map(Number);
-  const unassignedPins = availablePins.filter((p) => !assignedPins.includes(p));
-  const sortedPins = Object.keys(ttlCfg.pins ?? {}).sort((a, b) => Number(a) - Number(b));
+  const scheduledPinList = Object.keys(ttlCfg.pins ?? {})
+    .filter((p) => ttlCfg.pins[p]?.mode === "scheduled")
+    .map(Number).sort((a, b) => a - b);
+  const setProtocol = (protocol) =>
+    setFormData((prev) => ({ ...prev, ttl: { ...prev.ttl, protocol } }));
 
-  const addPin = () => {
-    const parsed = parseInt(newPin, 10);
-    if (isNaN(parsed) || !newMode) return;
-    const defaults = schema[`_${newMode}`] ?? {};
-    setFormData((prev) => ({
-      ...prev,
-      ttl: {
-        ...prev.ttl,
-        pins: {
-          ...prev.ttl.pins,
-          [parsed]: {
-            mode: newMode,
-            ...Object.fromEntries(
-              Object.entries(defaults).map(([k, v]) => [k.replace(/^_/, ""), v.default ?? ""])
-            ),
-          },
-        },
-      },
-    }));
-    setNewPin("");
-    setNewMode("");
-  };
-
-  const removePin = (pin) => {
-    setFormData((prev) => {
-      const newPins = { ...prev.ttl.pins };
-      delete newPins[pin];
-      return { ...prev, ttl: { ...prev.ttl, pins: newPins } };
-    });
-  };
-
-  const changeMode = (pin, mode) => {
-    const defaults = schema[`_${mode}`] ?? {};
-    setFormData((prev) => ({
-      ...prev,
-      ttl: {
-        ...prev.ttl,
-        pins: {
-          ...prev.ttl.pins,
-          [pin]: {
-            mode,
-            ...Object.fromEntries(
-              Object.entries(defaults).map(([k, v]) => [k.replace(/^_/, ""), v.default ?? ""])
-            ),
-          },
-        },
-      },
-    }));
-  };
-
-  const changeField = (pin, field, val) => {
-    setFormData((prev) => ({
-      ...prev,
-      ttl: {
-        ...prev.ttl,
-        pins: {
-          ...prev.ttl.pins,
-          [pin]: { ...prev.ttl.pins[pin], [field]: val },
-        },
-      },
-    }));
+  // Test routine controls, for the Protocol tab and the designer. *protocol*
+  // is what's shown there: the module's copy, or the designer's draft.
+  const renderProtocolTest = (result, protocol, block = null, mode = "full") => {
+    // The module checks pins against its *saved* Scheduled pins; the steps
+    // themselves can be unsaved edits.
+    const scheduledIn = (pins) => Object.entries(pins ?? {})
+      .filter(([, c]) => c?.mode === "scheduled").map(([p]) => Number(p))
+      .sort((a, b) => a - b).join(",");
+    const pinsUnsaved = scheduledIn(ttlCfg.pins) !== scheduledIn(module.config?.ttl?.pins);
+    const why = (result) => (isRecording ? "Recording: the protocol is running as part of the session."
+      : !module.online ? "The module is offline."
+      : !loggedIn ? "Sign in as admin to run a test."
+      : !result || (result.edges.length === 0 && (result.leds?.length ?? 0) === 0) ? "Add some steps first."
+      : !result.ok ? "Fix the problems first."
+      : result.pins.some((p) => !scheduledPinList.includes(p)) ? "Set the lines it uses to Protocol output first (GPIO tab)."
+      : (result.strips ?? []).some((n) => !(n in ledCounts(ledStripsOf(module)))) ? "Set up the LED strips it uses first (LED strips tab, then Save)."
+      : pinsUnsaved ? "Save first: the module doesn't know about the GPIO tab changes yet."
+      : null);
+    const blocked = why(result);
+    return (
+      <ProtocolTestControls
+        test={protocolTest.test}
+        elapsed={protocolTest.elapsed}
+        running={protocolTest.running}
+        blocked={blocked}
+        onStart={() => protocolTest.start(protocol)}
+        onStop={protocolTest.stop}
+        block={block}
+        blockBlocked={block ? why(block.result) : null}
+        onStartBlock={block ? () => protocolTest.start(block.protocol, null, block.at_s) : null}
+        mode={mode}
+      />
+    );
   };
 
   const testPin = (pin) => {
@@ -131,6 +121,17 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
       setPinTestState((prev) => ({ ...prev, [pin]: "done" }));
       setTimeout(() => setPinTestState((prev) => { const n = { ...prev }; delete n[pin]; return n; }), 2000);
     }, 5000);
+  };
+
+  const holdPin = (pin) => {
+    const on = !heldPins[pin];
+    socket.emit("send_command", { module_id: id, type: "hold_pin", params: { pin: Number(pin), on, max_s: 60 } });
+    clearTimeout(holdTimers.current[pin]);
+    setHeldPins((prev) => { const n = { ...prev }; if (on) n[pin] = true; else delete n[pin]; return n; });
+    if (on) {
+      holdTimers.current[pin] = setTimeout(
+        () => setHeldPins((prev) => { const n = { ...prev }; delete n[pin]; return n; }), 60000);
+    }
   };
 
   const handlePaste = () => {
@@ -144,13 +145,42 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
     });
   };
 
+  // Lines moved to another pin since the last save: new GPIO -> saved GPIO
+  // (TTLLinesEditor's pin picker). At Save, protocols in the library that
+  // drive a moved pin can be renumbered too (they name pins by GPIO).
+  const [moved, setMoved] = useState({});
+  const pinMoves = () => Object.fromEntries(Object.entries(moved)
+    .filter(([to, from]) => String(to) !== String(from) && formData?.ttl?.pins?.[to])
+    .map(([to, from]) => [Number(from), Number(to)]));
+
   const saveConfig = () => {
-    socket.emit("save_module_config", { id, config: filterPrivateKeys(formData) });
+    if (!confirmIfOtherAdmins("Save this module's config")) return;
+    const mapping = pinMoves();
+    const affected = (protocolLibrary.items ?? []).filter((it) => {
+      const used = ttlPinsUsed(it.protocol, id);
+      return Object.keys(mapping).some((from) => used.has(Number(from)));
+    });
+    let remap = false;
+    if (affected.length > 0) {
+      const moves = Object.entries(mapping).map(([f, t]) => `GPIO ${f} → GPIO ${t}`).join(", ");
+      remap = window.confirm(
+        `You moved ${moves}.\n\nAlso update the protocol${affected.length === 1 ? "" : "s"} that `
+        + `use${affected.length === 1 ? "s" : ""} ${Object.keys(mapping).length === 1 ? "it" : "them"}`
+        + ` (${affected.map((it) => it.name).join(", ")})?\n\n`
+        + "Sessions already created keep their own copy.");
+    }
+    // led_strip_status is what the module reports, not a setting.
+    // eslint-disable-next-line no-unused-vars -- dropping the key
+    const { led_strip_status, ...config } = filterPrivateKeys(formData);
+    socket.emit("save_module_config", { id, config });
+    if (remap) socket.emit("remap_protocol_pins", { module_id: id, mapping });
+    setMoved({});
     setHasSaved(true);
     markSaved();
   };
 
   const handleReset = () => {
+    setMoved({});
     socket.emit("reset_module_config", { module_id: id });
     setShowResetConfirm(false);
     markSaved();
@@ -175,6 +205,9 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
           <h3 onClick={() => setCollapsed(!collapsed)} style={{ cursor: "pointer" }}>
             {module.name || id} {collapsed ? "(+)" : "(-)"}
           </h3>
+          {savedApplication !== DEFAULT_APPLICATION && (
+            <span className="ttl-application-badge">{applicationLabel(savedApplication)}</span>
+          )}
           <div className="card-header-actions">
             <HeaderSaveButton onSave={saveConfig} isDirty={isDirty} />
             <ModuleActionsMenu id={id} name={module.name || id} isOnline={!!module.online} />
@@ -193,7 +226,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
 
             <div className="config-tabs-layout">
             <div className="config-tabs">
-              {TABS.map(t => (
+              {tabs.map(t => (
                 <button key={t.key} type="button"
                   className={`config-tab-btn${activeTab === t.key ? " active" : ""}`}
                   onClick={() => setActiveTab(t.key)}>
@@ -222,7 +255,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                 </>
               )}
 
-              {/* PINS */}
+              {/* GPIO (tab key stays "pins" so saved links still open it) */}
               {activeTab === "pins" && (
                 <>
                   <div className="form-field">
@@ -239,91 +272,72 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                     </select>
                   </div>
 
-                  <div className="pin-list">
-                    {sortedPins.length === 0 && (
-                      <p className="no-pins-hint">No pins configured. Add one below.</p>
-                    )}
-                    {sortedPins.map((pin) => {
-                      const settings = ttlCfg.pins[pin];
-                      const mode = settings.mode ?? "None";
-                      const isOutput = OUTPUT_MODES.has(mode);
-                      const modeFields = schema[`_${mode}`] ?? {};
-
-                      return (
-                        <div key={pin} className={`pin-card pin-card--${isOutput ? "output" : "input"}`}>
-                          <div className="pin-card-header">
-                            <span className="pin-label">GPIO {pin}</span>
-                            <span className={`pin-type-badge ${isOutput ? "badge--output" : "badge--input"}`}>
-                              {isOutput ? "OUTPUT" : "INPUT"}
-                            </span>
-                            {isOutput && (
-                              <button
-                                className={`btn-test-pin${pinTestState[pin] === "testing" ? " btn-test-pin--active" : pinTestState[pin] === "done" ? " btn-test-pin--done" : ""}`}
-                                type="button"
-                                disabled={pinTestState[pin] === "testing"}
-                                onClick={() => testPin(pin)}
-                                title="Run a 5-second test pulse to validate the signal"
-                              >
-                                {pinTestState[pin] === "testing" ? "Testing…" : pinTestState[pin] === "done" ? "Done" : "Test"}
-                              </button>
-                            )}
-                            <button className="btn-remove" onClick={() => removePin(pin)}>✕</button>
-                          </div>
-
-                          <div className="field">
-                            <label>Mode</label>
-                            <select value={mode} onChange={(e) => changeMode(pin, e.target.value)}>
-                              {availableModes.map((m) => (
-                                <option key={m} value={m}>{MODE_LABELS[m] ?? m}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          {Object.entries(modeFields).map(([k, meta]) => {
-                            const fieldName = k.replace(/^_/, "");
-                            return (
-                              <div key={k} className="field">
-                                <label>{fieldName}</label>
-                                <input
-                                  type={meta.type === "float" || meta.type === "int" ? "number" : "text"}
-                                  min={meta.min}
-                                  max={meta.max}
-                                  step={meta.type === "float" ? "any" : undefined}
-                                  value={settings[fieldName] ?? ""}
-                                  onChange={(e) => {
-                                    const raw = e.target.value;
-                                    let val = raw;
-                                    if (meta.type === "float") val = raw === "" ? "" : parseFloat(raw);
-                                    else if (meta.type === "int") val = raw === "" ? "" : parseInt(raw, 10);
-                                    changeField(pin, fieldName, Number.isNaN(val) ? raw : val);
-                                  }}
-                                />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="add-pin-row">
-                    <select value={newPin} onChange={(e) => setNewPin(e.target.value)}>
-                      <option value="">Pin…</option>
-                      {unassignedPins.map((p) => (
-                        <option key={p} value={p}>GPIO {p}</option>
-                      ))}
-                    </select>
-                    <select value={newMode} onChange={(e) => setNewMode(e.target.value)}>
-                      <option value="">Mode…</option>
-                      {availableModes.map((m) => (
-                        <option key={m} value={m}>{MODE_LABELS[m] ?? m}</option>
-                      ))}
-                    </select>
-                    <button type="button" onClick={addPin} disabled={!newPin || !newMode}>
-                      Add Pin
-                    </button>
-                  </div>
+                  <TTLLinesEditor
+                    id={id}
+                    module={module}
+                    ttlCfg={ttlCfg}
+                    schema={schema}
+                    availablePins={availablePins}
+                    setFormData={setFormData}
+                    loggedIn={loggedIn}
+                    testPin={testPin}
+                    holdPin={holdPin}
+                    heldPins={heldPins}
+                    pinTestState={pinTestState}
+                    status={lineStatus}
+                    moved={moved}
+                    setMoved={setMoved}
+                  />
                 </>
+              )}
+
+              {/* EXTERNAL SYNC */}
+              {activeTab === "sync" && (
+                <TTLLinesEditor
+                  view="sync"
+                  id={id}
+                  module={module}
+                  ttlCfg={ttlCfg}
+                  schema={schema}
+                  availablePins={availablePins}
+                  setFormData={setFormData}
+                  loggedIn={loggedIn}
+                  testPin={testPin}
+                  holdPin={holdPin}
+                  heldPins={heldPins}
+                  pinTestState={pinTestState}
+                  status={lineStatus}
+                  moved={moved}
+                  setMoved={setMoved}
+                />
+              )}
+
+              {/* LED STRIPS */}
+              {activeTab === "leds" && (
+                <LedStripsEditor
+                  id={id}
+                  module={module}
+                  ttlCfg={ttlCfg}
+                  setFormData={setFormData}
+                  loggedIn={loggedIn}
+                />
+              )}
+
+              {/* PROTOCOL */}
+              {activeTab === "protocol" && (
+                <ProtocolTab
+                  legacyProtocol={ttlCfg.protocol ?? null}
+                  onClearLegacy={() => setProtocol(null)}
+                  moduleId={id}
+                  moduleLabel={module.name || id}
+                  pinConfigs={ttlCfg.pins ?? {}}
+                  scheduledPins={scheduledPinList}
+                  library={protocolLibrary}
+                  canEdit={loggedIn}
+                  onOpenDesigner={(start, onPick) => setDesigner({ start, onPick })}
+                  cursorT={protocolTest.cursor}
+                  renderTest={renderProtocolTest}
+                />
               )}
 
               {/* RECORD */}
@@ -426,6 +440,23 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
             </div>
           </div>
         </div>
+      )}
+
+      {designer && (
+        <ProtocolDesigner
+          start={designer.start}
+          library={protocolLibrary}
+          moduleLabel={module.name || id}
+          scheduledPins={scheduledPinList}
+          pinConfigs={ttlCfg.pins ?? {}}
+          moduleId={id}
+          canEdit={loggedIn}
+          renderTest={renderProtocolTest}
+          cursorT={protocolTest.cursor}
+          useLabel="Check on this module"
+          onUse={(protocol) => designer.onPick?.(protocol.name)}
+          onClose={() => setDesigner(null)}
+        />
       )}
     </div>
   );

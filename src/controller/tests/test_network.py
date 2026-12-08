@@ -13,8 +13,6 @@ ones does actual mDNS network I/O.
 import time
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from src.controller.network import Network
 
 
@@ -29,6 +27,7 @@ def _make_network(**attrs) -> Network:
     net.logger = MagicMock()
     net.config = _make_config()
     net.module_discovery_times = {}
+    net._module_discovery_monotonic = {}
     net.module_last_seen = {}
     net._zeroconf_name_to_id = {}
     net.interface = "eth0"
@@ -98,23 +97,28 @@ class TestGetModuleStatus:
         now = time.time()
         net.module_last_seen["cam1"] = now
         net.module_discovery_times["cam1"] = now - 30
+        net._module_discovery_monotonic["cam1"] = time.monotonic() - 30
 
         status = net.get_module_status("cam1")
 
         assert status["last_seen"] == now
         assert status["discovery_time"] == now - 30
-        assert status["uptime"] >= 30
+        assert 30 <= status["uptime"] < 31
 
-    def test_unknown_module_raises_instead_of_returning_none_fields(self):
-        """Real bug, not a designed edge case: `discovery_time > 0` (~line
-        273) compares None > 0 for a module never seen, raising TypeError
-        instead of the None-filled dict the docstring/return type implies.
-        Currently unreachable in production -- nothing in the codebase
-        calls get_module_status() today -- but documents the crash rather
-        than asserting the sensible behaviour the code doesn't actually have."""
+    def test_uptime_ignores_wall_clock_steps(self):
+        """A wall-clock step after discovery (NTP / phc2sys at boot) must
+        not change uptime: it comes from the monotonic clock."""
         net = _make_network()
-        with pytest.raises(TypeError):
-            net.get_module_status("ghost")
+        net.module_discovery_times["cam1"] = 1_000.0  # pre-sync wall clock
+        net._module_discovery_monotonic["cam1"] = 500.0
+        with patch("src.controller.network.time.time", return_value=1.8e9),              patch("src.controller.network.time.monotonic", return_value=530.0):
+            status = net.get_module_status("cam1")
+        assert status["uptime"] == 30.0
+
+    def test_unknown_module_returns_none_fields(self):
+        net = _make_network()
+        assert net.get_module_status("ghost") == {
+            "last_seen": None, "discovery_time": None, "uptime": None}
 
 
 class TestGetOwnIp:

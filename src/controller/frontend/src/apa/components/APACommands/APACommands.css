@@ -13,7 +13,45 @@
 .apa-command-buttons {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+
+/* Shocker / Table / housekeeping, each a small captioned stack. */
+.apa-command-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.apa-command-group + .apa-command-group {
+  border-top: 1px solid var(--border-color);
+  padding-top: 10px;
+}
+
+.apa-command-group-label {
+  font-size: 0.75em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.6;
+}
+
+/* Start | Stop side by side, read as a pair. */
+.apa-command-row {
+  display: flex;
+  gap: 6px;
+}
+
+.apa-command-row > button {
+  flex: 1;
+}
+
+/* Housekeeping, not part of running an experiment: outline, not solid. */
+.apa-commands .apa-btn-secondary {
+  background-color: transparent;
+  color: var(--accent-color);
+  box-shadow: inset 0 0 0 1px var(--accent-color);
+  font-weight: 600;
 }
 
 .apa-commands button:disabled {
@@ -35,9 +73,21 @@
   box-sizing: border-box;
 }
 
-.apa-commands .hold-to-shock:hover:active:enabled {
-  background-color: grey;
-  transition: ease;
+/* Held down, by spacebar, mouse or touch (hold-to-shock--pressed is set
+   from the shared hold state, so it shows for the spacebar too). */
+/* The button that shocks the animal: the most prominent one when it's live. */
+.apa-commands .hold-to-shock {
+  background-color: #c0392b;
+  padding: 16px 12px;
+  font-size: 1.1em;
+  line-height: 1.3;
+  transition: background-color 60ms ease, transform 60ms ease, box-shadow 60ms ease;
+}
+
+.apa-commands .hold-to-shock--pressed:enabled {
+  background-color: color-mix(in srgb, #c0392b 65%, black);
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.45);
+  transform: translateY(2px);
 }
 
 .apa-state--grid-live {
@@ -76,36 +126,38 @@
   background-color: #a93226;
 }
 
-.apa-end-session-confirm {
+/* Inline "are you sure?" (End Session, Reset Pulse Counter). */
+.apa-confirm {
   display: flex;
   flex-direction: column;
   gap: 6px;
   font-size: 0.85em;
 }
 
-.apa-end-session-confirm span {
+.apa-confirm span {
   opacity: 0.85;
   overflow-wrap: break-word;
   word-break: break-word;
 }
 
-.apa-end-session-confirm-btns {
+.apa-confirm-btns {
   display: flex;
   gap: 6px;
 }
 
-.apa-commands .apa-end-session-yes {
+.apa-commands .apa-confirm-yes {
   background-color: #c0392b;
   flex: 1;
 }
 
-.apa-commands .apa-end-session-cancel {
+.apa-commands .apa-confirm-cancel {
   background-color: var(--border-color);
   color: var(--text-color);
   flex: 1;
 }
 .apa-commands h2 {
   margin: 0 0 8px;
+  text-align: center;  /* as .card h2 (index.css), like the cards beside it */
 }
 
 .apa-state {
@@ -161,6 +213,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .apa-shock-banner--delivering { animation: none; }
+  .apa-commands .hold-to-shock { transition: none; }
 }
 
 .apa-state-grid {
@@ -180,12 +233,41 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Fixed-width digits and no wrapping: the live rpm changes every update. */
+.apa-state-speed {
+  white-space: nowrap;
+}
+
+.apa-state-speed-error {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.apa-state-speed-error.is-clear {
+  visibility: hidden;
+}
+
 .apa-state-grid--stale {
   opacity: 0.45;
 }
 
-.apa-commands .toggle-shocker--armed {
-  background-color: #c0392b;
+/* Armed: amber (a warning about the current state), not red (red means
+   the shock itself, or an action that can't be undone). */
+.apa-commands--armed {
+  border-color: #d4820a;
+  box-shadow: 0 0 0 2px #d4820a;
+}
+
+.apa-armed-notice {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: #d4820a;
+  color: white;
+  font-weight: 700;
+  text-align: center;
 }
 
 .apa-commands .hold-to-shock {
@@ -193,4 +275,83 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* Grid armed/disarmed, with its Arm/Disarm button. */
+.apa-grid-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.apa-grid-state {
+  font-weight: 700;
+  opacity: 0.75;
+}
+
+.apa-grid-state--armed {
+  color: #d4820a;
+  opacity: 1;
+}
+
+.apa-commands .apa-arm-btn {
+  padding: 5px 14px;
+}
+
+/* Shock mode: a segmented control; the selected one is filled. */
+.apa-mode-select {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.apa-mode-hint {
+  margin: 0;
+}
+
+.apa-commands .apa-mode-btn {
+  background-color: transparent;
+  color: var(--text-color);
+  box-shadow: inset 0 0 0 1px var(--border-color);
+  font-weight: 600;
+  padding: 6px 8px;
+}
+
+.apa-commands .apa-mode-btn--on {
+  background-color: var(--accent-color);
+  color: white;
+  box-shadow: none;
+}
+
+/* Always enabled and always the same: the one control that must be findable. */
+.apa-commands .apa-stop-all {
+  background-color: transparent;
+  color: #c0392b;
+  box-shadow: inset 0 0 0 2px #c0392b;
+}
+
+.apa-commands .apa-stop-all:hover {
+  background-color: color-mix(in srgb, #c0392b 12%, transparent);
+}
+
+.apa-auto-status {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  font-size: 0.88em;
+}
+
+.apa-auto-status--shocking {
+  border-color: #c0392b;
+  background-color: color-mix(in srgb, #c0392b 12%, transparent);
+  font-weight: 600;
+}
+
+.apa-auto-status__last {
+  margin-top: 3px;
+  opacity: 0.65;
+  font-size: 0.9em;
+  font-weight: normal;
 }

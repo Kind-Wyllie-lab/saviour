@@ -856,6 +856,73 @@ class TestRetryFailedExports:
         facade.send_command.assert_not_called()
 
 
+class TestDeleteSessions:
+    def test_mix_of_deletable_blocked_and_running(self):
+        rec, _facade = _make_recording()
+        rec.sessions["a"] = _session(session_name="a", state=SessionState.STOPPED)
+        rec.sessions["b"] = _session(session_name="b", state=SessionState.STOPPED)
+        rec.sessions["b"].pending_exports = 1
+        rec.sessions["c"] = _session(session_name="c", state=SessionState.ACTIVE)
+        result = rec.delete_sessions(["a", "b", "c", "nope", "a"], delete_files=False)
+        assert result["deleted"] == ["a"]
+        assert result["skipped_sessions"] == ["b"]
+        assert {e["name"] for e in result["errors"]} == {"c", "nope"}
+        assert set(rec.sessions) == {"b", "c"}
+
+    def test_force_deletes_the_export_blocked_ones(self):
+        rec, _facade = _make_recording()
+        rec.sessions["b"] = _session(session_name="b", state=SessionState.STOPPED)
+        rec.sessions["b"].pending_exports = 1
+        result = rec.delete_sessions(["b"], delete_files=False, force=True)
+        assert result["deleted"] == ["b"] and "b" not in rec.sessions
+
+
+class TestResolvePendingExports:
+    def _stopped(self, rec, pending=1):
+        rec.sessions["exp1"] = _session(state=SessionState.STOPPED, modules=["cam1"])
+        rec.sessions["exp1"].pending_exports = pending
+        rec.sessions["exp1"].export_stall_alerted = True
+
+    def test_clears_a_stale_count_and_logs_it(self):
+        rec, facade = _make_recording()
+        facade.get_export_queue.return_value = {"active": [], "queued": [], "rerun": []}
+        self._stopped(rec, pending=2)
+        rec._log_session_event = MagicMock()
+        result = rec.resolve_pending_exports("exp1")
+        assert result == {"result": "success", "resolved": 2}
+        assert rec.sessions["exp1"].pending_exports == 0
+        assert rec.sessions["exp1"].export_stall_alerted is False
+        msg = rec._log_session_event.call_args.args[2]
+        assert "2 unconfirmed export(s) marked resolved" in msg
+
+    def test_refused_while_something_is_exporting_for_it(self):
+        rec, facade = _make_recording()
+        facade.get_export_queue.return_value = {
+            "active": [{"module_id": "cam1", "session": "exp1"}], "queued": [], "rerun": []}
+        self._stopped(rec)
+        result = rec.resolve_pending_exports("exp1")
+        assert result["result"] == "error" and "Still exporting" in result["error"]
+        assert rec.sessions["exp1"].pending_exports == 1
+
+    def test_another_sessions_export_does_not_block_it(self):
+        rec, facade = _make_recording()
+        facade.get_export_queue.return_value = {
+            "active": [{"module_id": "cam1", "session": "other"}], "queued": [], "rerun": []}
+        self._stopped(rec)
+        rec._log_session_event = MagicMock()
+        assert rec.resolve_pending_exports("exp1")["result"] == "success"
+
+    def test_only_stopped_sessions_with_a_count(self):
+        rec, facade = _make_recording()
+        facade.get_export_queue.return_value = {}
+        rec.sessions["live"] = _session(session_name="live", state=SessionState.ACTIVE)
+        rec.sessions["live"].pending_exports = 1
+        assert rec.resolve_pending_exports("live")["result"] == "error"
+        self._stopped(rec, pending=0)
+        assert rec.resolve_pending_exports("exp1")["result"] == "error"
+        assert rec.resolve_pending_exports("nope")["result"] == "error"
+
+
 class TestPollRecordingState:
     """_poll_recording_state() -- the periodic (5-min) step that asks every
     module in every non-STOPPED session to report its local
@@ -1879,7 +1946,7 @@ class TestTimedStopSentOnce:
 
 
 # ---------------------------------------------------------------------------
-# Session gap record (roadmap A1, plans/metadata-gap-record.md)
+# Session gap record (roadmap A1)
 # ---------------------------------------------------------------------------
 
 class TestSessionGapRecord:
@@ -2155,3 +2222,279 @@ class TestShareSpaceEvents:
         for pct in (12, 3):
             self._run(rec, pct)
         assert [c.args[1] for c in rec._log_session_event.call_args_list] == ["WARNING", "FAULT"]
+
+
+# ---------------------------------------------------------------------------
+# Session protocols (plans/session-protocol.md): picked at creation, sent
+# with every start_recording
+# ---------------------------------------------------------------------------
+
+_PROTO = {"version": 1, "name": "tones", "steps": [
+    {"at_s": 0.1, "action": "pulse", "params": {"pin": 17, "width_s": 0.05}}]}
+
+
+def _ttl_facade(facade, scheduled=(17,)):
+    facade.get_modules_by_target.return_value = {"ttl_1": {"type": "ttl"}, "cam1": {"type": "camera"}}
+    facade.get_module_configs.return_value = {"ttl_1": {"true_config": {
+        "ttl": {"pins": {str(p): {"mode": "scheduled"} for p in scheduled}}}}}
+    facade.get_protocol.side_effect = lambda n: dict(_PROTO) if n == "tones" else None
+
+
+class TestSessionProtocol:
+    def test_created_with_a_copy_of_the_library_protocol(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        r = rec.create_session("exp1", "all", protocol_name="tones")
+        assert r["success"] is True
+        assert rec.sessions[r["session_name"]].protocol == _PROTO
+
+    def test_new_random_times_each_session(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        facade.get_protocol.side_effect = lambda n: {**_PROTO, "seed": 1,
+                                                     "seed_mode": "per_session"}
+        seeds = set()
+        for k in range(6):
+            r = rec.create_session(f"exp{k}", "all", protocol_name="tones")
+            p = rec.sessions[r["session_name"]].protocol
+            assert p["seed_mode"] == "per_session" and isinstance(p["seed"], int)
+            seeds.add(p["seed"])
+        assert len(seeds) > 1   # 6 draws from a million all equal: never
+
+    def test_fixed_seed_kept(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        facade.get_protocol.side_effect = lambda n: {**_PROTO, "seed": 42}
+        r = rec.create_session("exp1", "all", protocol_name="tones")
+        assert rec.sessions[r["session_name"]].protocol["seed"] == 42
+
+    def test_unknown_protocol_refused(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        r = rec.create_session("exp1", "all", protocol_name="nope")
+        assert r["success"] is False and "No protocol" in r["error"]
+        assert rec.sessions == {}
+
+    def test_refused_naming_the_module_whose_pins_dont_fit(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade, scheduled=(2,))
+        r = rec.create_session("exp1", "all", protocol_name="tones")
+        assert r["success"] is False
+        assert "ttl_1" in r["error"] and "pin 17" in r["error"]
+
+    def test_refused_when_no_ttl_module_in_target(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        facade.get_modules_by_target.return_value = {"cam1": {"type": "camera"}}
+        r = rec.create_session("exp1", "camera", protocol_name="tones")
+        assert r["success"] is False and "no TTL module" in r["error"]
+
+    def test_no_protocol_is_the_default_and_sends_nothing_extra(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        r = rec.create_session("exp1", "camera")
+        session = rec.sessions[r["session_name"]]
+        assert session.protocol is None
+        assert rec._with_protocol(session, {"a": 1}) == {"a": 1}
+
+    def test_start_sends_protocol_and_session_t0(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        r = rec.create_session("exp1", "all", protocol_name="tones")
+        facade.get_modules_by_target.return_value = {"ttl_1": {"type": "ttl"}, "cam1": {"type": "camera"}}
+        facade.is_module_recording.return_value = False
+        rec.start_pending_session(r["session_name"])
+        calls = [c for c in facade.send_command.call_args_list if c.args[1] == "start_recording"]
+        assert calls, "no start_recording sent"
+        session = rec.sessions[r["session_name"]]
+        for c in calls:
+            params = c.args[2]
+            assert params["protocol"] == _PROTO
+            assert params["protocol_start_at"] == session.recording_start_at == params["start_at"]
+
+    def test_rearm_carries_the_same_t0(self):
+        rec, _facade = _make_recording()
+        session = _session(protocol=_PROTO, recording_start_at=1234.5)
+        params = rec._with_protocol(session, {"duration": 0, "session_name": "exp1"})
+        assert params["protocol"] == _PROTO and params["protocol_start_at"] == 1234.5
+
+    def test_longer_than_a_timed_session_warns_but_creates(self):
+        rec, facade = _make_recording()
+        _ttl_facade(facade)
+        long = {**_PROTO, "steps": [{"at_s": 600, "action": "pulse", "params": {"pin": 17, "width_s": 0.05}}]}
+        facade.get_protocol.side_effect = lambda n: long
+        r = rec.create_session("exp1", "all", duration_minutes=5, protocol_name="tones")
+        assert r["success"] is True
+
+    def test_survives_a_save_and_load(self, tmp_path):
+        path = str(tmp_path / "sessions.json")
+        rec, facade = _make_recording(sessions_file=path)
+        _ttl_facade(facade)
+        r = rec.create_session("exp1", "all", protocol_name="tones")
+        rec2, _ = _make_recording(sessions_file=path)
+        rec2._load_sessions()
+        assert rec2.sessions[r["session_name"]].protocol == _PROTO
+
+
+# ---------------------------------------------------------------------------
+# Rig check (rig_check.py; plans/rig-expected-hardware.md)
+# ---------------------------------------------------------------------------
+
+_SHORT_RIG = {
+    "level": "error", "ok": False, "pending": False, "summary": "x",
+    "items": [
+        {"label": "Shock/motor", "types": ["apa_arduino"], "min": 1,
+         "severity": "required", "count": 0, "status": "short",
+         "present": [], "faulty": [], "offline": [{"id": "apa_arduino_1",
+                                                   "name": "apa_arduino_1"}]},
+        {"label": "Microphone", "types": ["microphone"], "min": 1,
+         "severity": "optional", "count": 1, "status": "ok",
+         "present": [{"id": "microphone_1", "name": "microphone_1"}],
+         "faulty": [], "offline": []},
+    ],
+}
+
+
+class TestRigCheckOnSessions:
+    def test_create_session_records_rig_check_and_warns(self):
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = _SHORT_RIG
+        result = rec.create_session("exp1", "all")
+        assert result["success"] is True
+        assert result["rig_warnings"] == [
+            "Required — Shock/motor: 0 of 1 (apa_arduino_1 offline)"]
+        assert rec.sessions[result["session_name"]].rig_check == _SHORT_RIG
+        assert any("Rig check" in c.args[2] and c.args[1] == "WARNING"
+                   for c in rec._log_session_event.call_args_list)
+
+    def test_create_session_with_mock_rig_check_is_ignored(self):
+        """A facade without a real rig check (e.g. a bare MagicMock) never
+        breaks or blocks session creation."""
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        result = rec.create_session("exp1", "all")
+        assert result["success"] is True and result["rig_warnings"] == []
+        assert rec.sessions[result["session_name"]].rig_check is None
+
+    def test_scheduled_preflight_alerts_on_rig_shortfall(self):
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        rec._save_sessions = MagicMock()
+        rec.sessions["sched"] = _session(
+            session_name="sched", target="all", state=SessionState.SCHEDULED,
+            scheduled=True, modules=["cam1"])
+        facade.get_modules_by_target.return_value = {"cam1": {"status": "READY"}}
+        facade.get_rig_check.return_value = _SHORT_RIG
+        rec._readiness_checks["sched"] = time.time() - 60
+        # Stop just after the pre-flight warnings (NAS below the minimum).
+        rec._check_nas_space = lambda: {"ok": True, "free_pct": 1.0, "free_gb": 1}
+        rec._start_scheduled_session("sched", "2026-11-20")
+        titles = [c.kwargs.get("title", "") for c in facade.send_alert.call_args_list]
+        assert any("Rig missing hardware" in t for t in titles)
+        msg = next(c.kwargs["message"] for c in facade.send_alert.call_args_list
+                   if "Rig missing" in c.kwargs.get("title", ""))
+        assert "Shock/motor: 0 of 1" in msg and "Microphone" not in msg
+        assert rec.sessions["sched"].rig_check == _SHORT_RIG
+
+
+class TestEphysSessions:
+    """plans/ttl-applications-ephys-sync.md"""
+
+    _WIRING = [{"module_id": "ttl_2904", "name": "Sync box",
+                "application": "ephys_sync", "lines": [], "last_verified": None,
+                "sync": {"gpio": 26, "role": "sync", "mode": "pseudorandom",
+                         "channel": 1, "label": "", "state": "unconfirmed",
+                         "confirmed_at": None}}]
+
+    def test_ephys_session_checks_with_condition_and_records_wiring(self):
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_sync_wiring.return_value = self._WIRING
+        result = rec.create_session("exp1", "all", ephys=True)
+        facade.get_rig_check.assert_called_with({"ephys"})
+        s = rec.sessions[result["session_name"]]
+        assert s.ephys is True and s.ephys_wiring == self._WIRING
+        assert result["rig_warnings"] == [
+            "Sync — Sync box: sync line (GPIO 26 → channel 1) never confirmed on "
+            "the acquisition system"]
+
+    def test_plain_session_has_no_wiring(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        result = rec.create_session("exp1", "all")
+        facade.get_rig_check.assert_called_with(())
+        facade.get_sync_wiring.assert_not_called()
+        s = rec.sessions[result["session_name"]]
+        assert s.ephys is False and s.ephys_wiring is None
+
+    def test_mark_ephys_uploaded(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_sync_wiring.return_value = []
+        name = rec.create_session("exp1", "all", ephys=True)["session_name"]
+        assert rec.sessions[name].ephys_uploaded_at is None
+        assert rec.mark_ephys_uploaded(name) is True
+        assert rec.sessions[name].ephys_uploaded_at is not None
+        assert rec.mark_ephys_uploaded("nope") is False
+
+    def test_external_sync_neurologger(self):
+        """External sync "neurologger": judged with that condition, only the
+        Neurologger sync modules' wiring is recorded."""
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_sync_wiring.return_value = []
+        name = rec.create_session("exp1", "all", external_sync="neurologger")["session_name"]
+        facade.get_rig_check.assert_called_with({"neurologger"})
+        facade.get_sync_wiring.assert_called_with("neurologger_sync")
+        s = rec.sessions[name]
+        assert s.external_sync == "neurologger" and s.ephys is True
+
+    def test_legacy_ephys_flag_means_open_ephys(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_sync_wiring.return_value = []
+        name = rec.create_session("exp1", "all", ephys=True)["session_name"]
+        assert rec.sessions[name].external_sync == "ephys"
+        facade.get_sync_wiring.assert_called_with("ephys_sync")
+
+    def test_unknown_external_sync_refused(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        result = rec.create_session("exp1", "all", external_sync="telepathy")
+        assert result["success"] is False and "external_sync" in result["error"]
+
+
+class TestQuickSetupStamp:
+    """plans/rig-quick-setup.md: the last Quick setup run is copied onto
+    the session."""
+
+    _RUN = {"at": 1000.0, "by": "admin", "external_sync": None,
+            "modules": {"cam1": {"name": "Top", "type": "camera", "confirmed": True}}}
+
+    def test_session_copies_last_run(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_quick_setup.return_value = self._RUN
+        name = rec.create_session("exp1", "all")["session_name"]
+        assert rec.sessions[name].quick_setup == self._RUN
+
+    def test_never_run_or_failing_is_none(self):
+        rec, facade = _make_recording()
+        facade.get_modules_by_target.return_value = {"cam1": {}}
+        facade.get_rig_check.return_value = {"level": "ok", "items": []}
+        facade.get_quick_setup.return_value = None
+        name = rec.create_session("exp1", "all")["session_name"]
+        assert rec.sessions[name].quick_setup is None
+        facade.get_quick_setup.side_effect = RuntimeError("boom")
+        name = rec.create_session("exp2", "all")["session_name"]
+        assert rec.sessions[name].quick_setup is None

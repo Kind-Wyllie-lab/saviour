@@ -13,7 +13,6 @@ Author: Andrew SG
 Created: 12/06/2025
 """
 
-import datetime
 import logging
 import os
 import pathlib
@@ -24,7 +23,81 @@ import threading
 import time
 
 from src.modules.config import Config
+from src.shared import timestamps
 from src.shared.cifs import cifs_mount_cmd
+
+_COPY_CHUNK = 4 * 1024 * 1024
+# How often an export reports its progress to the controller (the session
+# page shows files / bytes done per module).
+PROGRESS_INTERVAL_S = 1.0
+
+
+def _copy_with_progress(src: str, dst: str, on_chunk=None) -> None:
+    """shutil.copy2 in chunks, calling `on_chunk(n_bytes)` after each."""
+    with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
+        while True:
+            buf = fsrc.read(_COPY_CHUNK)
+            if not buf:
+                break
+            fdst.write(buf)
+            if on_chunk is not None:
+                on_chunk(len(buf))
+    shutil.copystat(src, dst)
+
+
+class _ExportProgress:
+    """Files and bytes done for one export pass, reported through
+    `send(dict)` at most every PROGRESS_INTERVAL_S (plus a final report)."""
+
+    def __init__(self, send, export_path, files: list[str], folder: str):
+        self._send = send
+        self.export_path = export_path
+        self.files_total = len(files)
+        self.bytes_total = 0
+        for name in files:
+            try:
+                self.bytes_total += os.path.getsize(os.path.join(folder, name))
+            except OSError:
+                pass
+        self.files_done = 0
+        self.bytes_done = 0
+        self.current_file = None
+        self._last = 0.0
+
+    def start_file(self, name: str) -> None:
+        self.current_file = name
+        self._report()
+
+    def add_bytes(self, n: int) -> None:
+        self.bytes_done += n
+        self._report()
+
+    def end_file(self, size: int, copied: int) -> None:
+        # A failed copy still moves on: count the file, correct the bytes.
+        self.files_done += 1
+        self.bytes_done += max(0, size - copied)
+        self._report()
+
+    def finish(self) -> None:
+        self.current_file = None
+        self._report(force=True)
+
+    def _report(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last < PROGRESS_INTERVAL_S:
+            return
+        self._last = now
+        try:
+            self._send({
+                "export_path": self.export_path,
+                "files_total": self.files_total,
+                "files_done": self.files_done,
+                "bytes_total": self.bytes_total,
+                "bytes_done": min(self.bytes_done, self.bytes_total),
+                "current_file": self.current_file,
+            })
+        except Exception:  # noqa: BLE001 -- progress must never break an export
+            pass
 
 
 class Export:
@@ -45,6 +118,8 @@ class Export:
         os.makedirs(self.to_export_folder, exist_ok=True)
         os.makedirs(self.exported_folder, exist_ok=True)
         self.mount_point = "/mnt/export"  # This is where the samba share gets mounted
+        # Set by the module: called with a progress dict during each export.
+        self.on_progress = None
 
         # Samba details (configurable)
         self.samba_share_ip = None
@@ -247,13 +322,17 @@ class Export:
             The triggered session (first component of export_path) is always
             present in the result so callers can check it directly.
         """
-        all_files = os.listdir(self.to_export_folder)
         triggered_session = export_path.split('/', maxsplit=1)[0] if export_path and '/' in export_path else export_path
 
         with self._export_lock:
             if self.exporting:
                 self.logger.warning("Export already in progress; ignoring concurrent call")
                 return {triggered_session: False} if triggered_session else {}
+            # Under the lock with `exporting` False, no copy of ours is in
+            # flight, so any PENDING_ file here was stranded by a crash or
+            # reboot mid-copy.
+            all_files = self._recover_stranded_pending(
+                os.listdir(self.to_export_folder))
             self.staged_for_export = all_files
             self.exporting = True
 
@@ -272,6 +351,9 @@ class Export:
                 session_file_map.setdefault((session, date_str), []).append(filename)
 
             source_folder = self.to_export_folder
+            progress = _ExportProgress(
+                getattr(self, "on_progress", None) or (lambda _d: None), export_path,
+                all_files, source_folder)
             exported_count = 0
             exported: list[str] = []
             session_results: dict[str, bool] = {}
@@ -309,14 +391,27 @@ class Export:
                     dest_path        = f"{session_export_path}/{filename}"
 
                     try:
+                        size = os.path.getsize(source_path)
+                    except OSError:
+                        size = 0
+                    copied = 0
+
+                    def on_chunk(n, _p=progress):
+                        nonlocal copied
+                        copied += n
+                        _p.add_bytes(n)
+
+                    progress.start_file(filename)
+                    try:
                         os.rename(source_path, temp_source_path)
                     except OSError as e:
                         self.logger.error(f"Failed to stage {filename} for export: {e}")
                         session_ok = False
+                        progress.end_file(size, copied)
                         continue
 
                     try:
-                        shutil.copy2(temp_source_path, temp_dest_path)
+                        _copy_with_progress(temp_source_path, temp_dest_path, on_chunk)
                         with open(temp_dest_path, "rb") as _f:
                             os.fsync(_f.fileno())
                         os.rename(temp_dest_path, dest_path)
@@ -340,6 +435,7 @@ class Export:
                         except OSError:
                             pass
                         session_ok = False
+                    progress.end_file(size, copied)
 
                 # One session can span several date groups; any failure wins.
                 session_results[session] = (
@@ -373,6 +469,7 @@ class Export:
                     exported_count == len(all_files)
                 )
 
+            progress.finish()
             return session_results
 
         except Exception as e:
@@ -384,6 +481,64 @@ class Export:
                 self.staged_for_export = []
                 self.exporting = False
 
+
+    def _recover_stranded_pending(self, filenames: list[str]) -> list[str]:
+        """Rename stranded ``PENDING_<name>`` files in to_export/ back to
+        ``<name>`` and return the file list to export.
+
+        ``export_staged`` renames each file ``PENDING_<name>`` while copying
+        it; a crash or reboot mid-copy leaves it under that name. Exported
+        as-is, its session parses as ``PENDING_<session>``: it lands in a
+        stray folder on the share and the controller drops its ``complete``.
+        Re-exported under its real name, the copy overwrites the half-written
+        ``PENDING_<name>`` stub in the real session folder on its way to
+        ``<name>``. If ``<name>`` also exists the two can't be told apart
+        safely, so the PENDING_ copy is moved to ``to_export_stranded/``
+        (next to to_export/) for manual recovery: left in place, the export of
+        ``<name>`` would overwrite it with its own PENDING_ rename.
+        """
+        result = []
+        names = set(filenames)
+        held: set[str] = set()  # originals whose stranded copy couldn't move
+        for filename in filenames:
+            if not filename.startswith("PENDING_"):
+                result.append(filename)
+                continue
+            original = filename[len("PENDING_"):]
+            if not original or original in names:
+                if not self._set_aside_stranded(filename):
+                    held.add(original)
+                continue
+            try:
+                os.rename(os.path.join(self.to_export_folder, filename),
+                          os.path.join(self.to_export_folder, original))
+            except OSError as e:
+                self.logger.error(f"Could not recover stranded {filename}: {e}")
+                continue
+            self.logger.warning(
+                f"Recovered {filename} (export interrupted); "
+                f"re-exporting as {original}")
+            names.add(original)
+            result.append(original)
+        return [f for f in result if f not in held]
+
+    def _set_aside_stranded(self, filename: str) -> bool:
+        folder = f"{self.to_export_folder.rstrip('/')}_stranded"
+        try:
+            os.makedirs(folder, exist_ok=True)
+            dest = os.path.join(folder, filename)
+            if os.path.exists(dest):
+                dest = f"{dest}.{int(time.time())}"
+            os.rename(os.path.join(self.to_export_folder, filename), dest)
+        except OSError as e:
+            self.logger.error(
+                f"Could not set aside stranded {filename}: {e}; holding both "
+                f"copies back from export")
+            return False
+        self.logger.error(
+            f"Stranded {filename} in to_export/ but the unprefixed file also "
+            f"exists; moved it to {dest} for manual recovery")
+        return True
 
     def _delete_local_files(self, files: list) -> None:
         deleted_count = 0
@@ -525,7 +680,7 @@ class Export:
             str: Name of the created manifest file
         """
         try:
-            manifest_timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            manifest_timestamp = timestamps.stamp()
             manifest_filename = f"export_manifest_{manifest_timestamp}.txt"
             manifest_path = os.path.join(export_folder, manifest_filename)
 
@@ -544,7 +699,7 @@ class Export:
                     if os.path.exists(file_path):
                         stat = os.stat(file_path)
                         size_mb = stat.st_size / (1024 * 1024)  # Convert to MB
-                        mod_time = datetime.datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+                        mod_time = timestamps.iso(timestamps.from_epoch(stat.st_mtime))
                         f.write(f"  Size: {size_mb:.2f} MB\n")
                         f.write(f"  Modified: {mod_time}\n")
 

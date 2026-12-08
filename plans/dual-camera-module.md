@@ -1,0 +1,163 @@
+# Dual-camera module: two cameras on one Pi 5
+
+Status: **planned, nothing built** (2026-12-08). Step 0 (bench test) decides
+whether to build it and sets the caps; nothing below it starts until then.
+
+## Goal
+
+The Pi 5 has two camera connectors. A new module type, `dual_camera`, runs a
+camera on each, with the limits the Pi needs **built into the type**: a cap
+on what each camera may be set to, settings that cost too much locked off,
+and the framesync roles the Pi can actually hold. Main use is the plain
+camera and later the Hailo camera; the APA and Loom cameras don't need it.
+
+## Decisions so far
+
+- **Its own module type**, not a flag on `camera`: a variant already is
+  "`CameraBase` subclass + config file + `variant.conf`", so the type is
+  cheap, and it gives the caps, the install steps and the rig-profile entry a
+  home.
+- **One process per camera** inside the type. Each process registers as its
+  own module of type `dual_camera`, so sessions, framesync election, compose,
+  NWB, rig checks, the REST API and the camera cards work unchanged. It also
+  keeps a wedged camera from taking the other one down: with libcamera 0.5.2 a
+  sync client whose server disappears blocks, and `Camera.stop()` then holds
+  the GIL forever (`docs/HARDWARE_NOTES.md`), which in one shared process
+  would freeze both cameras.
+- **Plain camera first.** `dual_hailo_camera` is a second type, after the
+  plain one works and NPU sharing has been tested (step 5).
+
+## What the analysis found (2026-12-08)
+
+### Framesync
+- Same Pi doesn't mean hardware lock: each camera board has its own crystal
+  and Camera Module 3 has no external trigger, so both cameras still need
+  libcamera's software sync (`rpi.sync`). (GS / HQ boards can take a hardware
+  trigger: separate project.)
+- **Open: two sync clients on one Pi.** The server announces over UDP
+  multicast; two clients on one host both listen on the same port. Whether
+  that works depends on how `rpi.sync` opens its socket (`SO_REUSEADDR`).
+  Unknown until tested. If it fails, a dual-camera Pi can only be local server
+  + local client (or `none`), so a rig can have one dual-camera Pi at most and
+  the election (`facade.py` `reconcile_framesync`) must know.
+- Local server + local client on one Pi should work (multicast loops back to
+  the sending host by default). Test it anyway.
+
+### Frame timestamps
+Better, not worse: both cameras' `SensorTimestamp`s come from one kernel
+clock and one PTP-disciplined offset, so the two cameras on one Pi line up
+with no PTP error between them. The per-frame CSV, `_encoder_active` gating
+and `frame_clock` fits are per camera and need no change.
+
+### CPU and other shared resources
+- **No hardware H.264 encoder on the Pi 5**: picamera2's `H264Encoder` encodes
+  in software (libav), already the largest per-camera cost; the 2026-09-08
+  sweep showed the sync *client* dropping frames under extra load. Two
+  encoders roughly double it, plus two sets of Python frame callbacks
+  (overlay, CSV rows), two MJPEG previews and twice the hourly export.
+- **ISP shared** between the cameras in turns: 2x 1080p30 probably fine, high
+  resolution or fps on both maybe not. Camera buffer memory (CMA) may need
+  raising for two sets of RGB888 buffers.
+- **Hailo**: one NPU. The code already notes the 8L won't hold two VDevices
+  at once, so two processes need the HailoRT multi-process service + its
+  scheduler (or one process serving both). Inference rate per camera roughly
+  halves (Lightning Pose ~29 fps on one camera → ~15 each).
+- **Power**: the PoE-HAT reboots under encode load (`docs/HARDWARE_NOTES.md`)
+  mean `PSU_MAX_CURRENT=5000` must be confirmed and a long stress run done.
+
+## Step 0: bench test (about half a day, one Pi 5 + two cameras)
+
+A standalone picamera2 script (`tools/dual_camera_bench.py`) that copies
+`camera_base`'s configuration (RGB888 main + lores, software H.264 at the
+config bitrate, timestamp overlay, per-frame CSV) for both cameras, each in
+its own process.
+
+1. **Encode load.** Both cameras at a grid of width x height x fps (720p30,
+   720p60, 1080p30, 1080p50, 1296p30, ...), 30+ min each: CPU per core,
+   encoder drops (CSV rows vs container frames), capture-interval jitter,
+   SoC temperature, `vcgencmd get_throttled`.
+2. **Framesync.** (a) Both cameras as clients of a server on another Pi;
+   (b) camera 0 server, camera 1 client, plus a client on another Pi. Check
+   `SyncReady` arrives on every client, then `analyse_framesync.py` across
+   all three cameras (detrended p95). Repeat 1 at the chosen settings with
+   sync on: the sync client is the one that drops.
+3. **With Hailo** (for the later type): two processes through the HailoRT
+   multi-process service, yolov8 and the LP model, infer every frame and
+   every 2nd.
+4. **Power**: 2 h at the chosen settings plus an export, on a PoE HAT.
+
+Outputs, recorded here and in `docs/HARDWARE_NOTES.md`: the highest pixel rate
+per camera with zero sync-client encoder drops (cap = that with headroom),
+whether two clients per Pi work, settings to lock off.
+
+## Step 1: the module type
+
+- `src/modules/variants/dual_camera/`: `dual_camera_module.py`
+  (`DualCameraModule(CameraBase)`), `dual_camera_config.json`, `variant.conf`.
+- `CameraBase` takes a camera index: `Picamera2(camera_num)`; default 0, so
+  every other variant is unchanged.
+- Module ID: `dual_camera_<mac4>_c0` / `_c1` (`generate_module_id` gets an
+  optional suffix). Separate active config, recording directory and MJPEG
+  port (8080 / 8081) per index.
+- systemd template unit (`saviour@0`, `saviour@1`) written by
+  `saviour-config` / `setup.sh` / `mend.sh` for this type; the camera index
+  comes from the instance name.
+- **Primary/secondary**: only index 0 does the Pi-wide jobs: PTP health and
+  `ptp4l`/`phc2sys` restarts, system health, self-update, mend, reboot.
+  Index 1 skips them and reports index 0's PTP state. Update and reboot
+  commands from the controller go to index 0 and restart both.
+
+## Step 2: caps built into the type
+
+- Class constants on `DualCameraModule`, numbers from step 0:
+  `MAX_PIXEL_RATE` (width x height x fps, per camera) and `MAX_FPS`; plus a
+  list of locked settings (candidates: software 90/270 rotation, bitrate
+  above X, `hailo.infer_every_n=1` for the Hailo type).
+- Enforced three ways:
+  1. clamped in `_configure_camera` beside the sensor-mode clamps, with a
+     warning;
+  2. rejected when config is set (Socket.IO and `PATCH
+     /api/v1/modules/<id>/config`), with a reason the UI shows;
+  3. reported in the module status (`camera_limits`), so `CameraConfigCard`
+     greys out resolution / fps / sensor-mode options over the budget. No
+     numbers hard-coded in the frontend.
+- Later, if wanted: a budget shared across both cameras (one can go higher
+  while the other runs lighter), each process reading its sibling's active
+  config on the same Pi. Fixed per-camera caps first.
+
+## Step 3: framesync roles
+
+- If two clients per Pi work: nothing to change, the election treats each
+  camera as a module.
+- If not: `reconcile_framesync` treats a dual-camera Pi as one unit: its
+  camera 0 may be server or `none`, camera 1 client of a local server only;
+  the controller warns when a rig has two dual-camera Pis with sync on.
+- Either way, the server leaving now costs both cameras on a client Pi;
+  check the watchdog restart (~1 min) brings both back.
+
+## Step 4: UI
+
+- Module lists and cards group the two cameras by Pi ("camera 1 of 2 on
+  10.0.0.x"); reboot / update / power warnings say both cameras are affected.
+- Camera card shows the caps (step 2) and why an option is greyed out.
+- Rig profiles (`rig.expected`): `dual_camera` counts as two cameras; Quick
+  setup previews both.
+- Mock socket (`dev:mock`) gets a dual-camera Pi so the UI can be built
+  without hardware.
+
+## Step 5: `dual_hailo_camera` (later)
+
+After step 0.3: HailoRT multi-process service enabled by the type's
+`variant.conf`, each process opening the NPU through the scheduler, lower
+caps, `infer_every_n` floor, AI tab notes the NPU is shared and shows the
+per-camera inference rate.
+
+## Accept tests
+
+- 2x cameras at the cap for 24 h with sync on: zero encoder drops on both,
+  framesync p95 within the single-camera figure, no throttling.
+- Kill camera 1's process mid-session: camera 0 keeps recording; camera 1
+  restarts and the controller records the gap.
+- Config over the cap is refused from the UI and the REST API.
+- Compose and NWB export of a session with a dual-camera Pi and a
+  single-camera Pi.

@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useOutletContext, Link } from "react-router";
 import socket from "/src/socket";
+import { confirmIfOtherAdmins } from "/src/clients";
 import useSessions from "/src/hooks/useSessions";
 import useModules from "/src/hooks/useModules";
+import useExportQueue from "/src/hooks/useExportQueue";
+import useComposeJobs from "/src/hooks/useComposeJobs";
 import {
   formatFaultTime, formatEpochTime, formatBytes, formatDuration,
   formatScheduledDays, levelClass, DOWNLOAD_ALL_MAX_BYTES,
@@ -14,8 +17,13 @@ import {
 import { Countdown, CopyButton } from "../sessionFormatComponents";
 import FileTree from "./FileTree";
 import HabitatSessionPanel from "./HabitatSessionPanel";
+import SessionExportStatus from "./SessionExportStatus";
+import ComposeJobRow from "./ComposeJobRow";
+import SessionProtocolRow from "./SessionProtocolRow";
+import SessionReadiness from "./SessionReadiness";
 import "../SessionList/SessionList.css";
 import "./SessionDetailPage.css";
+import { formatUtc, formatUtcTime } from "/src/basic/utils/time";
 
 // "16 cameras · 4 microphones · 1 TTL" from a list of module ids + the loaded
 // module list — a full list of ids overflows the card for a habitat session.
@@ -133,6 +141,8 @@ export default function SessionDetailPage() {
   const { sessionName } = useParams();
   const navigate = useNavigate();
   const { sessions } = useSessions();
+  const exportQueue = useExportQueue();
+  const composeJobs = useComposeJobs();
   const { moduleList: modules } = useModules();
   const { openCopyDrawer } = useOutletContext();
 
@@ -150,6 +160,9 @@ export default function SessionDetailPage() {
   const [shareNoticeOpen, setShareNoticeOpen] = useState(false);
   const [moduleRecordingStates, setModuleRecordingStates] = useState({}); // module_id → { summary, last_reported }
   const [forceStartError, setForceStartError] = useState(null);
+  // Every module READY (SessionReadiness checks them while the session is
+  // pending); gates Start Recording.
+  const [modulesReady, setModulesReady] = useState(false);
   const [editingPending, setEditingPending] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDurationHours, setEditDurationHours] = useState("0");
@@ -295,11 +308,21 @@ export default function SessionDetailPage() {
     return () => socket.off("module_recording_state_update", handler);
   }, []);
 
-  // Fetch share-side file info once, on mount for this session.
+  // Fetch share-side file info on mount for this session...
   useEffect(() => {
     setFileInfo("loading");
     socket.emit("get_session_file_info", { session_name: sessionName });
   }, [sessionName]);
+
+  // ...and again each time another export lands on the share, so the file
+  // list fills in as modules finish instead of needing a page reload.
+  const exportsLanded = session?.total_exports_complete;
+  const lastExportsLanded = useRef(exportsLanded);
+  useEffect(() => {
+    if (exportsLanded === lastExportsLanded.current) return;
+    lastExportsLanded.current = exportsLanded;
+    socket.emit("get_session_file_info", { session_name: sessionName });
+  }, [sessionName, exportsLanded]);
 
   // Files and events both default to visible on the detail page -- there's
   // room for them here, unlike the old inline-expanding list card, so
@@ -359,6 +382,12 @@ export default function SessionDetailPage() {
   const totalFailed      = session.total_exports_failed ?? 0;
   const activeSegment    = pendingExports > 0 || completeExports > 0;
 
+  const queueHasSession = !!exportQueue && [
+    ...(exportQueue.active || []), ...(exportQueue.queued || []), ...(exportQueue.rerun || []),
+  ].some((e) => e.session === sessionName);
+  const moduleNames = Object.fromEntries(
+    session.modules.map((id) => [id, modules.find((m) => m.id === id)?.name || id]));
+
   const stopStates    = session.module_stop_states || {};
   const stillStopping = Object.values(stopStates).filter(s => s === "stopping").length;
 
@@ -369,7 +398,10 @@ export default function SessionDetailPage() {
   );
   const candidates = modules.filter(m => !allBusyModuleIds.has(m.id));
 
-  const handleStop = () => socket.emit("stop_session", { session_name: sessionName });
+  const handleStop = () => {
+    if (!confirmIfOtherAdmins("Stop this session")) return;
+    socket.emit("stop_session", { session_name: sessionName });
+  };
   const handleForceStart = () => socket.emit("force_start_session", { session_name: sessionName });
   const startEditingPending = () => {
     setEditName(session.session_name);
@@ -518,13 +550,15 @@ export default function SessionDetailPage() {
               );
             })()}
 
+            {session.protocol && <SessionProtocolRow protocol={session.protocol} />}
+
             <span className="session-meta-label">Start</span>
-            <span>{session.start_time || "-"}</span>
+            <span>{session.start_time ? formatUtc(session.start_time, { year: true, seconds: true }) : "-"}</span>
 
             {session.end_time && (
               <>
                 <span className="session-meta-label">End</span>
-                <span>{session.end_time}</span>
+                <span>{formatUtc(session.end_time, { year: true, seconds: true })}</span>
               </>
             )}
 
@@ -610,10 +644,13 @@ export default function SessionDetailPage() {
           )}
 
           {isPending && !editingPending && (
-            <p className="session-info-text">
-              Created — modules assigned, nothing recording yet. Press <strong>Start Recording</strong>{" "}
-              below when ready, or Discard to cancel.
-            </p>
+            <>
+              <p className="session-info-text">
+                Created — modules assigned, nothing recording yet. The modules are checked
+                automatically; <strong>Start Recording</strong> unlocks once they're all ready.
+              </p>
+              <SessionReadiness moduleIds={session.modules} modules={modules} onChange={setModulesReady} />
+            </>
           )}
 
           {isError && (
@@ -622,10 +659,7 @@ export default function SessionDetailPage() {
 
           {isActive && session.error_time && (
             <p className="session-past-fault-message">
-              Fault recorded at {session.error_time.replace(
-                /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/,
-                "$4:$5"
-              )}{session.error_message ? ` - ${session.error_message}` : ""}
+              Fault recorded at {formatUtcTime(session.error_time, { utc: true })}{session.error_message ? ` - ${session.error_message}` : ""}
             </p>
           )}
 
@@ -686,7 +720,7 @@ export default function SessionDetailPage() {
             </p>
           )}
 
-          {(exportEntries.length > 0 || totalComplete > 0) && (
+          {(exportEntries.length > 0 || totalComplete > 0) && !(isStopped || queueHasSession) && (
             <p className="session-info-text">
               <strong>Exports:</strong>{" "}
               {totalComplete} export{totalComplete !== 1 ? "s" : ""} completed
@@ -700,16 +734,31 @@ export default function SessionDetailPage() {
             </p>
           )}
 
-          {isStopped && (session.pending_exports ?? 0) > 0 && (
-            <p className="session-warning-text">
-              ⏳ {session.pending_exports} export{session.pending_exports !== 1 ? "s" : ""} not yet confirmed on the share
-            </p>
-          )}
+          {(() => {
+            const renders = Object.values(composeJobs)
+              .filter((j) => j.spec?.session_name === sessionName
+                && (j.state === "done" || j.state === "running" || j.state === "queued"))
+              .sort((a, b) => b.created_at - a.created_at);
+            if (!renders.length) return null;
+            return (
+              <div className="session-renders">
+                <div className="session-renders__head">
+                  <strong>Composed videos</strong>
+                  <Link to={`/post-process?session=${encodeURIComponent(sessionName)}`}>
+                    Open in Post-Process
+                  </Link>
+                </div>
+                {renders.map((job) => <ComposeJobRow key={job.id} job={job} />)}
+              </div>
+            );
+          })()}
 
-          {isStopped && (session.pending_exports ?? 0) === 0 && totalComplete > 0 && (
-            <p className="session-info-text">
-              ✓ All exports confirmed on the share
-            </p>
+          {(isStopped || queueHasSession) && (
+            <SessionExportStatus
+              session={session}
+              queue={exportQueue}
+              moduleNames={moduleNames}
+            />
           )}
 
           {(session.framesync_verdict || framesyncJob
@@ -761,6 +810,29 @@ export default function SessionDetailPage() {
                   {session.framesync_verdict ? "Re-check" : "Check now"}
                 </button>
               )}
+            </div>
+          )}
+
+          {session.framesync_verdict?.summary && !framesyncJob && (
+            <div className="session-summary">
+              <div className="session-summary__head">
+                <span>Summary</span>
+                <CopyButton text={session.framesync_verdict.summary} />
+                {session.framesync_verdict.report_rel && (
+                  <button
+                    type="button"
+                    className="session-log-toggle"
+                    onClick={() => triggerDownload(
+                      reportDownloadUrl(session.session_name,
+                        session.framesync_verdict.report_rel.replace(
+                          /framesync_report\.json$/, "session_summary.txt")),
+                      "session_summary.txt")}
+                  >
+                    session_summary.txt
+                  </button>
+                )}
+              </div>
+              <p className="session-summary__text">{session.framesync_verdict.summary}</p>
             </div>
           )}
 
@@ -941,7 +1013,8 @@ export default function SessionDetailPage() {
               <button
                 className="session-btn session-btn--start"
                 onClick={handleForceStart}
-                title="Begin recording now"
+                disabled={!modulesReady}
+                title={modulesReady ? "Begin recording now" : "Waiting for every module to pass its readiness check"}
               >
                 Start Recording
               </button>
@@ -982,7 +1055,7 @@ export default function SessionDetailPage() {
                 Add Module to Session
               </button>
             )}
-            {isStopped && (session.pending_exports ?? 0) > 0 && (
+            {isStopped && (session.pending_exports ?? 0) > 0 && !queueHasSession && (
               <button
                 className="session-btn session-btn--start"
                 onClick={handleRetryExport}

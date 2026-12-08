@@ -55,6 +55,12 @@ export share is configured but unreachable.
 
 ---
 
+**Secrets are masked.** No response or SSE event carries a password: any
+`*password*` field (e.g. a module config's `export.share_password`, in
+`/modules`, `.../config` and its `config_diffs`) reads `"***"`. A PATCH body
+that sends `"***"` back for a password keeps the current one; send a real
+value to change it.
+
 ## Read endpoints
 
 ### `GET /api/v1/` — index
@@ -93,6 +99,11 @@ controller's **cached** NAS health (no live mount, so it's safe to poll);
 until the periodic monitor has sampled the share at least once
 (`status: "unknown"`).
 
+The body also carries `rig` (the rig check, shape under `/state` below). It is
+advisory and **not** part of `ready`: a rig missing expected hardware never
+blocks a start. A script that wants to refuse can check `rig.level == "error"`
+itself.
+
 ### `GET /api/v1/state` — system rollup
 
 ```json
@@ -104,9 +115,36 @@ until the periodic monitor has sampled the share at least once
                "paused": 0, "stopped": 1, "error": 0},
   "modules": {"total": 6, "online": 6, "offline": 0},
   "ptp": {"worst_offset_ns": 8200, "start_gate_ns": 50000, "synced": true},
-  "disk": {"status": "ok", "free_gb": 812.4, "free_pct": 41.3, ...}
+  "disk": {"status": "ok", "free_gb": 812.4, "free_pct": 41.3, ...},
+  "ui_clients": {"total": 2, "admins": 1, "ips": ["10.0.0.23", "10.0.0.41"]},
+  "rig": {
+    "level": "error", "ok": false, "pending": false,
+    "summary": "Shock/motor controller: 0 of 1 (apa_arduino_2904 offline)",
+    "items": [
+      {"label": "Shock/motor controller", "types": ["apa_arduino"], "min": 1,
+       "severity": "required", "count": 0, "status": "short",
+       "present": [], "faulty": [],
+       "offline": [{"id": "apa_arduino_2904", "name": "APA rig"}]}
+    ],
+    "alert_after_s": 600
+  }
 }
 ```
+
+`rig` compares the hardware this rig type is expected to have
+(`rig.expected` in controller config, edited on the web UI's Settings →
+Controller → **Rig** tab) with the modules present. A module counts when it is
+online and reports no `hardware_fault`; faulty ones are listed with their
+reason and offline ones by name (only modules seen since the controller
+started are known, so one that never appeared is only counted). `level`:
+`ok`, `pending` (within `rig.startup_grace_s` of a controller start or fleet
+update), `warning` (only optional items short) or `error` (a required item
+short). Item `status`: `ok` / `pending` / `short` / `faulty`.
+
+`ui_clients` counts web UI browser tabs connected over Socket.IO (each tab is one;
+REST callers aren't counted), how many of those are signed in, and their
+addresses. Check it before a deploy or a reboot to see whether anyone is
+using the UI.
 
 `ptp.synced` is `worst_offset_ns <= start_gate_ns` (the
 `recording.ptp_start_gate_us` threshold, ×1000). It is the same condition
@@ -266,6 +304,13 @@ All recording sessions (`{name: {...}}`) or one, serialised from the
 `duration_minutes`, `pending_exports`, `plans`, …). `404` for an unknown
 name.
 
+Times (`start_time`, `end_time`, `error_time`) are UTC with an explicit `Z`,
+compact form `20261120-143000Z`. Sessions recorded before 2026-11-20 carry the
+zone-less form `20261120-143000`, which is the controller's local time
+(Europe/London: an hour ahead of UTC in summer); `src/shared/timestamps.py`
+`parse()` reads both. New session names end in the UTC time of day plus `Z`
+(`exp-143000Z`).
+
 ### `GET /api/v1/exports`
 
 ```json
@@ -285,6 +330,8 @@ poll. Event types:
 | `alert` | `{"key", "title", "message", "severity"}` | any controller fault — module offline, PTP degraded, export stall, low disk, … (independent of whether Teams alerting is configured) |
 | `marker` | `{"session", "label", "recv_wall_ns"}` | a marker is accepted |
 | `ttl_edge` | `{"module_id", "pin", "state", "mode", "description", "timestamp_ns"}` | a TTL module input pin edge (fires live, before the session's CSV exports — see `pulse_pin`'s note above on why there's no equivalent synchronous signal the other direction) |
+| `rfid_read` | `{"module_id", "unit_address", "transponder_id", "transponder_type", "packet_ts", "total_reads"}` | an RFID transponder read (all-zero IDs excluded; with presence tracking on, only when `rfid.presence.record` keeps raw reads). Live and lossy; the durable copy is the RFID module's database sync |
+| `rfid_enter` / `rfid_exit` | `{"module_id", "unit_address", "transponder_id", "transponder_type", "enter_ts"}`, plus `exit_ts`, `duration_s`, `ping_count`, `closed_reason` on exit | an RFID presence visit opens / closes (needs `rfid.presence.enabled`) |
 
 Every event also carries `type` and `ts` (controller epoch seconds). Optional
 `?types=marker,alert` restricts the stream. Comment lines (`: keep-alive`)
@@ -319,6 +366,9 @@ Request body:
 | `researcher` | string | `null` | |
 | `unattended` | bool | `false` | long-term posture: self-heal instead of terminal `ERROR` |
 | `autostart` | bool | `false` | if true, start recording immediately after creation |
+| `external_sync` | string | `null` | what records alongside SAVIOUR and gets the sync pulses: `"ephys"` (Open Ephys) or `"neurologger"`. Rig items marked `"when": "<kind>"` count (e.g. an Ephys sync TTL module becomes required) and that kind's sync modules' lines, with whether each was confirmed on the acquisition system, are stored as `ephys_wiring`. Unconfirmed or stale sync lines add `rig_warnings` lines starting `Sync — `. An unknown value is `409` `session_rejected`; never refused for a short rig |
+| `ephys` | bool | `false` | older form of `external_sync: "ephys"`; the session records ephys (Open Ephys or a logger) alongside SAVIOUR: rig items marked `"when": "ephys"` count (an Ephys sync TTL module becomes required) and the sync modules' lines, with whether each was confirmed on the acquisition system, are stored as `ephys_wiring`. Unconfirmed or stale sync lines add `rig_warnings` lines starting `Sync — `. Never refuses the session |
+| `protocol` | string | `null` | name of a protocol in the controller's protocol library (designed in the web UI). The session keeps a copy and each TTL module in the target runs it on its Scheduled pins, timed from the recording start. Refused (`409`) if the name is unknown, no TTL module is in the target, or a module's Scheduled pins can't run it |
 
 Preflight: the export share is checked for free space first — `503`
 `share_unavailable` if it is configured but unreachable or full.
@@ -328,8 +378,15 @@ requested but the start gate rejected it (e.g. PTP not yet converged), the
 session is still created `PENDING` and the body carries an
 `"autostart_error"` field — retry with `POST .../<name>/stop` +
 recreate, or wait and call the start path via the web UI. A facade
-rejection (no online modules, name clash, modules already recording) is
-`409` `session_rejected`.
+rejection (no online modules, name clash, modules already recording, a
+protocol that won't run) is `409` `session_rejected`. The session object
+carries `protocol` (the copy, or `null`), `rig_check` (the rig check when it was
+created) and `rig_warnings`: one line per expected item that was short or
+faulty (e.g. `"Required — Shock/motor controller: 0 of 1"`). A short rig
+never refuses the session. Rig items may carry `application` (a TTL item
+that counts only modules with that `ttl.application`, e.g. `ephys_sync`) and
+`when` (`"ephys"` / `"neurologger"`: counts only for sessions with that `external_sync`); in `GET /api/v1/state`
+such an item has `"active": false` and doesn't affect `level`.
 
 ```bash
 curl -X POST "$base_url/api/v1/sessions" \
@@ -409,18 +466,28 @@ read the results: [`docs/AV_SYNC_TEST.md`](AV_SYNC_TEST.md).
 ### `POST /api/v1/modules/<id>/sync_selftest`
 
 Buzz-to-audio delay self-test on a microphone module (no session). Body, all
-optional: `{"pulses": 10, "interval_s": 1.2, "pulse_ms": 50}`. Returns `202`
-immediately; the module records to a scratch folder for ~`4 + pulses x
-interval_s` seconds. `400` `wrong_module_type` if not a microphone, `404`
-unknown module. The module refuses (logged) while recording or with no
-`sync_pulse.buzzer_pin` configured.
+optional: `{"pulses": 10, "interval_s": 1.2, "pulse_ms": 50, "calibrate":
+true}`. Returns `202` immediately; the module records to a scratch folder for
+~`4 + pulses x interval_s` seconds. A clean run (most pulses found, loud,
+tight) stores each AudioMoth's audio anchor offset, which later recordings
+use; `"calibrate": false` only measures. `"mic_input"`: `"internal"`
+(default) moves any AudioMoth on an external mic to its internal one for the
+test and back after; `"current"` leaves each on its active mic, to compare
+the inputs. Only internal-mic results are stored as calibration (external
+ones carry `calibration_skipped`). `"external_distance_m"` (0-100) is the
+buzzer-to-mic distance whose flight time is removed for units on the
+external mic, in place of `sync_pulse.mic_distance_m`. `400` `wrong_module_type` if not a
+microphone, `404` unknown module. The module refuses (logged) while
+recording or with no `sync_pulse.buzzer_pin` configured.
 
 ### `GET /api/v1/modules/<id>/sync_selftest`
 
 The latest result (controller memory only): per AudioMoth `mean_ms` /
 `median_ms` / `std_ms` / min / max of *audio onset − GPIO edge*, each
-pulse's offset and SNR, plus the clock-fit quality. Positive = audio placed
-late. `404` `no_result` before the first run. Also published on `/events`
+pulse's offset and SNR, plus the clock-fit quality, the `anchor` used, the
+`latency_offset_ms` in force and the `measured_offset_ms` (or
+`calibration_skipped` with the reason); `calibrated` lists the offsets
+stored. Positive = audio placed late. `404` `no_result` before the first run. Also published on `/events`
 as `sync_selftest_result`.
 
 ### `POST /api/v1/sessions/<name>/sync_pulses`

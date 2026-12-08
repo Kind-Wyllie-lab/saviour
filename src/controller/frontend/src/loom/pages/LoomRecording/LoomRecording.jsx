@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import socket from "/src/socket";
+import { confirmIfOtherAdmins } from "/src/clients";
+import useRigCheck, { confirmRigShortfall } from "/src/hooks/useRigCheck";
 import "./LoomRecording.css";
 
 import { useLoomStage, StageToggle, CAMERA_TYPES, HABITUATION_GROUP } from "/src/loom/LoomStageContext";
@@ -10,12 +12,14 @@ import usePersistedState from "/src/hooks/usePersistedState";
 import SessionList from "/src/basic/pages/Recording/SessionList/SessionList";
 import SessionName from "/src/basic/pages/Recording/SessionName/SessionName";
 import ModuleList from "/src/basic/components/ModuleList/ModuleList";
+import ExternalSyncField from "/src/basic/pages/Recording/ExternalSyncField";
+import useTTLLines from "/src/hooks/useTTLLines";
+import { syncApplication, syncWarnings } from "/src/basic/utils/ttlApplications";
+import "/src/basic/pages/Recording/NewSessionForm/NewSessionForm.css";
+import { compactUtcStamp } from "/src/basic/utils/time";
 
-function padTwo(n) { return String(n).padStart(2, "0"); }
 
-function formatTs(date) {
-  return `${date.getFullYear()}${padTwo(date.getMonth()+1)}${padTwo(date.getDate())}-${padTwo(date.getHours())}${padTwo(date.getMinutes())}${padTwo(date.getSeconds())}`;
-}
+const formatTs = compactUtcStamp;
 
 function safeName(str) {
   return (str || "").replace(/[^a-zA-Z0-9 \-_]/g, "").trim().replace(/ /g, "_");
@@ -35,6 +39,9 @@ export default function LoomRecording() {
   const { stage } = useLoomStage();
   const { moduleList } = useModules();
   const { sessionList } = useSessions();
+  const rig = useRigCheck();
+  const { lines: ttlLines } = useTTLLines();
+  const [externalSync, setExternalSync] = usePersistedState("saviour_session_form_external_sync", "");
   const { experimentName, experimenter } = useExperimentTitle();
 
   const [now, setNow] = useState(() => new Date());
@@ -96,11 +103,15 @@ export default function LoomRecording() {
 
   const handleStart = () => {
     if (!experimentName) return;
+    if (!confirmIfOtherAdmins("Start this session")) return;
+    if (!confirmRigShortfall(rig, "Start this session",
+      { externalSync, syncWarnings: syncWarnings(ttlLines, syncApplication(externalSync)) })) return;
     socket.emit("create_session", {
       target,
       session_name: `${safeName(experimentName)}-${formatTs(now)}`,
       duration_minutes: timedEnabled ? totalDurationMins : null,
       researcher: experimenter || null,
+      external_sync: externalSync || null,
     });
   };
 
@@ -131,6 +142,8 @@ export default function LoomRecording() {
           <div className="loom-recording-preview">
             Session name: <strong>{sessionPreview}</strong>
           </div>
+
+          <ExternalSyncField value={externalSync} onChange={setExternalSync} rig={rig} ttlLines={ttlLines} />
 
           <div className="loom-recording-duration">
             <label className="loom-recording-duration-toggle">

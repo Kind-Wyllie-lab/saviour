@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import ExposureHistogram from "/src/basic/components/ExposureHistogram/ExposureHistogram";
+import { useCallback, useEffect, useRef, useState } from "react";
 import socket from "/src/socket";
 import useModules from "/src/hooks/useModules";
 import LivestreamCard from "/src/basic/components/LivestreamCard/LivestreamCard";
@@ -10,6 +11,7 @@ import CropEditorModal from "/src/basic/components/CropEditorModal/CropEditorMod
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigFields from "../ConfigFields";
 import ConfigCardShell from "../ConfigCardShell";
+import { filterPrivateKeys } from "../configUtils";
 
 const HQ_PRESETS = [
   { key: "1080p30",  label: "1080p",       sub: "30 fps",  width: 1920, height: 1080, fps: 30  },
@@ -49,6 +51,14 @@ const HAILO_TABS = [
   { key: "hailo", label: "AI" },
 ];
 
+// Shock Zone holds the zone geometry and the tracking that tests against it.
+const APA_TABS = [
+  { key: "mask",       label: "Mask"       },
+  { key: "shock_zone", label: "Shock Zone" },
+];
+
+const HEF_CHUNK_SIZE = 256 * 1024;
+
 const EXPORT_TAB = { key: "export", label: "Export" };
 
 // Curated stock Hailo model-zoo nets - keep in sync with
@@ -62,8 +72,10 @@ const HAILO_MODELS = [
   { key: "yolov11n",     label: "YOLOv11n - newest, fast",              category: "Object detection",     task: "detection" },
   { key: "topdown_rats_yolov8", label: "Rat detector (top-down, 1 class)", category: "Object detection",  task: "detection" },
   { key: "multiangle_rats_yolo11n", label: "Rat detector (multi-angle, 1 class)", category: "Object detection", task: "detection" },
+  { key: "rubberducks_yolov8n", label: "Rubber duck detector (1 class)", category: "Object detection", task: "detection" },
   { key: "yolov8s_pose", label: "YOLOv8s-pose - body keypoints",        category: "Pose estimation",      task: "pose" },
   { key: "yolov8m_pose", label: "YOLOv8m-pose - keypoints, accurate",   category: "Pose estimation",      task: "pose" },
+  { key: "rat_lp_384x640", label: "Rat pose - Lightning Pose, 11 keypoints", category: "Pose estimation", task: "lp_pose" },
   { key: "yolov8s_seg",  label: "YOLOv8s-seg - instance masks",         category: "Instance segmentation", task: "segmentation" },
   { key: "yolov8m_seg",  label: "YOLOv8m-seg - masks, accurate",        category: "Instance segmentation", task: "segmentation" },
   { key: "scdepthv3",    label: "SC-Depth v3 - monocular depth",        category: "Depth estimation",     task: "depth" },
@@ -74,7 +86,7 @@ const HAILO_MODELS = [
 // tab carried over from switching device (Settings.jsx) that isn't one of
 // this card's falls back to the default instead of rendering blank.
 const ALL_TAB_KEYS = [
-  ...BASE_TABS, ...LOOM_TABS, ...HABITAT_TABS, ...HAILO_TABS, EXPORT_TAB,
+  ...BASE_TABS, ...LOOM_TABS, ...HABITAT_TABS, ...HAILO_TABS, ...APA_TABS, EXPORT_TAB,
 ].map(t => t.key);
 
 const TAB_COPY_SECTION = {
@@ -86,6 +98,9 @@ const TAB_COPY_SECTION = {
   stimulus: { key: "loom_stimulus",  label: "Stimulus" },
   motion:   { key: "habitat_motion", label: "Motion"   },
   hailo:    { key: "hailo",          label: "AI"       },
+  mask:       { key: "mask",           label: "Mask"       },
+  // shock_zone: omitted — spans shock_zone + object_detection + blob_tracker,
+  // so only "Copy all" is offered
   export:   { key: "export",         label: "Export"   },
 };
 
@@ -104,18 +119,202 @@ function detectPreset(presetList, width, height, fps) {
   return presetList.find(p => p.width === width && p.height === height && p.fps === fps)?.key ?? "custom";
 }
 
+// APA shock-zone colour is stored as [r, g, b] (base config) or {r, g, b}
+// (after a save); the colour input wants hex.
+function rgbToHex(color) {
+  let r, g, b;
+  if (Array.isArray(color))                      [r, g, b] = color;
+  else if (color && typeof color === "object")   ({ r, g, b } = color);
+  else                                           return "#00ff00";
+  const toHex = v => Math.max(0, Math.min(255, v ?? 0)).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function hexToRgbObj(hex) {
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16),
+  };
+}
+
+// APA save: send shock_zone_color as an object and keep
+// object_detection.labels, an array filterPrivateKeys would otherwise strip.
+function apaSaveTransform(fd) {
+  const filtered = filterPrivateKeys(fd) ?? {};
+  const rawColor = fd?.shock_zone?.shock_zone_color;
+  if (rawColor) {
+    filtered.shock_zone = filtered.shock_zone ?? {};
+    filtered.shock_zone.shock_zone_color = Array.isArray(rawColor)
+      ? { r: rawColor[0], g: rawColor[1], b: rawColor[2] }
+      : rawColor;
+  }
+  const rawLabels = fd?.object_detection?.labels;
+  if (Array.isArray(rawLabels)) {
+    filtered.object_detection = filtered.object_detection ?? {};
+    filtered.object_detection.labels = rawLabels;
+  }
+  return filtered;
+}
+
+// "Upload .hef…" button + progress/result line, shared by the APA tracking
+// model picker and the hailo_camera AI tab. `upload` is hefUpload state.
+function HefUploadControls({ upload, inputRef, onFile, doneText }) {
+  const busy = upload && upload.total != null && !upload.error && !upload.done;
+  return (
+    <>
+      <div className="form-field">
+        <label></label>
+        <div>
+          <button type="button" className="copy-btn" disabled={!!busy}
+            onClick={() => inputRef.current?.click()}>
+            Upload .hef…
+          </button>
+          <input ref={inputRef} type="file" accept=".hef" style={{ display: "none" }}
+            onChange={e => { onFile(e.target.files[0]); e.target.value = ""; }} />
+        </div>
+      </div>
+      {upload && (
+        <div className={upload.error ? "fov-label fov-cropped" : "sensor-mode-info"}>
+          {upload.error
+            ? `Upload failed: ${upload.error}`
+            : upload.done
+              ? doneText
+              : upload.installing
+                ? "Copying to the module…"
+                : `Uploading… ${upload.received} / ${upload.total} chunks`}
+        </div>
+      )}
+    </>
+  );
+}
+
+// Class names for an uploaded hailo_camera HEF, in class-index order. Edits
+// the matching hailo.custom_labels entry ({ hef, labels }).
+function HefClassNames({ labels, onChange }) {
+  const rows = labels.length ? labels : [""];
+  const set = (i, value) => onChange(rows.map((l, j) => (j === i ? value : l)));
+  return (
+    <div className="form-field hef-class-names">
+      <label title="Same order as the classes the model was trained with (the `names` list in the YOLO data.yaml). Classes left unnamed show as their number.">
+        Class names:
+      </label>
+      <div className="hef-class-names__list">
+        {rows.map((name, i) => (
+          <div key={i} className="hef-class-names__row">
+            <span className="hef-class-names__index">{i}</span>
+            <input type="text" value={name} maxLength={60}
+              placeholder={i === 0 ? "e.g. rubber duck" : `class ${i}`}
+              onChange={e => set(i, e.target.value)} />
+            {rows.length > 1 && (
+              <button type="button" className="hef-class-names__remove"
+                title="Remove this class" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+        <button type="button" className="copy-btn hef-class-names__add"
+          onClick={() => onChange([...rows, ""])}>
+          + Add class
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// What an uploaded hailo_camera HEF is: a Lightning Pose model when the
+// module found a valid <name>.json sidecar (tools/convert_lp_pose_to_hailo.py
+// writes it), otherwise a detector. `info` is list_hefs' per-HEF `model`.
+function HefModelInfo({ info, onLoad, onRemove, status }) {
+  const lp = info?.type === "lp_heatmap";
+  return (
+    <>
+      <div className="form-field">
+        <label title="Lightning Pose models need the .json written next to the .hef by tools/convert_lp_pose_to_hailo.py: keypoint names, input size, heatmap stride.">
+          Model type:
+        </label>
+        <div>
+          {!info ? "…"
+            : info.error ? <span className="fov-label fov-cropped">Lightning Pose, model info invalid: {info.error}</span>
+              : lp ? `Lightning Pose: ${info.keypoint_names.length} keypoints, input ${info.input_size[1]}×${info.input_size[0]}, stride ${info.heatmap_stride}`
+                : "Detection (no model info loaded)"}
+        </div>
+      </div>
+      {lp && !info.error && (
+        <div className="sensor-mode-info sensor-mode-info--muted">
+          Keypoints: {info.keypoint_names.join(", ")}
+          {info.source_frame_size && <> · trained on {info.source_frame_size[0]}×{info.source_frame_size[1]} frames (the recorded size must have the same shape)</>}
+        </div>
+      )}
+      <div className="form-field">
+        <label></label>
+        <div>
+          <button type="button" className="copy-btn" onClick={onLoad}>
+            Load model info (.json)…
+          </button>
+          {info?.type === "lp_heatmap" && (
+            <button type="button" className="copy-btn" style={{ marginLeft: 8 }} onClick={onRemove}>
+              Remove model info
+            </button>
+          )}
+        </div>
+      </div>
+      {status && (
+        <div className={status.error ? "fov-label fov-cropped" : "sensor-mode-info"}>
+          {status.error ?? status.text}
+        </div>
+      )}
+    </>
+  );
+}
+
+function irFilterLabel(removed, model) {
+  if (!model || removed === undefined) return null;
+  if (removed === true) {
+    return (
+      <span key="ir" className="ir-filter-tag ir-filter-tag--noir"
+        title="NoIR camera: no IR-cut filter, so it sees infrared (reported by the camera module itself)">
+        NoIR
+      </span>
+    );
+  }
+  if (removed === false) {
+    return (
+      <span key="ir" title="Standard Camera Module 3 with its IR-cut filter: it will not see IR illumination">
+        IR filter fitted
+      </span>
+    );
+  }
+  return (
+    <span key="ir" title="This sensor reports the same model with or without its IR-cut filter (e.g. an HQ camera with the filter removed by hand), so the software can't tell">
+      IR filter: unknown
+    </span>
+  );
+}
+
 function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
   const { moduleList } = useModules();
   const [sensorModes, setSensorModes] = useState([]);
   const [sensorModel, setSensorModel] = useState("");
   const [hasAutofocus, setHasAutofocus] = useState(false);
+  // true / false from the sensor model name (official NoIR Camera Module 3s
+  // say so); null when the model can't tell (HQ etc.); undefined = no reply yet.
+  const [irFilterRemoved, setIrFilterRemoved] = useState(undefined);
   const [activePreset, setActivePreset] = useState("custom");
   const [activeTab, setActiveTab] = useHashTab("basic", ALL_TAB_KEYS);
   const [showLoomRoiEditor, setShowLoomRoiEditor] = useState(false);
   const [roiInfo, setRoiInfo] = useState(null);
   const [showCropEditor, setShowCropEditor] = useState(false);
   const closeCropEditor = useCallback(() => setShowCropEditor(false), []);
+  // Uploaded-HEF picker (APA tracking, hailo_camera AI tab): list_hefs
+  // result + upload progress.
+  const [hefInfo, setHefInfo] = useState(null); // { hailo_present, hefs, current, error }
+  const [hefUpload, setHefUpload] = useState(null); // null | { received, total } | { error } | { done }
+  const hefInputRef = useRef(null);
+  const hefMetaInputRef = useRef(null);
+  const [hefMetaStatus, setHefMetaStatus] = useState(null); // null | { text } | { error }
 
   const presets = hasAutofocus ? CM3_PRESETS : HQ_PRESETS;
 
@@ -127,6 +326,7 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         setSensorModes(data.sensor_modes);
         if (data.sensor_model !== undefined) setSensorModel(data.sensor_model);
         if (data.has_autofocus !== undefined) setHasAutofocus(data.has_autofocus);
+        if (data.ir_filter_removed !== undefined) setIrFilterRemoved(data.ir_filter_removed);
       }
     };
     socket.on("sensor_modes_response", onSensorModes);
@@ -155,6 +355,51 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData?.camera?.width, formData?.camera?.height, formData?.camera?.fps, presets]);
+
+  useEffect(() => {
+    if (module.type !== "apa_camera" && module.type !== "hailo_camera") return;
+    socket.emit("send_command", { module_id: module.id, type: "list_hefs", params: {} });
+    const mine = (h) => (data) => { if (data.module_id === module.id) h(data); };
+    const onList = mine((data) => {
+      setHefInfo(data);
+      if (data.metadata_saved) {
+        setHefMetaStatus({ text: "Model info saved on the module." });
+      } else if (data.error && /metadata|model info|Recording/i.test(data.error)) {
+        setHefMetaStatus({ error: data.error });
+      } else if (data.error) setHefUpload({ error: data.error });
+      else if (data.fetched) {
+        setHefUpload({ done: true });
+        // Select the new model; it takes effect when the card is saved.
+        setFormData(prev => {
+          const cloned = structuredClone(prev);
+          if (module.type === "hailo_camera") {
+            // hailo_camera reports the filename; give it a class-names entry.
+            const hailo = (cloned.hailo = { ...(cloned.hailo ?? {}), model: data.fetched });
+            const entries = hailo.custom_labels ?? [];
+            if (!entries.some(e => e.hef === data.fetched)) {
+              hailo.custom_labels = [...entries, { hef: data.fetched, labels: [] }];
+            }
+          } else {
+            cloned.object_detection = { ...(cloned.object_detection ?? {}), model_path: data.fetched };
+          }
+          return cloned;
+        });
+      }
+    });
+    const onProgress = mine(({ received, total }) => setHefUpload({ received, total }));
+    const onComplete = mine(() => setHefUpload({ received: 1, total: 1, installing: true }));
+    const onError = mine(({ error }) => setHefUpload({ error }));
+    socket.on("hef_list_response", onList);
+    socket.on("hef_upload_progress", onProgress);
+    socket.on("hef_upload_complete", onComplete);
+    socket.on("hef_upload_error", onError);
+    return () => {
+      socket.off("hef_list_response", onList);
+      socket.off("hef_upload_progress", onProgress);
+      socket.off("hef_upload_complete", onComplete);
+      socket.off("hef_upload_error", onError);
+    };
+  }, [module.id, module.type, setFormData]);
 
   // Track what resolution the saved ROI (arena polygon) was drawn at, so a
   // later resolution change can be flagged -- the module rescales the ROI
@@ -264,11 +509,102 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const exposureMismatch = currentSyncMode === "client" && syncServerModule && serverExposureUs != null && clientExposureUs != null && clientExposureUs !== serverExposureUs;
   const hasSyncWarning   = fpsMismatch || exposureMismatch || (currentSyncMode === "client" && !syncServerModule);
 
+  const isApa            = module.type === "apa_camera";
+  const mask             = formData?.mask ?? {};
+  const shockZone        = formData?.shock_zone ?? {};
+  const detection        = formData?.object_detection ?? {};
+  const blobTracker      = formData?.blob_tracker ?? {};
+
+  const trackingMethod = !(detection.enabled ?? false) ? "off"
+    : (detection.backend ?? "blob") === "blob" ? "blob" : "hailo";
+
+  const handleTrackingMethod = (method) => {
+    setFormData(prev => {
+      const cloned = structuredClone(prev);
+      const od = cloned.object_detection = cloned.object_detection ?? {};
+      od.enabled = method !== "off";
+      if (method === "blob") od.backend = "blob";
+      // Keep hailo_raw if that's what was set; otherwise the on-chip-NMS default.
+      if (method === "hailo" && od.backend !== "hailo_raw") od.backend = "hailo";
+      return cloned;
+    });
+  };
+
+  const handleHefFile = (file) => {
+    if (!file) return;
+    if (!file.name.endsWith(".hef")) {
+      setHefUpload({ error: "Please choose a .hef file." });
+      return;
+    }
+    const totalChunks = Math.ceil(file.size / HEF_CHUNK_SIZE);
+    setHefUpload({ received: 0, total: totalChunks });
+    socket.emit("upload_hef_start", {
+      module_id: module.id, filename: file.name,
+      total_chunks: totalChunks, total_bytes: file.size,
+    });
+    (async () => {
+      for (let i = 0; i < totalChunks; i++) {
+        const bytes = await file.slice(i * HEF_CHUNK_SIZE, (i + 1) * HEF_CHUNK_SIZE).arrayBuffer();
+        socket.emit("upload_hef_chunk", { index: i, data: bytes });
+        await new Promise(r => setTimeout(r, 0));
+      }
+    })();
+  };
+
+  const setHefLabels = (hef, labels) => {
+    setFormData(prev => {
+      const cloned = structuredClone(prev);
+      const hailo = (cloned.hailo = cloned.hailo ?? {});
+      const others = (hailo.custom_labels ?? []).filter(e => e.hef !== hef);
+      hailo.custom_labels = [...others, { hef, labels }];
+      return cloned;
+    });
+  };
+
+  const handleHefMetaFile = (file, hef) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      let metadata;
+      try {
+        metadata = JSON.parse(reader.result);
+      } catch (e) {
+        setHefMetaStatus({ error: `Not valid JSON: ${e.message}` });
+        return;
+      }
+      setHefMetaStatus({ text: "Checking on the module…" });
+      socket.emit("send_command", { module_id: module.id, type: "set_hef_metadata",
+                                    params: { filename: hef, metadata } });
+    };
+    reader.readAsText(file);
+  };
+
+  const removeHefMeta = (hef) => {
+    if (!window.confirm(`Remove the model info from ${hef}? It will be treated as a detection model.`)) return;
+    socket.emit("send_command", { module_id: module.id, type: "set_hef_metadata",
+                                  params: { filename: hef, metadata: null } });
+  };
+
+  const deleteHef = (filename) => {
+    if (!window.confirm(`Delete ${filename} from this module?`)) return;
+    setHefUpload(null);
+    socket.emit("send_command", { module_id: module.id, type: "delete_hef", params: { filename } });
+  };
+
+  const handleShockZoneColor = (hex) => {
+    setFormData(prev => {
+      const cloned = structuredClone(prev);
+      cloned.shock_zone.shock_zone_color = hexToRgbObj(hex);
+      return cloned;
+    });
+  };
+
   const tabs = [
     ...BASE_TABS,
     ...(module.type === "loom_camera" ? LOOM_TABS : []),
     ...(module.type === "habitat_camera" ? HABITAT_TABS : []),
     ...(module.type === "hailo_camera" ? HAILO_TABS : []),
+    ...(isApa ? APA_TABS : []),
     EXPORT_TAB,
   ];
 
@@ -285,9 +621,10 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         tabSectionMap={TAB_COPY_SECTION}
+        saveTransform={isApa ? apaSaveTransform : undefined}
         markSaved={markSaved}
         isDirty={isDirty}
-        deviceInfoExtras={[sensorModel]}
+        deviceInfoExtras={[sensorModel, irFilterLabel(irFilterRemoved, sensorModel)]}
         tabBadges={hasSyncWarning ? { record: "⚠" } : {}}
         sidebar={
           <>
@@ -471,8 +808,9 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                 <option value="high_quality">High quality (smoother, may cost framerate)</option>
               </select>
             </div>
+            <ExposureHistogram module={module} />
             <div className="form-field">
-              <label title="Rolling % of the frame clipped white or crushed black that shows the OVER/UNDEREXPOSED preview badge and logs a warning. Advisory only.">
+              <label title="% of the frame clipped white or crushed black before it can count as over/underexposed. A clipped background with a well-exposed subject (e.g. a dark rat in a white arena) never warns. Advisory only.">
                 Exposure warning threshold (%):
               </label>
               <input type="number" min="0" max="100" step="0.5"
@@ -484,6 +822,14 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
               <input type="checkbox"
                 checked={cam.exposure_overlay ?? true}
                 onChange={e => handleChange(["camera", "exposure_overlay"], e)} />
+            </div>
+            <div className="form-field">
+              <label title="Red 'DROPPED N FRAMES' line on the preview while the last ~10 s of capture had gaps in the frame timestamps. Shows nothing while no frames are dropped.">
+                Dropped-frames overlay:
+              </label>
+              <input type="checkbox"
+                checked={cam.drop_overlay ?? true}
+                onChange={e => handleChange(["camera", "drop_overlay"], e)} />
             </div>
             <div className="form-field">
               <label>Auto gain/exposure:</label>
@@ -991,6 +1337,18 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
               that window.
             </div>
             <div className="form-field">
+              <label>Record everything (ignore motion):</label>
+              <input type="checkbox"
+                checked={formData?.habitat_motion?.always_record ?? false}
+                onChange={e => handleChange(["habitat_motion", "always_record"], e)} />
+            </div>
+            {formData?.habitat_motion?.always_record && (
+              <div className="sensor-mode-info sensor-mode-info--muted">
+                Records the whole session as one clip; the trigger settings
+                below are ignored (the preview still shows the score).
+              </div>
+            )}
+            <div className="form-field">
               <label>Motion algorithm:</label>
               <select value={formData?.habitat_motion?.algorithm ?? "frame_diff"}
                 onChange={e => handleChange(["habitat_motion", "algorithm"], e)}>
@@ -1099,16 +1457,21 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
 
         {/* AI (hailo_camera) */}
         {activeTab === "hailo" && (() => {
-          const hailoTask = (HAILO_MODELS.find(
-            m => m.key === (formData?.hailo?.model ?? "yolov8s")
-          )?.task) ?? "detection";
+          const model = formData?.hailo?.model ?? "yolov8s";
+          const curated = HAILO_MODELS.find(m => m.key === model);
+          // Anything not in the curated list is an uploaded HEF's filename:
+          // a Lightning Pose model if the module found its .json sidecar,
+          // otherwise a detector (NMS compiled in).
+          const uploaded = (hefInfo?.hefs ?? []).filter(h => h.source === "uploaded");
+          const selInfo = uploaded.find(h => h.name === model)?.model;
+          const hailoTask = curated?.task ?? (selInfo?.type === "lp_heatmap" ? "lp_pose" : "detection");
+          const missing = !curated && hefInfo != null && !uploaded.some(h => h.name === model);
+          const labels = (formData?.hailo?.custom_labels ?? []).find(e => e.hef === model)?.labels ?? [];
           return (
           <>
             <div className="form-field">
               <label>Model:</label>
-              <select
-                value={formData?.hailo?.model ?? "yolov8s"}
-                onChange={e => handleChange(["hailo", "model"], e)}>
+              <select value={model} onChange={e => handleChange(["hailo", "model"], e)}>
                 {[...new Set(HAILO_MODELS.map(m => m.category))].map(cat => (
                   <optgroup key={cat} label={cat}>
                     {HAILO_MODELS.filter(m => m.category === cat).map(m => (
@@ -1116,11 +1479,66 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                     ))}
                   </optgroup>
                 ))}
+                {(uploaded.length > 0 || (!curated && hefInfo == null)) && (
+                  <optgroup label="Uploaded">
+                    {uploaded.map(h => (
+                      <option key={h.name} value={h.name}>
+                        {h.name} ({(h.size_bytes / 1048576).toFixed(1)} MB)
+                      </option>
+                    ))}
+                    {!curated && hefInfo == null && <option value={model}>{model}</option>}
+                  </optgroup>
+                )}
+                {missing && <option value={model}>{model} (not on this module)</option>}
               </select>
             </div>
+            <HefUploadControls upload={hefUpload} inputRef={hefInputRef} onFile={handleHefFile}
+              doneText="Uploaded and selected. Name its classes below (or load its model info for a Lightning Pose model), then Save to start using it." />
+            {!curated && !missing && (
+              <>
+                <HefModelInfo info={selInfo} status={hefMetaStatus}
+                  onLoad={() => hefMetaInputRef.current?.click()}
+                  onRemove={() => removeHefMeta(model)} />
+                <input ref={hefMetaInputRef} type="file" accept=".json,application/json"
+                  style={{ display: "none" }}
+                  onChange={e => { handleHefMetaFile(e.target.files[0], model); e.target.value = ""; }} />
+              </>
+            )}
+            {!curated && hailoTask !== "lp_pose" && (
+              <HefClassNames labels={labels} onChange={l => setHefLabels(model, l)} />
+            )}
+            {uploaded.length > 0 && (
+              <div className="form-field hef-uploads">
+                <label>Uploaded models:</label>
+                <div className="hef-uploads__list">
+                  {uploaded.map(h => {
+                    // The module refuses to delete the model it's configured
+                    // to run (hefInfo.current is the saved hailo.model).
+                    const inUse = h.name === (hefInfo?.current ?? "");
+                    return (
+                      <div key={h.name} className="hef-uploads__row">
+                        <span className="hef-uploads__name" title={h.name}>{h.name}</span>
+                        {inUse ? (
+                          <span className="hef-uploads__in-use">
+                            in use: choose and save another model to delete it
+                          </span>
+                        ) : (
+                          <button type="button" className="copy-btn"
+                            onClick={() => deleteHef(h.name)}>
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {hailoTask !== "depth" && (
               <div className="form-field">
-                <label>Confidence threshold:</label>
+                <label title={hailoTask === "lp_pose" ? "Keypoints below this confidence aren't drawn on the preview. The CSV always gets every value." : undefined}>
+                  {hailoTask === "lp_pose" ? "Overlay confidence threshold:" : "Confidence threshold:"}
+                </label>
                 <input type="number" min="0.05" max="0.95" step="0.05"
                   value={formData?.hailo?.threshold ?? 0.4}
                   onChange={e => handleChange(["hailo", "threshold"], e)} />
@@ -1142,18 +1560,55 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                   onChange={e => handleChange(["hailo", "max_detections"], e)} />
               </div>
             )}
-            <div className="form-field">
-              <label>Run inference every N frames:</label>
-              <input type="number" min="1" max="10" step="1"
-                value={formData?.hailo?.infer_every_n ?? 2}
-                onChange={e => handleChange(["hailo", "infer_every_n"], e)} />
-            </div>
+            {hailoTask === "lp_pose" ? (
+              <>
+                <div className="form-field">
+                  <label title="1 = every recorded frame. Frames in between get empty keypoint columns in the CSV, never the previous result.">
+                    Run the pose model every N frames:
+                  </label>
+                  <input type="number" min="1" max="10" step="1"
+                    value={formData?.hailo?.lp_infer_every_n ?? 1}
+                    onChange={e => handleChange(["hailo", "lp_infer_every_n"], e)} />
+                </div>
+                <div className="form-field">
+                  <label title="Exact reproduces Lightning Pose's soft-argmax over the whole heatmap (about 10 ms a frame for a 256×256 input on a Pi 5, 65 ms at 512×896). Windowed only looks around each peak: about 2-6 ms, within 0.01 px of exact wherever confidence is 0.3 or more.">
+                    Keypoint decode:
+                  </label>
+                  <select value={formData?.hailo?.lp_decode ?? "exact"}
+                    onChange={e => handleChange(["hailo", "lp_decode"], e)}>
+                    <option value="exact">Exact (as Lightning Pose)</option>
+                    <option value="windowed">Windowed (faster)</option>
+                  </select>
+                </div>
+              </>
+            ) : (
+              <div className="form-field">
+                <label>Run inference every N frames:</label>
+                <input type="number" min="1" max="10" step="1"
+                  value={formData?.hailo?.infer_every_n ?? 2}
+                  onChange={e => handleChange(["hailo", "infer_every_n"], e)} />
+              </div>
+            )}
             <div className="sensor-mode-info sensor-mode-info--muted">
-              Live inference overlay on the preview stream only - the recorded
-              video is unaffected. HEFs (Hailo-8 vs 8L auto-detected) are fetched
-              at module setup; switching model reloads on the device and takes a
-              few seconds. No Hailo device / missing HEF → still records, overlay
-              shows why.
+              {hailoTask === "lp_pose" ? (
+                <>Lightning Pose: every frame (or every Nth) goes to the model and its
+                keypoints are written to the recording's timestamp CSV
+                (kp_&lt;name&gt;_x/_y/_conf, in recorded-video pixels) on the row of
+                the frame they came from. The overlay is on the preview only. If
+                the model can't load, or the preview and recorded streams differ
+                in shape, the module reports not ready. Built with
+                tools/convert_lp_pose_to_hailo.py: upload the .hef, then load its
+                .json here.</>
+              ) : (
+                <>Live inference overlay on the preview stream only - the recorded
+                video is unaffected. HEFs (Hailo-8 vs 8L auto-detected) are fetched
+                at module setup; switching model reloads on the device and takes a
+                few seconds. No Hailo device / missing HEF → still records, overlay
+                shows why. An uploaded .hef is a detection model with NMS compiled
+                in (as tools/convert_to_hailo.py builds them) unless you load
+                Lightning Pose model info for it, for this module's chip (Hailo-8
+                or 8L).</>
+              )}
               {hailoTask === "depth" && (
                 <> Depth nets output one relative-depth map - there are no
                 boxes, instances or confidence, so only the frame-skip applies.</>
@@ -1162,6 +1617,301 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
           </>
           );
         })()}
+
+        {/* APA MASK */}
+        {activeTab === "mask" && (
+          <>
+            <div className="sensor-mode-info sensor-mode-info--muted">
+              The arena circle. Tracking only looks inside it, and the shock
+              zone is drawn relative to it.
+            </div>
+            <div className="form-field">
+              <label>Radius: {Number(mask.mask_radius ?? 0.65).toFixed(2)}</label>
+              <input type="range" min="0.1" max="1" step="0.01"
+                value={mask.mask_radius ?? 0.65} className="brightness-slider"
+                onChange={e => handleChange(["mask", "mask_radius"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Center X offset (px):</label>
+              <input type="number" step="1"
+                value={mask.mask_center_x_offset ?? 0}
+                onChange={e => handleChange(["mask", "mask_center_x_offset"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Center Y offset (px):</label>
+              <input type="number" step="1"
+                value={mask.mask_center_y_offset ?? 0}
+                onChange={e => handleChange(["mask", "mask_center_y_offset"], e)} />
+            </div>
+            <div className="config-section-divider" />
+            <div className="form-field">
+              <label>Show on livestream:</label>
+              <input type="checkbox"
+                checked={mask.mask_display ?? true}
+                onChange={e => handleChange(["mask", "mask_display"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Save to recording:</label>
+              <input type="checkbox"
+                checked={mask.mask_record ?? true}
+                onChange={e => handleChange(["mask", "mask_record"], e)} />
+            </div>
+            <div className="sensor-mode-info sensor-mode-info--muted">
+              Blacks out everything outside the circle.
+            </div>
+          </>
+        )}
+
+        {/* APA SHOCK ZONE + TRACKING */}
+        {activeTab === "shock_zone" && (
+          <>
+            <div className="sensor-mode-info sensor-mode-info--muted">
+              Shocks are delivered from the APA page. The zone and tracking mark
+              when the animal is in the zone: the in_zone column of the
+              per-frame CSV, and zone entered/exited events.
+            </div>
+            <div className="form-field">
+              <label>Start angle (°):</label>
+              <input type="number" min="0" max="360" step="1"
+                value={shockZone.shock_zone_start_angle_deg ?? 180}
+                onChange={e => handleChange(["shock_zone", "shock_zone_start_angle_deg"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Span (°):</label>
+              <input type="number" min="1" max="360" step="1"
+                value={shockZone.shock_zone_angle_span_deg ?? 60}
+                onChange={e => handleChange(["shock_zone", "shock_zone_angle_span_deg"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Inner offset: {Number(shockZone.shock_zone_inner_offset ?? 0.3).toFixed(2)}</label>
+              <input type="range" min="0" max="0.99" step="0.01"
+                value={shockZone.shock_zone_inner_offset ?? 0.3} className="brightness-slider"
+                onChange={e => handleChange(["shock_zone", "shock_zone_inner_offset"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Colour:</label>
+              <input type="color" value={rgbToHex(shockZone.shock_zone_color)}
+                onChange={e => handleShockZoneColor(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Line thickness (px):</label>
+              <input type="number" min="1" max="20" step="1"
+                value={shockZone.shock_zone_line_thickness ?? 3}
+                onChange={e => handleChange(["shock_zone", "shock_zone_line_thickness"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Show on livestream:</label>
+              <input type="checkbox"
+                checked={shockZone.shock_zone_display ?? true}
+                onChange={e => handleChange(["shock_zone", "shock_zone_display"], e)} />
+            </div>
+            <div className="form-field">
+              <label>Save to recording:</label>
+              <input type="checkbox"
+                checked={shockZone.shock_zone_record ?? false}
+                onChange={e => handleChange(["shock_zone", "shock_zone_record"], e)} />
+            </div>
+
+            <div className="config-section-divider" />
+            <div className="sensor-mode-info sensor-mode-info--muted">Tracking</div>
+            <div className="form-field">
+              <label>Method:</label>
+              <select value={trackingMethod} onChange={e => handleTrackingMethod(e.target.value)}>
+                <option value="off">Off</option>
+                <option value="blob">Blob tracker (motion, no model)</option>
+                <option value="hailo" disabled={hefInfo != null && !hefInfo.hailo_present && trackingMethod !== "hailo"}>
+                  Hailo model{hefInfo != null && !hefInfo.hailo_present ? " (no Hailo hardware detected)" : ""}
+                </option>
+              </select>
+            </div>
+            {trackingMethod === "hailo" && hefInfo != null && !hefInfo.hailo_present && (
+              <div className="fov-label fov-cropped">
+                No Hailo accelerator found on this module: tracking won't run.
+              </div>
+            )}
+
+            {trackingMethod === "blob" && (
+              <>
+                <div className="form-field">
+                  <label>Process width (px):</label>
+                  <input type="number" min="64" max="1920" step="16"
+                    value={blobTracker.process_width ?? 256}
+                    onChange={e => handleChange(["blob_tracker", "process_width"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Diff threshold: {Number(blobTracker.thr_hi ?? 5).toFixed(1)}</label>
+                  <input type="range" min="1" max="50" step="0.5"
+                    value={blobTracker.thr_hi ?? 5} className="brightness-slider"
+                    onChange={e => handleChange(["blob_tracker", "thr_hi"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>H gap fill (px):</label>
+                  <input type="number" min="0" max="100" step="1"
+                    value={blobTracker.gap_h_px ?? 15}
+                    onChange={e => handleChange(["blob_tracker", "gap_h_px"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>V gap fill (px):</label>
+                  <input type="number" min="0" max="100" step="1"
+                    value={blobTracker.gap_v_px ?? 15}
+                    onChange={e => handleChange(["blob_tracker", "gap_v_px"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Close kernel (px):</label>
+                  <input type="number" min="0" max="50" step="1"
+                    value={blobTracker.close_px ?? 7}
+                    onChange={e => handleChange(["blob_tracker", "close_px"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Open kernel (px):</label>
+                  <input type="number" min="0" max="50" step="1"
+                    value={blobTracker.open_px ?? 5}
+                    onChange={e => handleChange(["blob_tracker", "open_px"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Min blob area (px²):</label>
+                  <input type="number" min="1" max="10000" step="10"
+                    value={blobTracker.min_area_px ?? 50}
+                    onChange={e => handleChange(["blob_tracker", "min_area_px"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Patience (frames):</label>
+                  <input type="number" min="0" max="120" step="1"
+                    value={blobTracker.patience_frames ?? 10}
+                    onChange={e => handleChange(["blob_tracker", "patience_frames"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Smoothing: {Number(blobTracker.smoothing_alpha ?? 0.3).toFixed(2)}</label>
+                  <input type="range" min="0" max="1" step="0.05"
+                    value={blobTracker.smoothing_alpha ?? 0.3} className="brightness-slider"
+                    onChange={e => handleChange(["blob_tracker", "smoothing_alpha"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Track box size (px):</label>
+                  <input type="number" min="20" max="600" step="10"
+                    value={blobTracker.track_square_size ?? 150}
+                    onChange={e => handleChange(["blob_tracker", "track_square_size"], e)} />
+                </div>
+              </>
+            )}
+
+            {trackingMethod === "hailo" && (() => {
+              const hefs = hefInfo?.hefs ?? [];
+              const current = detection.model_path ?? "";
+              const known = hefs.some(h => h.path === current);
+              return (
+              <>
+                <div className="form-field">
+                  <label>Model:</label>
+                  <select value={current}
+                    onChange={e => handleChange(["object_detection", "model_path"], e)}>
+                    {!known && (
+                      <option value={current}>
+                        {current ? `${current.split("/").pop()} (not on this module)` : "Choose a model…"}
+                      </option>
+                    )}
+                    {["uploaded", "bundled"].map(src => {
+                      const group = hefs.filter(h => h.source === src);
+                      return group.length > 0 && (
+                        <optgroup key={src} label={src === "uploaded" ? "Uploaded" : "On device"}>
+                          {group.map(h => (
+                            <option key={h.path} value={h.path}>
+                              {h.name} ({(h.size_bytes / 1048576).toFixed(1)} MB)
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+                </div>
+                <HefUploadControls upload={hefUpload} inputRef={hefInputRef} onFile={handleHefFile}
+                  doneText="Uploaded and selected. Save to start using it." />
+                <div className="form-field">
+                  <label title="Most HEFs (including ones built with tools/convert_to_hailo.py) have NMS compiled in. Pick raw only for a model that outputs raw YOLOv8 tensors.">
+                    Model output:
+                  </label>
+                  <select value={detection.backend === "hailo_raw" ? "hailo_raw" : "hailo"}
+                    onChange={e => handleChange(["object_detection", "backend"], e)}>
+                    <option value="hailo">Detections (NMS in the model, usual)</option>
+                    <option value="hailo_raw">Raw YOLOv8 tensors</option>
+                  </select>
+                </div>
+                <div className="form-field">
+                  <label>Confidence threshold: {Number(detection.threshold ?? 0.55).toFixed(2)}</label>
+                  <input type="range" min="0.05" max="1" step="0.01"
+                    value={detection.threshold ?? 0.55} className="brightness-slider"
+                    onChange={e => handleChange(["object_detection", "threshold"], e)} />
+                </div>
+              </>
+              );
+            })()}
+
+            {trackingMethod !== "off" && (
+              <>
+                <div className="config-section-divider" />
+                <div className="sensor-mode-info sensor-mode-info--muted">
+                  While recording, each frame's row in the timestamps CSV gets the
+                  tracked centroid (det_cx, det_cy, in pixels), in_zone, det_frame_id
+                  (the frame those were computed on: tracking runs alongside capture
+                  at its own rate, so rows repeat the latest result) and det_conf
+                  (only on the first row of each new result). Tracking is
+                  independent of shocking.
+                </div>
+                <div className="sensor-mode-info sensor-mode-info--muted">
+                  Position filtering: the zone test, CSV and overlay all use the
+                  filtered position.
+                </div>
+                <div className="form-field">
+                  <label title="Weight on the previous position each frame: 0 follows every detection, higher is steadier but lags more.">
+                    Smoothing: {Number(detection.smoothing ?? 0.5).toFixed(2)}
+                  </label>
+                  <input type="range" min="0" max="0.95" step="0.05"
+                    value={detection.smoothing ?? 0.5} className="brightness-slider"
+                    onChange={e => handleChange(["object_detection", "smoothing"], e)} />
+                </div>
+                <div className="form-field">
+                  <label title="A detection further than this (fraction of the frame's short side) from the tracked position is treated as a jump.">
+                    Max jump per frame: {Number(detection.max_jump_frac ?? 0.15).toFixed(2)}
+                  </label>
+                  <input type="range" min="0.02" max="1" step="0.01"
+                    value={detection.max_jump_frac ?? 0.15} className="brightness-slider"
+                    onChange={e => handleChange(["object_detection", "max_jump_frac"], e)} />
+                </div>
+                <div className="form-field">
+                  <label title="A jump is only followed once the far detection has been seen this many frames in a row; shorter false positives are ignored.">
+                    Frames to confirm a jump:
+                  </label>
+                  <input type="number" min="1" max="30" step="1"
+                    value={detection.jump_confirm_frames ?? 3}
+                    onChange={e => handleChange(["object_detection", "jump_confirm_frames"], e)} />
+                </div>
+                <div className="form-field">
+                  <label title="With no accepted detection for this long the position is cleared: the overlay disappears and the CSV position/in_zone go blank.">
+                    Lost after (s):
+                  </label>
+                  <input type="number" min="0.05" max="10" step="0.05"
+                    value={detection.lost_timeout_s ?? 0.5}
+                    onChange={e => handleChange(["object_detection", "lost_timeout_s"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Show tracking on livestream:</label>
+                  <input type="checkbox"
+                    checked={detection.overlay_display ?? true}
+                    onChange={e => handleChange(["object_detection", "overlay_display"], e)} />
+                </div>
+                <div className="form-field">
+                  <label>Save tracking to recording:</label>
+                  <input type="checkbox"
+                    checked={detection.overlay_record ?? false}
+                    onChange={e => handleChange(["object_detection", "overlay_record"], e)} />
+                </div>
+                <div className="sensor-mode-info sensor-mode-info--muted">
+                  The position dot, label and "IN SHOCK ZONE" text.
+                </div>
+              </>
+            )}
+          </>
+        )}
 
         {/* EXPORT */}
         {activeTab === "export" && (

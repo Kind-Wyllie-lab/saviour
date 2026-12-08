@@ -16,12 +16,15 @@ import ConnectionOverlay from "/src/basic/components/ConnectionOverlay/Connectio
 import RecordingStatusWidget from "/src/basic/components/RecordingStatusWidget/RecordingStatusWidget";
 import useFaultAlerts from "/src/hooks/useFaultAlerts";
 import { LoomStageProvider } from "/src/loom/LoomStageContext";
+import RigCheckBanner from "/src/basic/components/RigCheck/RigCheckBanner";
+import Protocols from "/src/basic/pages/Protocols/Protocols";
 
 document.title = "Loom";
 
 const pages = [
   { label: "Dashboard", path: "/" },
   { label: "Settings",  path: "/settings" },
+  { label: "Protocols", path: "/protocols" },
   { label: "Recording", path: "/recording" },
   { label: "System",    path: "/system" },
   { label: "Storage",    path: "/storage" },
@@ -47,11 +50,13 @@ function App() {
         <Sidebar navItems={pages} />
         <div className="content">
           <RecordingStatusWidget />
+          <RigCheckBanner />
           <div className="content-scroll">
             <Routes>
               <Route path="/"          element={<Dashboard />} />
               <Route path="/settings"  element={<Settings />} />
               <Route path="/recording" element={<LoomRecording />} />
+              <Route path="/protocols" element={<Protocols />} />
               <Route path="/system"    element={<System />} />
               <Route path="/storage"    element={<Storage />} />
             <Route path="/post-process"    element={<PostProcess />} />

@@ -2,9 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import socket from "/src/socket";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
+import useExportQueue from "/src/hooks/useExportQueue";
+import ResolveExportsButton from "../../components/ResolveExportsButton/ResolveExportsButton";
 import MiniAreaChart from "../../components/MiniAreaChart/MiniAreaChart";
 import { triggerDownload } from "../Recording/sessionFormat";
 import "./Storage.css";
+import { formatUtcDate } from "/src/basic/utils/time";
 
 const GiB = 1024 ** 3;
 
@@ -33,6 +36,14 @@ function humanDuration(seconds) {
   return "< 1 hour";
 }
 
+// "53 hours (2.2 days)", "9 hours", "40 minutes" -- hours first, as asked.
+function runwayText(hours) {
+  if (!Number.isFinite(hours) || hours <= 0) return "no time";
+  if (hours < 1) return `${Math.round(hours * 60)} minutes`;
+  const h = Math.round(hours);
+  return hours >= 48 ? `${h} hours (${(hours / 24).toFixed(1)} days)` : `${h} hour${h === 1 ? "" : "s"}`;
+}
+
 function humanMinutes(mins) {
   if (!Number.isFinite(mins) || mins <= 0) return "—";
   return humanDuration(mins * 60) || "< 1 hour";
@@ -48,30 +59,67 @@ function gbPerHour(mbPerMin) {
   return fmt2((mbPerMin * 60) / 1024);
 }
 
-// Least-squares slope of free bytes vs time over the visible window.
-function projectFull(samples) {
-  const pts = samples.filter((s) => s.length >= 3);
-  if (pts.length < 4) return { text: "not enough history", trend: "flat" };
-  const n = pts.length;
-  const t0 = pts[0][0];
-  let sx = 0, sy = 0, sxx = 0, sxy = 0;
-  for (const [t, free] of pts) {
-    const x = t - t0;
-    sx += x; sy += free; sxx += x * x; sxy += x * free;
+function fmtDate(epochS) {
+  return formatUtcDate(epochS, { weekday: true });
+}
+
+// "23 days", "1 day 6 h", "9 hours": the countdown's headline.
+function countdownText(days) {
+  if (days == null) return null;
+  if (days >= 730) return { num: `${Math.floor(days / 365)}+`, unit: "years" };
+  if (days >= 2) return { num: `${Math.floor(days)}`, unit: "days" };
+  const h = Math.max(0, Math.round(days * 24));
+  return { num: `${h}`, unit: h === 1 ? "hour" : "hours" };
+}
+
+/**
+ * GB/day the share has filled at over the last 7 days (fill_forecast from the
+ * controller, which counts only drops in free space so a clean-up doesn't hide
+ * the fill) and a countdown to full at that rate.
+ */
+function FillCountdown({ forecast, minFreePct }) {
+  if (!forecast) return null;
+  if (forecast.state === "insufficient") {
+    return (
+      <div className="storage-countdown storage-countdown--muted">
+        <span className="storage-muted">
+          Fill forecast needs at least 6 hours of free-space history.
+        </span>
+      </div>
+    );
   }
-  const denom = n * sxx - sx * sx;
-  if (denom === 0) return { text: "stable", trend: "flat" };
-  const slope = (n * sxy - sx * sy) / denom; // bytes per second
-  const lastFree = pts[pts.length - 1][1];
-  if (slope >= -1) {
-    return { text: slope > 1 ? "free space increasing" : "stable", trend: "flat" };
+  const basis = `last ${forecast.window_days} day${forecast.window_days === 1 ? "" : "s"}`;
+  if (forecast.state === "not_filling") {
+    return (
+      <div className="storage-countdown storage-countdown--muted">
+        <span className="storage-countdown__rate">{fmt2(forecast.gb_per_day)} GB/day</span>
+        <span className="storage-muted">Not filling over the {basis}.</span>
+      </div>
+    );
   }
-  const secsToZero = lastFree / -slope;
-  const dur = humanDuration(secsToZero);
-  return {
-    text: dur ? `full in ${dur} at current rate` : "filling",
-    trend: secsToZero < 3 * 86400 ? "danger" : "warn",
-  };
+  // Tone from when new sessions get blocked, the date that matters in practice.
+  const critical = forecast.days_to_min ?? forecast.days_to_full;
+  const tone = critical < 3 ? "danger" : critical < 14 ? "warn" : "ok";
+  const full = countdownText(forecast.days_to_full);
+  return (
+    <div className={`storage-countdown storage-countdown--${tone}`}>
+      <span className="storage-countdown__rate">
+        {fmt2(forecast.gb_per_day)} GB/day
+        <span className="storage-muted"> · {basis}</span>
+      </span>
+      <span className="storage-countdown__big">
+        <span className="storage-countdown__num">{full.num}</span> {full.unit} until full
+      </span>
+      <span className="storage-countdown__date">{fmtDate(forecast.full_at)}</span>
+      {forecast.min_at != null && (
+        <span className="storage-countdown__floor">
+          {forecast.days_to_min <= 0
+            ? `Already below the ${minFreePct}% minimum: new sessions are blocked.`
+            : `New sessions blocked from ${fmtDate(forecast.min_at)} (below ${minFreePct}% free).`}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function StatusPill({ status }) {
@@ -100,6 +148,7 @@ function CapacityBar({ usedPct, warnAt, dangerAt }) {
 
 export default function Storage() {
   const loggedIn = useIsLoggedIn();
+  const exportQueue = useExportQueue();
   const [overview, setOverview] = useState(null);
   const [history, setHistory] = useState([]);
   const [rateHistory, setRateHistory] = useState([]);
@@ -150,7 +199,7 @@ export default function Storage() {
       .map(([t, free, total]) => ({ t, v: (free / total) * 100 })),
     [history]
   );
-  const projection = useMemo(() => projectFull(history), [history]);
+  const forecast = overview?.fill_forecast;
 
   const rateSeries = useMemo(
     () => rateHistory
@@ -159,7 +208,30 @@ export default function Storage() {
     [rateHistory]
   );
 
+  // Over the selected range: peak, and average over samples where
+  // something was recording (idle samples are 0 and would drag it down).
+  const rateStats = useMemo(() => {
+    if (rateSeries.length < 2) return null;
+    const busy = rateSeries.filter((p) => p.v > 0);
+    return {
+      peak: Math.max(...rateSeries.map((p) => p.v)),
+      avg: busy.length ? busy.reduce((n, p) => n + p.v, 0) / busy.length : null,
+      busyFrac: busy.length / rateSeries.length,
+    };
+  }, [rateSeries]);
+
   const usedPct = nas.free_pct != null ? 100 - nas.free_pct : null;
+
+  // Pending counts are the controller's per-session tallies; the export
+  // queue says what's actually moving. A count with nothing moving is a
+  // stale, never-confirmed export, not work in progress.
+  const sessionsMoving = new Set(
+    [...(exportQueue?.active || []), ...(exportQueue?.queued || []),
+      ...(exportQueue?.rerun || [])].map((e) => e.session));
+  const exportingNow = (exportQueue?.active?.length || 0) + (exportQueue?.queued?.length || 0);
+  const unconfirmed = exports.sessions
+    .filter((x) => !sessionsMoving.has(x.session_name))
+    .reduce((n, x) => n + (x.pending || 0), 0);
 
   const downloadCsv = () => {
     const q = range.hours ? `?hours=${range.hours}` : "?hours=all";
@@ -174,6 +246,16 @@ export default function Storage() {
   return (
     <div className="storage-page">
       <div className="storage-header">
+        <div className="storage-range" role="group" aria-label="History range">
+          <span className="storage-muted">History</span>
+          {RANGES.map((r, i) => (
+            <button
+              key={r.label}
+              className={`storage-range__btn ${i === rangeIdx ? "is-active" : ""}`}
+              onClick={() => setRangeIdx(i)}
+            >{r.label}</button>
+          ))}
+        </div>
         <button className="refresh-btn" onClick={() => {
           socket.emit("get_storage_overview");
           requestHistory(range.hours);
@@ -191,6 +273,7 @@ export default function Storage() {
               <StatusPill status={nas.status || "unknown"} />
             </div>
             <div className="storage-dest">
+              {nas.kind === "local" && <strong>Controller share</strong>}
               <code>{nas.destination || "—"}</code>
               <span className="storage-muted">checked {timeAgo(nas.checked_at)}</span>
             </div>
@@ -203,6 +286,13 @@ export default function Storage() {
                     {nas.free_pct}% of {nas.total_gb?.toLocaleString()} GB
                   </span>
                 </div>
+                {dataRate.est_share_runway_hours != null && (
+                  <div className="storage-dest__runway">
+                    ≈ {runwayText(dataRate.est_share_runway_hours)} of recording if all
+                    {" "}{dataRate.fleet_est_module_count} module
+                    {dataRate.fleet_est_module_count === 1 ? "" : "s"} record
+                  </div>
+                )}
                 <CapacityBar
                   usedPct={usedPct}
                   warnAt={100 - (nas.warn_free_pct ?? 15)}
@@ -211,11 +301,12 @@ export default function Storage() {
                 <div className="storage-thresholds storage-muted">
                   warn at {nas.warn_free_pct}% free · block new sessions below {nas.min_free_pct}%
                 </div>
+                <FillCountdown forecast={forecast} minFreePct={nas.min_free_pct ?? 5} />
               </>
             ) : (
               <p className="storage-muted">
-                {nas.status === "unconfigured"
-                  ? "No external share configured — modules export to the controller's local share."
+                {nas.status === "unknown" || !nas.checked_at
+                  ? "Measuring… (first check runs shortly after the controller starts)"
                   : "Free space unavailable."}
               </p>
             )}
@@ -229,30 +320,26 @@ export default function Storage() {
           <section className="storage-card">
             <div className="storage-card__head">
               <h2>Free space over time</h2>
-              <div className="storage-range">
-                {RANGES.map((r, i) => (
-                  <button
-                    key={r.label}
-                    className={`storage-range__btn ${i === rangeIdx ? "is-active" : ""}`}
-                    onClick={() => setRangeIdx(i)}
-                  >{r.label}</button>
-                ))}
-              </div>
+              <span className="storage-muted">{range.label}</span>
             </div>
 
             <MiniAreaChart
               data={pctSeries}
               unit="%"
               yMin={0}
+              emptyText={`No samples in the last ${range.label} yet (one every 5 min)`}
               thresholds={[
                 nas.min_free_pct != null && { v: nas.min_free_pct, label: `min ${nas.min_free_pct}%`, kind: "danger" },
                 nas.warn_free_pct != null && { v: nas.warn_free_pct, label: `warn ${nas.warn_free_pct}%`, kind: "warn" },
               ].filter(Boolean)}
             />
 
-            <div className={`storage-projection storage-projection--${projection.trend}`}>
-              {projection.text}
-            </div>
+            {forecast?.state === "filling" && (
+              <div className="storage-projection storage-projection--flat">
+                Filling at {fmt2(forecast.gb_per_day)} GB/day (last{" "}
+                {forecast.window_days} days, whatever range is shown)
+              </div>
+            )}
             <button className="refresh-btn" onClick={downloadCsv}>Download CSV</button>
           </section>
 
@@ -260,74 +347,72 @@ export default function Storage() {
           <section className="storage-card">
             <div className="storage-card__head">
               <h2>Recording data rate</h2>
-              <div className="storage-range">
-                {RANGES.map((r, i) => (
-                  <button
-                    key={r.label}
-                    className={`storage-range__btn ${i === rangeIdx ? "is-active" : ""}`}
-                    onClick={() => setRangeIdx(i)}
-                  >{r.label}</button>
-                ))}
-              </div>
+              <span className="storage-muted">{range.label}</span>
             </div>
-            {dataRate.recording_module_count > 0 ? (
-              <>
-                <div className="storage-bignum">
-                  {fmt2(dataRate.recording_mb_per_min)} MB/min
-                  <span className="storage-bignum__sub">
-                    now · {dataRate.recording_module_count} module
-                    {dataRate.recording_module_count === 1 ? "" : "s"} recording ·
-                    {" "}{gbPerHour(dataRate.recording_mb_per_min)} GB/hour
-                  </span>
-                </div>
-                {dataRate.fleet_est_mb_per_min > 0 && (
-                  <div className="storage-muted storage-datarate__flatout">
-                    Fleet flat out: ~{fmt2(dataRate.fleet_est_mb_per_min)} MB/min
-                    {" "}(~{gbPerHour(dataRate.fleet_est_mb_per_min)} GB/hour)
-                    {" "}across {dataRate.fleet_est_module_count} recording-capable
-                    {" "}module{dataRate.fleet_est_module_count === 1 ? "" : "s"}
-                  </div>
+            {/* Measured now, and the ceiling if every module recorded at once:
+                the second is what sizes the share for a full rig. */}
+            <div className="storage-rate-pair">
+              <div className="storage-rate">
+                <span className="storage-rate__lbl">Now</span>
+                {dataRate.recording_module_count > 0 ? (
+                  <>
+                    <span className="storage-rate__num">{fmt2(dataRate.recording_mb_per_min)} MB/min</span>
+                    <span className="storage-rate__sub">
+                      {gbPerHour(dataRate.recording_mb_per_min)} GB/hour ·{" "}
+                      {dataRate.recording_module_count} module
+                      {dataRate.recording_module_count === 1 ? "" : "s"} recording
+                    </span>
+                    {dataRate.share_runway_hours != null && (
+                      <span className={`storage-rate__runway storage-projection--${
+                        dataRate.share_runway_hours < 72 ? "danger"
+                          : dataRate.share_runway_hours < 168 ? "warn" : "flat"}`}>
+                        share lasts {humanDuration(dataRate.share_runway_hours * 3600)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="storage-rate__num storage-rate__num--quiet">Not recording</span>
                 )}
-                <div className={`storage-projection storage-projection--${
-                  dataRate.share_runway_hours == null ? "flat"
-                    : dataRate.share_runway_hours < 72 ? "danger"
-                    : dataRate.share_runway_hours < 168 ? "warn" : "flat"}`}>
-                  {dataRate.share_runway_hours == null
-                    ? "share free space unknown"
-                    : `share holds ${humanDuration(dataRate.share_runway_hours * 3600)} at this rate`}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="storage-bignum">
-                  ~{fmt2(dataRate.fleet_est_mb_per_min)} MB/min
-                  <span className="storage-bignum__sub">
-                    expected fleet total, flat out ·
-                    {" "}{dataRate.fleet_est_module_count || 0} recording-capable
-                    {" "}module{dataRate.fleet_est_module_count === 1 ? "" : "s"} ·
-                    {" "}~{gbPerHour(dataRate.fleet_est_mb_per_min)} GB/hour
+              </div>
+              {dataRate.fleet_est_mb_per_min > 0 && (
+                <div className="storage-rate">
+                  <span className="storage-rate__lbl">
+                    All {dataRate.fleet_est_module_count} module
+                    {dataRate.fleet_est_module_count === 1 ? "" : "s"} recording
                   </span>
+                  <span className="storage-rate__num">~{fmt2(dataRate.fleet_est_mb_per_min)} MB/min</span>
+                  <span className="storage-rate__sub">
+                    ~{gbPerHour(dataRate.fleet_est_mb_per_min)} GB/hour · from each module&apos;s config
+                  </span>
+                  {dataRate.est_share_runway_hours != null && (
+                    <span className={`storage-rate__runway storage-projection--${
+                      dataRate.est_share_runway_hours < 72 ? "danger"
+                        : dataRate.est_share_runway_hours < 168 ? "warn" : "flat"}`}>
+                      share lasts {humanDuration(dataRate.est_share_runway_hours * 3600)}
+                    </span>
+                  )}
                 </div>
-                <div className={`storage-projection storage-projection--${
-                  dataRate.est_share_runway_hours == null ? "flat"
-                    : dataRate.est_share_runway_hours < 72 ? "danger"
-                    : dataRate.est_share_runway_hours < 168 ? "warn" : "flat"}`}>
-                  {dataRate.est_share_runway_hours == null
-                    ? "nothing recording — estimated from each module's config"
-                    : `share would hold ${humanDuration(dataRate.est_share_runway_hours * 3600)} `
-                      + `if every module recorded at once`}
-                </div>
-                <p className="storage-muted">
-                  Estimated from each module's config (a worst-case ceiling);
-                  the measured rate replaces it once recording starts.
-                </p>
-              </>
+              )}
+            </div>
+
+            <MiniAreaChart
+              data={rateSeries}
+              unit=" MB/min"
+              yMin={0}
+              emptyText={`No samples in the last ${range.label} yet (one every 5 min)`}
+            />
+            {rateStats && (
+              <div className="storage-muted">
+                Last {range.label}: peak {fmt2(rateStats.peak)} MB/min
+                {rateStats.avg != null && (
+                  <> · {fmt2(rateStats.avg)} MB/min average while recording</>
+                )}
+                {" "}· recording in {Math.round(rateStats.busyFrac * 100)}% of samples
+              </div>
             )}
+
             {rateSeries.length > 1 && (
-              <>
-                <MiniAreaChart data={rateSeries} unit=" MB/min" yMin={0} />
-                <button className="refresh-btn" onClick={downloadRateCsv}>Download CSV</button>
-              </>
+              <button className="refresh-btn" onClick={downloadRateCsv}>Download CSV</button>
             )}
           </section>
 
@@ -336,8 +421,12 @@ export default function Storage() {
             <div className="storage-card__head"><h2>Export backlog</h2></div>
             <div className="storage-stat-row">
               <div className="storage-stat">
-                <span className="storage-stat__num">{exports.pending}</span>
-                <span className="storage-stat__lbl">pending</span>
+                <span className="storage-stat__num">{exportingNow}</span>
+                <span className="storage-stat__lbl">exporting now</span>
+              </div>
+              <div className={`storage-stat ${unconfirmed ? "storage-stat--warn" : ""}`}>
+                <span className="storage-stat__num">{unconfirmed}</span>
+                <span className="storage-stat__lbl">not confirmed</span>
               </div>
               <div className={`storage-stat ${exports.failed ? "storage-stat--bad" : ""}`}>
                 <span className="storage-stat__num">{exports.failed}</span>
@@ -349,27 +438,46 @@ export default function Storage() {
               <p className="storage-muted">All exports up to date.</p>
             ) : (
               <ul className="storage-session-list">
-                {exports.sessions.map((s) => (
-                  <li key={s.session_name}>
-                    <div className="storage-session-list__row">
-                      <span className="storage-session-list__name" title={s.session_name}>
-                        {s.session_name}
-                      </span>
-                      <span className="storage-muted">
-                        {s.pending > 0 && `${s.pending} pending`}
-                        {s.pending > 0 && s.failed > 0 && ", "}
-                        {s.failed > 0 && <span className="storage-bad">{s.failed} failed</span>}
-                      </span>
-                    </div>
-                    {loggedIn && s.failed > 0 && (
-                      <button
-                        className="storage-link storage-link--btn"
-                        onClick={() => socket.emit("retry_failed_exports", { session_name: s.session_name })}
-                      >Retry failed</button>
-                    )}
-                  </li>
-                ))}
+                {exports.sessions.map((s) => {
+                  const moving = sessionsMoving.has(s.session_name);
+                  return (
+                    <li key={s.session_name}>
+                      <div className="storage-session-list__row">
+                        <Link
+                          className="storage-session-list__name"
+                          title={s.session_name}
+                          to={`/recording/sessions/${encodeURIComponent(s.session_name)}`}
+                        >
+                          {s.session_name}
+                        </Link>
+                        <span className="storage-muted">
+                          {s.pending > 0 && (moving
+                            ? `${s.pending} exporting`
+                            : `${s.pending} not confirmed, nothing exporting`)}
+                          {s.pending > 0 && s.failed > 0 && ", "}
+                          {s.failed > 0 && <span className="storage-bad">{s.failed} failed</span>}
+                        </span>
+                      </div>
+                      {loggedIn && s.failed > 0 && (
+                        <button
+                          className="storage-link storage-link--btn"
+                          onClick={() => socket.emit("retry_failed_exports", { session_name: s.session_name })}
+                        >Retry failed</button>
+                      )}
+                      {s.pending > 0 && !moving && s.state === "stopped" && (
+                        <ResolveExportsButton sessionName={s.session_name} count={s.pending} />
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
+            )}
+            {unconfirmed > 0 && (
+              <p className="storage-muted">
+                &quot;Not confirmed&quot; means the controller never heard an export finish and
+                nothing is exporting for that session now (e.g. a module rebooted mid-export).
+                Check its files on the share, then mark it resolved.
+              </p>
             )}
           </section>
 

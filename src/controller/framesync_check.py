@@ -53,7 +53,9 @@ MAX_QUEUE = 8
 # Every value is overridable via config.recording.<key>; web._framesync_thresholds
 # overlays the config on top of this dict.
 DEFAULT_THRESHOLDS: dict = {
-    # PTP offset (all sessions). The green line reuses recording.ptp_start_gate_us.
+    # PTP offset (all sessions): p95 at or above ptp_gate_us is amber, at or
+    # above ptp_amber_us red. Separate from recording.ptp_start_gate_us (the
+    # start gate), though both default to 50 µs.
     "ptp_gate_us": 50.0,
     "ptp_amber_us": 250.0,
     # Inter-camera framesync jitter, after phase + drift removal (server/client only).
@@ -771,6 +773,12 @@ def check_session(session_dir: str, *, thresholds: dict | None = None,
         for k in ("ptp4l_p95_ns", "phc2sys_p95_ns", "inter_camera_p95_us",
                   "detrended_p95_us", "drift_us_per_sec", "max_dropped_frac")
     }
+    modes = {dv.get("sync_mode") for dv in day_verdicts.values()
+             if dv.get("status") not in ("skipped", "error")}
+    v["sync_mode"] = (modes.pop() if len(modes) == 1
+                      else "mixed" if modes else "none")
+    v["phase_lock_evaluated"] = any(
+        dv.get("phase_lock_evaluated") for dv in day_verdicts.values())
     v["counts"] = {
         "days": len(days),
         "green_days": sum(1 for dv in day_verdicts.values() if dv["status"] == "green"),
@@ -795,6 +803,8 @@ def slim(verdict: dict) -> dict:
         "counts": verdict.get("counts") or {},
         "report_rel": verdict.get("report_rel"),
     }
+    if verdict.get("summary"):
+        out["summary"] = verdict["summary"]
     if "days" in verdict:
         out["days"] = {d: dv.get("status") for d, dv in verdict["days"].items()}
     return out
@@ -1026,6 +1036,7 @@ class SyncCheckWorker:
             )
             rr = self._write(os.path.join(session_dir, day), dv)
             dv["report_rel"] = rr
+            dv["summary"] = self._summarise(session_dir, dv, day)
             job.verdict_status = dv["status"]
             job.report_rel = rr
             self._on_result(name, "day", day, slim(dv), rr)
@@ -1039,9 +1050,26 @@ class SyncCheckWorker:
             dv["report_rel"] = self._write(os.path.join(session_dir, day), dv)
         rr = self._write(session_dir, full)
         full["report_rel"] = rr
+        full["summary"] = self._summarise(session_dir, full, None)
         job.verdict_status = full["status"]
         job.report_rel = rr
         self._on_result(name, "session", None, slim(full), rr)
+
+    def _summarise(self, session_dir: str, verdict: dict,
+                   date_dir: str | None) -> str | None:
+        """Write session_summary.txt beside the report; returns the text
+        (stored on the session) or None. Never fails the check."""
+        from src.controller import session_summary
+        try:
+            text = session_summary.build_summary(session_dir, verdict,
+                                                 date_dir=date_dir)
+        except Exception:  # noqa: BLE001 -- the verdict matters more than its summary
+            if self._log:
+                self._log.exception("session summary failed for %s", session_dir)
+            return None
+        session_summary.write_summary(
+            os.path.join(session_dir, date_dir) if date_dir else session_dir, text)
+        return text
 
     def _write(self, dir_path: str, verdict: dict) -> str | None:
         path = write_report(dir_path, verdict)

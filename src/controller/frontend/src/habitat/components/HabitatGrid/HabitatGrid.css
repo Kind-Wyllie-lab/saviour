@@ -1,0 +1,85 @@
+.habitat-map {
+    width: 100%;
+    max-width: 560px;
+    height: auto;
+    display: block;
+    user-select: none;
+}
+
+.habitat-map-box {
+    fill: color-mix(in srgb, var(--text-color) 4%, transparent);
+    stroke: color-mix(in srgb, var(--text-color) 55%, transparent);
+    stroke-width: 2;
+}
+
+.habitat-map-box-label {
+    fill: var(--text-color);
+    opacity: 0.45;
+    font-size: 22px;
+    font-weight: 600;
+    text-anchor: middle;
+    dominant-baseline: central;
+}
+
+.habitat-map-gate-dot {
+    stroke-width: 2;
+    transition: r 0.15s;
+}
+
+.habitat-map-gate--clickable { cursor: pointer; }
+.habitat-map-gate--clickable:hover .habitat-map-gate-dot { r: 9; }
+
+.habitat-map-gate--mapped .habitat-map-gate-dot {
+    fill: var(--success-color, #2e9e5b);
+    stroke: var(--success-color, #2e9e5b);
+}
+
+/* Fitted but nothing mapped yet: hollow, warning outline. */
+.habitat-map-gate--unmapped .habitat-map-gate-dot {
+    fill: var(--card-bg-color);
+    stroke: var(--warning-color, #d9822b);
+}
+
+.habitat-map-gate--closed .habitat-map-gate-dot {
+    fill: color-mix(in srgb, var(--text-color) 45%, transparent);
+    stroke: color-mix(in srgb, var(--text-color) 45%, transparent);
+}
+
+.habitat-map-gate--not_fitted .habitat-map-gate-dot,
+.habitat-map-gate--unfitted .habitat-map-gate-dot {
+    fill: transparent;
+    stroke: color-mix(in srgb, var(--text-color) 30%, transparent);
+    stroke-dasharray: 3 3;
+}
+
+.habitat-map-gate--faulty .habitat-map-gate-dot {
+    fill: var(--error-color, #e74c3c);
+    stroke: var(--error-color, #e74c3c);
+}
+
+.habitat-map-gate--selected .habitat-map-gate-dot {
+    stroke: var(--accent-color);
+    stroke-width: 4;
+}
+
+.habitat-map-gate-ring {
+    fill: none;
+    stroke: var(--accent-color);
+    stroke-width: 3;
+    animation: habitat-map-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes habitat-map-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.25; }
+}
+
+.habitat-map-gate--flash .habitat-map-gate-dot {
+    fill: var(--accent-color);
+    stroke: var(--accent-color);
+    r: 11;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .habitat-map-gate-ring { animation: none; }
+}

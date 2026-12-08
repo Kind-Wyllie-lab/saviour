@@ -1,16 +1,12 @@
 import { useState, useEffect } from "react";
+import { parseStamp } from "/src/basic/utils/time";
 
 // Small display components used by both SessionList (compact rows) and
 // SessionDetailPage (full detail). Split from sessionFormat.js because
 // react-refresh/only-export-components requires a file to export either
 // components or plain values, not a mix of both.
 
-function parseTimestamp(str) {
-  if (!str) return null;
-  const m = str.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
-  if (!m) return null;
-  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
-}
+const parseTimestamp = parseStamp;
 
 function formatElapsed(totalSeconds) {
   const h = Math.floor(totalSeconds / 3600);
@@ -21,7 +17,8 @@ function formatElapsed(totalSeconds) {
   return h > 0 ? `${h}h ${mm}m ${ss}s` : `${mm}m ${ss}s`;
 }
 
-// Live-ticking "how long has this been recording" -- e.g. for a compact
+// Live-ticking "how long has this been recording" (startTime: a stamp or
+// epoch seconds, e.g. recording_start_at) -- e.g. for a compact
 // session row's summary line when there's no timed_stop_at to count down
 // to instead.
 export function Elapsed({ startTime }) {

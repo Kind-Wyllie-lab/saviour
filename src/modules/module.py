@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 load_dotenv()
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 import datetime
+import json
 import logging
 import subprocess
 import threading
@@ -30,6 +31,8 @@ INSTALL_DIR = "/usr/local/src/saviour"
 MEND_REBOOT_REQUIRED_EXIT = 10
 # Transient unit name for a detached run_mend (see Module.run_mend).
 MEND_UNIT = "saviour-mend"
+RETYPE_UNIT = "saviour-retype"
+SAVIOUR_CONFIG = "/usr/local/bin/saviour-config"
 
 # Check if running under systemd
 is_systemd = os.environ.get('INVOCATION_ID') is not None
@@ -60,7 +63,8 @@ from src.modules.health import Health
 from src.modules.network import Network
 from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
-from src.shared import sd_watchdog
+from src.shared import sd_watchdog, timestamps
+from src.shared.dep_check import missing_dependencies
 from src.shared.zip_extract import extract_preserving_permissions
 
 _SENSITIVE_KEY_FRAGMENTS = {"password", "credential", "secret", "token"}
@@ -103,6 +107,27 @@ def check(name=None):
         func._cmd_name = name or func.__name__
         return func
     return decorator
+
+
+CONTROLLER_IP_FILE = "/var/lib/saviour/controller_ip"
+# Waits before each on-connect SSH settings sync attempt (_sync_ssh_access_soon).
+SSH_SYNC_DELAYS_S = (3, 15, 60)
+
+
+def _remember_controller_ip(ip: str, logger=None) -> None:
+    """Record the controller's address for `saviour-config --apply-ssh`, which
+    fetches the SSH CA from it (a shell script can't do the mDNS lookup the
+    service does). Best-effort: a failure only means mend falls back to
+    10.0.0.1."""
+    try:
+        os.makedirs(os.path.dirname(CONTROLLER_IP_FILE), exist_ok=True)
+        tmp = CONTROLLER_IP_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(f"{ip}\n")
+        os.replace(tmp, CONTROLLER_IP_FILE)
+    except OSError as e:
+        if logger:
+            logger.debug(f"could not record controller IP: {e}")
 
 
 class Module(ABC):
@@ -167,6 +192,9 @@ class Module(ABC):
         self.command = Command(config=self.config) # Command object - routes incoming commands
         self.network = Network(self.config, module_id=self.module_id, module_type=self.module_type) # Network object - registers zeroconf service, discovers controller
         self.facade = ModuleFacade(module=self) # API object - provides internal routing between objects e.g. network and recording
+        # Export progress for the controller's session page (files / bytes).
+        self.export.on_progress = lambda p: self.facade.send_status(
+            {"type": "export_progress", **p})
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {
@@ -185,6 +213,7 @@ class Module(ABC):
             "reboot": self.reboot,
             "restart_service": self.restart_service,
             "run_mend": self.run_mend,
+            "apply_ssh_access": self.apply_ssh_access,
             "reset_config": self.reset_config,
             "start_export": self.start_export,
             "set_export_config": self.set_export_config,
@@ -387,16 +416,17 @@ class Module(ABC):
                     f"{INSTALL_DIR}/",
                 ], check=True)
 
-                # pip install is best-effort — modules are offline.
-                pip_result = subprocess.run([
-                    f"{INSTALL_DIR}/env/bin/pip", "install", "-q",
-                    "--no-index",
-                    f"{INSTALL_DIR}/",
-                ])
-                if pip_result.returncode != 0:
+                # Modules are offline, so new deps can't be installed here;
+                # name any the update needs for a manual online install.
+                try:
+                    missing = missing_dependencies(INSTALL_DIR)
+                except Exception as e:
+                    self.logger.warning(f"Dependency check failed: {e}")
+                    missing = []
+                if missing:
                     self.logger.warning(
-                        "pip install --no-index failed; new dependencies (if any) "
-                        "will need a manual install with internet access"
+                        "Update needs Python packages that aren't installed "
+                        f"(install with internet access): {', '.join(missing)}"
                     )
 
                 self.logger.info("Update applied — restarting module service")
@@ -422,6 +452,64 @@ class Module(ABC):
         threading.Thread(target=_do_update, daemon=True, name="saviour-update").start()
         return {"result": "started", "output": "Update download started."}
 
+
+    def apply_ssh_access(self, controller_ip: str = "") -> dict:
+        """Re-fetch the controller's SSH CA public key and revocation list
+        and apply them to sshd (`saviour-config --apply-ssh`), so a new CA or
+        a revoked certificate reaches this module now rather than at its next
+        mend. Sent by the controller's `saviour-config --push-ssh`. Only
+        touches sshd's certificate trust; recording is unaffected."""
+        if controller_ip:
+            _remember_controller_ip(controller_ip, self.logger)
+
+        def _do_apply():
+            ok, output = self._run_apply_ssh()
+            self.communication.send_status({
+                "type": "cmd_ack", "command": "apply_ssh_access",
+                "result": "success" if ok else "error", "output": output,
+            })
+
+        threading.Thread(target=_do_apply, daemon=True, name="ssh-access").start()
+        return {"result": "started", "output": "Fetching SSH CA from the controller."}
+
+    def _run_apply_ssh(self, quiet_failure: bool = False) -> tuple[bool, str]:
+        """`saviour-config --apply-ssh`, one at a time. Returns (ok, output).
+        `quiet_failure` logs a failure at info, for an attempt that will be
+        retried."""
+        lock = self.__dict__.setdefault("_ssh_sync_lock", threading.Lock())
+        with lock:
+            try:
+                result = subprocess.run(
+                    ["sudo", "/usr/local/bin/saviour-config", "--apply-ssh"],
+                    capture_output=True, text=True, timeout=60, check=False)
+            except Exception as e:
+                self.logger.error(f"SSH settings sync failed: {e}")
+                return False, str(e)
+        output = (result.stdout or result.stderr or "").strip()[-500:]
+        ok = result.returncode == 0
+        (self.logger.info if ok or quiet_failure else self.logger.warning)(
+            f"SSH settings: {output}")
+        return ok, output
+
+    def _sync_ssh_access_soon(self) -> None:
+        """On every connection to a controller: fetch its SSH CA and login
+        mode in the background (plans/ssh-certificate-auth.md phase 5). A new
+        module, or one whose controller just set a CA and restarted, is then
+        in step without a push or mend. Idempotent and cheap: no change, no
+        sshd reload.
+
+        Waits and retries: the module's ZMQ link can come up before the
+        controller's web server does (desk fleet 2026-10-16: connected 0.5 s
+        before Flask served), and the settings come from the web server."""
+        def _sync():
+            for i, delay in enumerate(SSH_SYNC_DELAYS_S):
+                time.sleep(delay)
+                ok, _out = self._run_apply_ssh(
+                    quiet_failure=i < len(SSH_SYNC_DELAYS_S) - 1)
+                if ok:
+                    return
+
+        threading.Thread(target=_sync, daemon=True, name="ssh-sync").start()
 
     def run_mend(self, reboot: bool = False) -> dict:
         """Run mend.sh to repair/refresh this device's dependencies, config,
@@ -488,6 +576,103 @@ class Module(ABC):
 
         threading.Thread(target=_do_mend, daemon=True, name="saviour-mend").start()
         return {"result": "started", "output": "mend.sh started"}
+
+
+    def _recording_active(self) -> bool:
+        """True while a session records. `self.is_recording` alone is only
+        set by subclasses that manage it themselves (ttl, rfid); camera and
+        microphone modules leave it False and the Recording component's flag
+        is the real one, so guards that must refuse mid-session check both."""
+        component = getattr(self, "recording", None)
+        return bool(self.is_recording or getattr(component, "is_recording", False))
+
+    @command()
+    def change_module_type(self, new_type: str = "") -> dict:
+        """Reprovision this Pi as another module type (the web UI's
+        "Change type" action). Two steps, both saviour-config:
+
+        1. ``--prepare-module-type`` here, waiting for it: checks the type
+           and installs the new type's apt packages before anything changes,
+           so a module without internet fails with nothing touched.
+        2. ``--set-module-type`` in a detached systemd unit (like run_mend):
+           writes TYPE= and runs the usual --apply, which resets this
+           module's config to the new type's defaults, renames the host,
+           rewrites the service and restarts it. It comes back under a new
+           id (``<new_type>_<mac>``). Outcome in /var/log/saviour-config.log.
+        """
+        new_type = str(new_type or "").strip()
+        if self._recording_active():
+            return {"result": "error",
+                    "output": "Can't change type while recording -- stop the session first."}
+        if not new_type:
+            return {"result": "error", "output": "No module type given."}
+        if new_type == self.module_type:
+            return {"result": "error", "output": f"Already a {new_type} module."}
+        new_id = self.generate_module_id(new_type)
+
+        def _ack(result: str, output: str) -> None:
+            self.communication.send_status({
+                "type": "cmd_ack", "command": "change_module_type",
+                "result": result, "output": output,
+                "new_type": new_type, "new_module_id": new_id})
+
+        def _do_change():
+            try:
+                prep = subprocess.run(
+                    ["sudo", SAVIOUR_CONFIG, "--prepare-module-type", new_type],
+                    capture_output=True, text=True, timeout=900, check=False)
+                if prep.returncode != 0:
+                    err = (prep.stderr or prep.stdout or "").strip()[-500:]
+                    self.logger.warning(f"change_module_type {new_type} refused: {err}")
+                    _ack("error", err or "saviour-config refused the change")
+                    return
+                argv = ["sudo", "systemd-run", f"--unit={RETYPE_UNIT}", "--collect",
+                        "--quiet", "--setenv=HOME=/root",
+                        SAVIOUR_CONFIG, "--set-module-type", new_type]
+                self.logger.info(f"Changing module type {self.module_type} -> {new_type} "
+                                 f"(systemd unit {RETYPE_UNIT})")
+                run = subprocess.run(argv, capture_output=True, text=True,
+                                     timeout=30, check=False)
+                if run.returncode != 0:
+                    err = (run.stderr or run.stdout or "").strip()
+                    if "already" in err.lower():
+                        err = "A type change is already running on this module"
+                    _ack("error", f"could not start the type change: {err[-500:]}")
+                    return
+                _ack("success", f"Reconfiguring as {new_type}; the module restarts and "
+                                f"comes back as {new_id} with {new_type} defaults.")
+            except Exception as e:
+                self.logger.error(f"change_module_type failed: {e}")
+                _ack("error", str(e))
+
+        threading.Thread(target=_do_change, daemon=True, name="module-retype").start()
+        return {"result": "started",
+                "output": f"Preparing to become a {new_type} module (installing anything it needs)."}
+
+
+    @command()
+    def scan_hardware(self) -> dict:
+        """What's attached to this Pi and which module types that suggests
+        (``saviour-config --hardware-scan``), for the Change type dialog.
+        Read-only. The scan takes up to ~10 s (``rpicam-hello --list-cameras``),
+        so it runs in a thread and the result comes as a second cmd_ack."""
+        def _scan():
+            ack = {"type": "cmd_ack", "command": "scan_hardware",
+                   "current_type": self.module_type}
+            try:
+                run = subprocess.run(["sudo", SAVIOUR_CONFIG, "--hardware-scan"],
+                                     capture_output=True, text=True, timeout=60,
+                                     check=False)
+                scan = json.loads(run.stdout.strip().splitlines()[-1])
+                ack.update(result="success", items=scan.get("items", []),
+                           suggested=scan.get("suggested", []))
+            except Exception as e:      # old saviour-config, timeout, bad JSON
+                self.logger.warning(f"scan_hardware failed: {e}")
+                ack.update(result="error", output=f"hardware scan failed: {e}")
+            self.communication.send_status(ack)
+
+        threading.Thread(target=_scan, daemon=True, name="hardware-scan").start()
+        return {"result": "started"}
 
 
     def _handle_set_config(self, **kwargs) -> dict:
@@ -600,6 +785,9 @@ class Module(ABC):
             if not self.communication.connect(controller_ip, controller_port):
                 raise Exception("Failed to connect communication manager")
             self.logger.info("Communication manager connected to controller")
+            # For saviour-config --apply-ssh, which fetches the SSH CA from here.
+            _remember_controller_ip(controller_ip, self.logger)
+            self._sync_ssh_access_soon()
 
             # 3. Start command listener
             self.logger.info("Requesting communication manager to start command listener")
@@ -780,7 +968,7 @@ class Module(ABC):
             return False
 
         self.is_running = True
-        self.start_time = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.start_time = timestamps.iso()
         self.logger.info(f"Module started at {self.start_time}")
 
         # Update start time in command handler
@@ -882,7 +1070,7 @@ class Module(ABC):
         Returns:
             bool: True if the module stopped successfully, False otherwise.
         """
-        self.logger.info(f"Stopping {self.module_type} module {self.module_id} at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        self.logger.info(f"Stopping {self.module_type} module {self.module_id} at {timestamps.iso()}")
         if not self.is_running:
             self.logger.info("Module already stopped")
             return False
@@ -910,13 +1098,13 @@ class Module(ABC):
 
         # Confirm the module is stopped
         self.is_running = False
-        self.logger.info(f"Module stopped at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        self.logger.info(f"Module stopped at {timestamps.iso()}")
         return True
 
 
     def generate_session_id(self, module_id="unknown"):
         """Start a new session for a module"""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = timestamps.stamp()
         return f"REC_{timestamp}_{module_id}" # Generate a new session ID
 
 

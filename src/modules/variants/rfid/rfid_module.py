@@ -11,7 +11,10 @@ A thin :class:`Module` wrapper around the Trovan LID650/665 RS485 bus driver
     controller, and - while a recording session is active - appends a row to
     the current segment CSV,
   * serves an MJPEG "pings" monitoring stream (a scrolling per-tag timeline
-    with a flash on each fresh read) on ``monitoring._port`` (default 8083).
+    with a flash on each fresh read) on ``monitoring._port`` (default 8083),
+  * logs every read, recording or not, to a local SQLite store
+    (:mod:`rfid_store`) that :mod:`rfid_sync` forwards to a long-term MariaDB
+    whose connection settings the controller pushes (``set_rfid_db_config``).
 
 Author: Andrew SG
 """
@@ -30,9 +33,18 @@ import numpy as np
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 sys.path.append(os.path.dirname(__file__))
 from rfid_bus import RS485Bus
+from rfid_mock import MOCK_PORT, PROBE_TAG, MockBusSerial, MockOptions
+from rfid_store import KIND_READ, KIND_ZERO, RfidStore, StoredRead
+from rfid_sync import DbSettings, RfidSync, load_settings, save_settings
 
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
+from src.shared.supervised import supervise
+
+DEFAULT_STORE_PATH = "/var/lib/saviour/rfid/reads.db"
+# rfid.mock.enabled swaps the store for this sibling file, so simulated reads
+# never mix with real ones or reach the database.
+MOCK_STORE_SUFFIX = "_mock"
 
 
 @dataclass
@@ -41,6 +53,7 @@ class Ping:
     unit: int          # reader unit address
     tag: str           # transponder id, hex, upper-case
     type_name: str      # e.g. "Trovan Unique"
+    type_code: int | None = None   # raw type byte; None if not a known type
 
 
 @dataclass
@@ -152,6 +165,25 @@ class RFIDModule(Module):
         self._sweep_timer: threading.Timer | None = None
         self._rebuild_presence()
 
+        # ── Local store + DB sync (opened in start()) ──────────────────
+        self._store: RfidStore | None = None
+        self._store_error: str | None = None
+        self._sync: RfidSync | None = None
+        self._db_settings = DbSettings()
+        self._db_stop = threading.Event()
+        self._db_threads: list[threading.Thread] = []
+        self._zero_reads = 0
+
+        # ── Gate-mapping mode (habitat controller's mapping routine) ────
+        # Epoch seconds it stays on until; 0 = off. Renewed by the
+        # controller while a mapping page is open, so a closed browser tab
+        # can't leave it on.
+        self._mapping_until = 0.0
+
+        # The simulated bus while rfid.mock.enabled is on (rfid_mock_*
+        # commands drive it by hand); None otherwise.
+        self._mock_bus: MockBusSerial | None = None
+
         # ── Bus ─────────────────────────────────────────────────────────
         self.bus = RS485Bus()
         self.bus.on_transponder_read = self._on_transponder_read
@@ -184,11 +216,37 @@ class RFIDModule(Module):
     # ══════════════════════════════════════════════════════════════════════
 
     def _on_transponder_read(self, unit_addr: int, tid: bytes,
-                             type_name: str, ts: float) -> None:
+                             type_name: str, ts: float,
+                             type_code: int | None = None) -> None:
         """Called from the bus reader thread for every spontaneous read."""
-        tag = tid.hex().upper() if isinstance(tid, (bytes, bytearray)) else str(tid)
-        self._record_ping(Ping(ts=ts, unit=unit_addr, tag=tag,
-                               type_name=type_name or "Unknown"))
+        is_bytes = isinstance(tid, (bytes, bytearray))
+        tag = tid.hex().upper() if is_bytes else str(tid)
+        ping = Ping(ts=ts, unit=unit_addr, tag=tag,
+                    type_name=type_name or "Unknown", type_code=type_code)
+        # An all-zero ID: meaning not yet known (see rfid_store.KIND_ZERO).
+        # Stored and kept in the raw CSV, but not shown as a tag, sent as an
+        # rfid_read or fed to presence tracking, where it would look like one
+        # very busy animal.
+        zero = is_bytes and len(tid) > 0 and not any(tid)
+        self._store_read(ping, KIND_ZERO if zero else KIND_READ)
+        if zero:
+            self._zero_reads += 1
+            if self._want_raw_output():
+                self._write_raw_row(ping)
+            return
+        self._record_ping(ping)
+
+    def _store_read(self, ping: Ping, kind: str) -> None:
+        store = self._store
+        if store is None:
+            return
+        session = None
+        if self.is_recording:
+            session = getattr(getattr(self, "recording", None),
+                              "current_session_name", None)
+        store.put(StoredRead(ts_ns=int(ping.ts * 1e9), unit=ping.unit,
+                             tag=ping.tag, type_code=ping.type_code,
+                             kind=kind, session=session))
 
     def _record_ping(self, ping: Ping) -> None:
         with self._pings_lock:
@@ -196,14 +254,16 @@ class RFIDModule(Module):
             self._total_reads += 1
             self._last_ping = ping
 
-        self.logger.info(
+        # debug, not info: a busy bus is 10+ reads/s, a journald flood at info.
+        self.logger.debug(
             f"RFID ping: unit {ping.unit:#04x} tag {ping.tag} ({ping.type_name})"
         )
 
         # With presence tracking on, the raw per-ping status message + CSV row
         # are only kept when `record` asks for them; the enter/exit events
         # carry the useful signal. With it off, behaviour is unchanged.
-        if self._want_raw_output():
+        # Gate-mapping mode forces the status message (never the CSV row).
+        if self._want_raw_output() or self._mapping_active():
             self._send_status_safe({
                 "type": "rfid_read",
                 "unit_address": ping.unit,
@@ -212,6 +272,7 @@ class RFIDModule(Module):
                 "packet_ts": ping.ts,
                 "total_reads": self._total_reads,
             })
+        if self._want_raw_output():
             self._write_raw_row(ping)
 
         presence = self._presence
@@ -488,13 +549,20 @@ class RFIDModule(Module):
         rfid_keys = [k for k in updated_keys if k.startswith("rfid.")]
         if not rfid_keys:
             return
-        # Presence keys just rebuild the tracker; only non-presence rfid.*
-        # changes (serial port, baud, ...) need a bus reconnect.
+        # Presence keys rebuild the tracker and sync keys apply live; only
+        # bus keys (serial port, baud, ...) need a bus reconnect.
+        # rfid.store.path takes effect at the next restart.
         self._rebuild_presence()
         self._start_sweeper()
-        if any(not k.startswith("rfid.presence") for k in rfid_keys):
+        self._apply_sync_config()
+        live = ("rfid.presence", "rfid.sync", "rfid.store")
+        if any(not k.startswith(live) for k in rfid_keys):
             self.logger.info("RFID config changed - reconnecting bus")
             self._teardown_bus()
+            # Mock on/off switches to the other store file.
+            if any(k.startswith("rfid.mock") for k in rfid_keys):
+                self._stop_store()
+                self._start_store()
             self._bring_up_bus()
 
     @check()
@@ -526,6 +594,137 @@ class RFIDModule(Module):
     # Commands
     # ══════════════════════════════════════════════════════════════════════
 
+    # ══════════════════════════════════════════════════════════════════════
+    # Local store + database sync
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _mock_enabled(self) -> bool:
+        return bool(self.config.get("rfid.mock.enabled", False))
+
+    def _store_path(self) -> str:
+        path = (self.config.get("rfid.store.path", DEFAULT_STORE_PATH)
+                or DEFAULT_STORE_PATH)
+        if self._mock_enabled():
+            root, ext = os.path.splitext(path)
+            path = f"{root}{MOCK_STORE_SUFFIX}{ext}"
+        return path
+
+    def _sync_settings(self) -> DbSettings:
+        """The saved database settings, or none (sync off) on a simulated
+        bus, so fake reads never reach the long-term database."""
+        return DbSettings() if self._mock_enabled() else self._db_settings
+
+    def _db_settings_path(self) -> str:
+        return os.path.join(os.path.dirname(self._store_path()), "db_settings.json")
+
+    def _start_store(self) -> None:
+        """Open the store and start its writer and the sync thread. A failure
+        here (disk, permissions) leaves live monitoring and session CSVs
+        working; it shows in the heartbeat's rfid_db.state."""
+        try:
+            store = RfidStore(self._store_path(), logger=self.logger)
+            store.open()
+        except Exception as e:
+            self._store_error = f"{type(e).__name__}: {e}"
+            self.logger.error(f"RFID store: cannot open {self._store_path()}: {e}")
+            return
+        try:
+            self._db_settings = load_settings(self._db_settings_path())
+        except Exception as e:
+            self.logger.warning(f"RFID DB: cannot read saved settings: {e}")
+        self._store = store
+        self._store_error = None
+        self._sync = RfidSync(store, module_id=lambda: self.module_id,
+                              get_settings=self._sync_settings,
+                              logger=self.logger)
+        self._apply_sync_config()
+        self._db_stop.clear()
+        self._db_threads = [
+            supervise("rfid.store_writer", store.run_writer,
+                      stop_event=self._db_stop, logger=self.logger),
+            supervise("rfid.db_sync", self._sync.run,
+                      stop_event=self._db_stop, logger=self.logger),
+        ]
+        self.logger.info(f"RFID store open at {self._store_path()} "
+                         f"(store_id {store.store_id})")
+
+    def _stop_store(self) -> None:
+        self._db_stop.set()
+        if self._sync is not None:
+            self._sync.wake()
+        for t in self._db_threads:
+            t.join(timeout=5)
+        self._db_threads = []
+        if self._store is not None:
+            try:
+                self._store.close()
+            except Exception as e:
+                self.logger.warning(f"RFID store: error closing: {e}")
+        self._store = None
+        self._sync = None
+
+    def _apply_sync_config(self) -> None:
+        sync = self._sync
+        if sync is None:
+            return
+        get = self.config.get
+        sync.interval_s = max(1.0, float(get("rfid.sync.interval_s", 5.0)))
+        sync.batch_rows = max(1, int(get("rfid.sync.batch_rows", 500)))
+        sync.retain_days = max(1.0, float(get("rfid.store.retain_days", 30)))
+
+    def rfid_db_status(self) -> dict:
+        """Heartbeat field ModuleHealthSnapshot.rfid_db."""
+        if self._sync is None:
+            return {"state": "store_error" if self._store_error else "stopped",
+                    "last_error": self._store_error,
+                    "zero_reads": self._zero_reads}
+        try:
+            status = self._sync.status()
+        except Exception as e:
+            status = {"state": "error", "last_error": f"status: {e}"}
+        status["zero_reads"] = self._zero_reads
+        if self._mock_enabled():
+            status["mock"] = True
+        return status
+
+    @command()
+    def set_rfid_db_config(self, host: str = "", port: int = 3306,
+                           database: str = "", username: str = "",
+                           password: str = "") -> dict:
+        """Database settings pushed by the controller (its rfid_db config
+        section). Saved to a root-only file next to the store, not to the
+        module config, so get_config never echoes the password."""
+        settings = DbSettings.from_dict({
+            "host": host, "port": port, "database": database,
+            "username": username, "password": password})
+        try:
+            save_settings(self._db_settings_path(), settings)
+        except Exception as e:
+            self.logger.error(f"RFID DB: cannot save settings: {e}")
+            return {"result": "error", "message": str(e)}
+        self._db_settings = settings
+        if self._sync is not None:
+            self._sync.wake()
+        if settings.configured:
+            self.logger.info(
+                f"RFID DB settings updated: {settings.username}@{settings.host}:"
+                f"{settings.port}/{settings.database}")
+        else:
+            self.logger.info("RFID DB settings cleared; sync is off")
+        return {"result": "success"}
+
+    @command()
+    def rfid_db_test(self) -> dict:
+        """Try the saved database settings and report what happened."""
+        sync = self._sync
+        if sync is None:
+            reason = self._store_error or "stopped"
+            return {"result": "error", "ok": False,
+                    "message": f"Local store not running ({reason})"}
+        ok, message = sync.test_connection(self._db_settings)
+        return {"result": "success" if ok else "error", "ok": ok,
+                "message": message, "status": self.rfid_db_status()}
+
     @command()
     def rfid_scan(self):
         """Broadcast a bus logon so every reader replies with its address."""
@@ -534,6 +733,89 @@ class RFIDModule(Module):
         self.bus.scan_bus()
         return {"result": "success"}
 
+    MAPPING_MAX_S = 600.0
+
+    def _mapping_active(self) -> bool:
+        return time.time() < self._mapping_until
+
+    @command()
+    def rfid_mapping_mode(self, enabled: bool = True, timeout_s: float = 120.0):
+        """Send every read as rfid_read for ``timeout_s`` (max 10 min), even
+        with presence tracking set to record only visits: the habitat gate
+        mapping routine needs each probe pass, not the smoothed visits. The
+        session CSVs are unchanged."""
+        if enabled:
+            timeout_s = min(self.MAPPING_MAX_S, max(1.0, float(timeout_s)))
+            self._mapping_until = time.time() + timeout_s
+        else:
+            self._mapping_until = 0.0
+        return {"result": "success", "mapping_mode": bool(enabled),
+                "until": self._mapping_until or None}
+
+    @command()
+    def rfid_units(self):
+        """Every unit seen on the bus since connect (address, firmware,
+        serial number, and whether it answered the latest scan), for the
+        gate map's bus-vs-map checks. ``pending_queries`` is how many
+        serial-number queries are still queued (the controller asks again
+        until it's 0); ``mock_bus`` is the simulated bus, if this is one."""
+        units = []
+        for _, u in sorted(self.bus.units.items()):
+            d = u.to_dict()
+            d["answered_last_scan"] = self.bus.answered_last_scan(u)
+            units.append(d)
+        return {"result": "success",
+                "connected": bool(self.bus.is_connected),
+                "port": self.bus.port,
+                "units": units,
+                "pending_queries": self.bus.pending_queries,
+                "mock_bus": self._mock_state()}
+
+    # ── Simulated bus, driven by hand (habitat Gates page) ────────────────
+
+    def _mock_state(self) -> dict | None:
+        bus = self._mock_bus
+        if bus is None or not self._mock_enabled():
+            return None
+        return bus.state()
+
+    def _mock_call(self, fn) -> dict:
+        """Run ``fn(bus)`` on the simulated bus; refused on a real one."""
+        bus = self._mock_bus
+        if bus is None or not self._mock_enabled():
+            return {"result": "error", "mock_bus": None,
+                    "message": "Not a simulated bus (rfid.mock.enabled is off)"}
+        try:
+            fn(bus)
+        except (TypeError, ValueError) as e:
+            return {"result": "error", "message": str(e), "mock_bus": bus.state()}
+        return {"result": "success", "mock_bus": bus.state()}
+
+    @command()
+    def rfid_mock_state(self):
+        """The simulated bus's units and settings (an error on a real bus)."""
+        return self._mock_call(lambda bus: None)
+
+    @command()
+    def rfid_mock_read(self, unit: int, tag: str = PROBE_TAG, count: int = 3):
+        """A tag held at one antenna: ``count`` reads of ``tag`` on ``unit``,
+        through the real receive path. Simulated bus only."""
+        return self._mock_call(lambda bus: bus.inject_read(unit, tag, count))
+
+    @command()
+    def rfid_mock_unit(self, unit: int, plugged: bool | None = None,
+                       swap: bool = False):
+        """Unplug / replug a unit, or swap its decoder (new serial number).
+        Simulated bus only."""
+        return self._mock_call(lambda bus: bus.set_unit(unit, plugged, bool(swap)))
+
+    @command()
+    def rfid_mock_animals(self, running: bool = True):
+        """Start or stop the wandering simulated tags. Simulated bus only."""
+        def apply(bus):
+            bus.animals_paused = not running
+        return self._mock_call(apply)
+
     # ══════════════════════════════════════════════════════════════════════
     # Bus lifecycle
     # ══════════════════════════════════════════════════════════════════════
@@ -541,9 +823,22 @@ class RFIDModule(Module):
     def _bring_up_bus(self) -> None:
         port = self.config.get("rfid.serial_port", "") or ""
         baud = int(self.config.get("rfid.baud", 19200))
+        opener = None
+        self._mock_bus = None
+        if self._mock_enabled():
+            opts = MockOptions.from_config(self.config.get)
+
+            def opener():
+                self._mock_bus = MockBusSerial(opts)
+                return self._mock_bus
+
+            port = MOCK_PORT
+            self.logger.warning(
+                f"RFID: SIMULATED bus ({opts.units} units, {opts.tags} tags); "
+                "rfid.mock.enabled is on, reads are not real")
         connected = False
         try:
-            connected = self.bus.connect(port=port, baud=baud)
+            connected = self.bus.connect(port=port, baud=baud, opener=opener)
         except Exception as e:
             self.logger.warning(f"RFID: bus connect failed: {e}")
 
@@ -729,6 +1024,7 @@ class RFIDModule(Module):
     def start(self) -> bool:
         if not super().start():
             return False
+        self._start_store()
         self._bring_up_bus()
         self.start_streaming()
         self._start_sweeper()
@@ -739,6 +1035,7 @@ class RFIDModule(Module):
             self._stop_sweeper()
             self.stop_streaming()
             self._teardown_bus()
+            self._stop_store()
         except Exception as e:
             self.logger.error(f"RFID: error during stop: {e}")
         return super().stop()
@@ -750,6 +1047,7 @@ class RFIDModule(Module):
                 self._stop_recording()
             self.stop_streaming()
             self._teardown_bus()
+            self._stop_store()
         except Exception as e:
             self.logger.error(f"RFID cleanup error: {e}")
 

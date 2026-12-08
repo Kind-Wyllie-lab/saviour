@@ -195,6 +195,22 @@ class TestSyncSelftestResult:
         assert body["module_id"] == "microphone_4703"
 
 
+class TestModuleConfigUpdated:
+    def test_self_set_config_is_adopted(self):
+        """sync_selftest stores AudioMoth offsets on the module; the
+        controller takes that config as true + target (no FAILED sync, and
+        a later save doesn't push the old offsets back)."""
+        import json
+        ctx = _Ctx()
+        ctx.modules.is_removed.return_value = False
+        cfg = {"audiomoth_sync_offsets_ms": {"24FC": -3.4}}
+        Controller.handle_status_update(ctx, "status/microphone_4703", json.dumps(
+            {"type": "module_config_updated", "reason": "sync_selftest",
+             "config": cfg}))
+        ctx.modules.adopt_module_config.assert_called_once_with(
+            "microphone_4703", cfg)
+
+
 class TestSetExportConfigAck:
     def test_success_ack_folds_credentials_into_cached_config(self):
         import json
@@ -256,3 +272,87 @@ class TestUnhandledStatusTypeLogging:
         for t in ("a", "a", "a", "b"):
             Controller._log_unhandled_status_type(ctx, "m1", t)
         assert ctx.logger.warning.call_count == 2
+
+
+class TestRfidDbPush:
+    """The controller's rfid_db config section goes to RFID modules only, on
+    every get_config ack (the same moment the export credentials are pushed)."""
+
+    def _ctx(self, section, module_type="rfid"):
+        ctx = _Ctx()
+        ctx.config = MagicMock()
+        ctx.config.get.side_effect = (
+            lambda k, d=None: section if k == "rfid_db" else d)
+        ctx.modules.get_modules.return_value = {"rfid_ab12": {"type": module_type}}
+        ctx.get_rfid_db_settings = lambda: Controller.get_rfid_db_settings(ctx)
+        return ctx
+
+    def test_settings_are_normalised(self):
+        ctx = self._ctx({"host": " db ", "port": "3307", "database": "h",
+                         "username": "u", "password": "p"})
+        assert Controller.get_rfid_db_settings(ctx) == {
+            "host": "db", "port": 3307, "database": "h",
+            "username": "u", "password": "p"}
+        ctx = self._ctx({"port": "nope"})
+        assert Controller.get_rfid_db_settings(ctx)["port"] == 3306
+
+    def test_pushed_to_rfid_module(self):
+        ctx = self._ctx({"host": "db", "database": "h", "username": "u"})
+        assert Controller.push_rfid_db_settings(ctx, "rfid_ab12") is True
+        module_id, cmd, params = ctx.communication.send_command.call_args[0]
+        assert (module_id, cmd) == ("rfid_ab12", "set_rfid_db_config")
+        assert params["host"] == "db"
+
+    def test_not_pushed_to_other_types(self):
+        ctx = self._ctx({"host": "db"}, module_type="camera")
+        assert Controller.push_rfid_db_settings(ctx, "rfid_ab12") is False
+        ctx.communication.send_command.assert_not_called()
+
+    def test_get_config_ack_pushes(self):
+        import json
+        ctx = _Ctx()
+        ctx.modules.is_removed.return_value = False
+        ctx.get_export_credentials = MagicMock(return_value={})
+        ctx.push_rfid_db_settings = MagicMock()
+        data = json.dumps({"type": "cmd_ack", "command": "get_config",
+                           "result": "success", "config": {"a": 1}})
+        Controller.handle_status_update(ctx, "status/rfid_ab12", data)
+        ctx.push_rfid_db_settings.assert_called_once_with("rfid_ab12")
+
+
+# ---------------------------------------------------------------------------
+# Status messages arriving while the controller is being built are held and
+# replayed at start() ("'BasicController' object has no attribute 'web'").
+# ---------------------------------------------------------------------------
+
+class _GateCtx:
+    def __init__(self, maxlen=1000):
+        import threading
+        from collections import deque
+        self.logger = MagicMock()
+        self._status_gate = threading.Lock()
+        self._status_ready = False
+        self._early_status = deque(maxlen=maxlen)
+        self._early_status_dropped = 0
+        self.handled = []
+        self.handle_status_update = lambda t, d: self.handled.append((t, d))
+
+
+def test_status_held_until_released_then_replayed_in_order():
+    ctx = _GateCtx()
+    Controller._on_status(ctx, "status/a", "1")
+    Controller._on_status(ctx, "status/b", "2")
+    assert ctx.handled == []
+    Controller._release_early_status(ctx)
+    assert ctx.handled == [("status/a", "1"), ("status/b", "2")]
+    Controller._on_status(ctx, "status/a", "3")
+    assert ctx.handled[-1] == ("status/a", "3") and len(ctx._early_status) == 0
+
+
+def test_status_hold_is_bounded_keeping_newest():
+    ctx = _GateCtx(maxlen=2)
+    for i in range(5):
+        Controller._on_status(ctx, "status/a", str(i))
+    assert ctx._early_status_dropped == 3
+    Controller._release_early_status(ctx)
+    assert [d for _, d in ctx.handled] == ["3", "4"]

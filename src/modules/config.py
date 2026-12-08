@@ -10,6 +10,7 @@ Centralizes configuration management for SAVIOUR modules, including:
 - Saving configuration changes
 """
 
+import copy
 import json
 import logging
 import os
@@ -30,9 +31,17 @@ class Config:
     # its <module>_config.json, the live values live in a sidecar file
     # (runtime_state.json) next to active_config.json and are overlaid
     # transparently by get()/get_all()/set()/set_all(), so nothing outside
-    # Config has to know. Currently just AudioMoth serial->port labels;
-    # export.* credentials and camera.crop_rect are candidates to move here.
-    _SIDECAR_SECTIONS = ("audiomoth_labels",)
+    # Config has to know. Currently AudioMoth serial->port labels, the APA
+    # motor's learned feedforward per setpoint, and each AudioMoth's measured
+    # sync offset (sync_selftest) and per-AudioMoth setting overrides
+    # (audiomoth_settings, e.g. gain), and the sound module's detected card,
+    # outputs and file lengths (sound_hardware, for protocol checks), and
+    # the TTL module's open LED strips (led_strip_status, likewise);
+    # export.* credentials and
+    # camera.crop_rect are candidates to move here.
+    _SIDECAR_SECTIONS = ("audiomoth_labels", "motor_learned_output",
+                         "audiomoth_sync_offsets_ms", "audiomoth_settings",
+                         "sound_hardware", "led_strip_status")
     _SIDECAR_FILENAME = "runtime_state.json"
 
     # Configuration that should be loaded from environment variables
@@ -203,38 +212,58 @@ class Config:
             return {}
 
 
-    def _merge_internal_defaults(self, target: dict[str, Any], source: dict[str, Any]) -> None:
+    def _merge_internal_defaults(self, target: dict[str, Any], source: dict[str, Any],
+                                 path: str = "") -> None:
         """Recursively overwrite any _-prefixed keys in target with values from source.
 
         _-prefixed keys are internal developer defaults (not user-settable). They must
         always reflect the module config, so they are re-applied on every load even when
         an active_config already exists.
+
+        A user-keyed map (``_USER_KEYED_MAPS``) already in target is left alone:
+        its entries are the user's, so a default entry the user deleted stays
+        deleted. Recursing into ttl.pins copied the default pin 19 (experiment
+        clock) back on every TTL restart (ttl_2904, 2026-12-08).
         """
         for key, val in source.items():
+            full_key = f"{path}.{key}" if path else key
             if isinstance(val, dict):
                 if key in target and isinstance(target[key], dict):
-                    self._merge_internal_defaults(target[key], val)
+                    if full_key not in self._USER_KEYED_MAPS:
+                        self._merge_internal_defaults(target[key], val, full_key)
                 else:
                     target[key] = val
             elif key.startswith("_"):
                 target[key] = val
 
-    def _merge_defaults(self, target: dict[str, Any], defaults: dict[str, Any]) -> None:
+    # Maps whose keys are user data (a GPIO number, a strip name), not schema:
+    # the shipped defaults are only a starting set. Default-merge, internal-
+    # default merge and the startup prune treat them as one value: filled in
+    # when missing, never merged or pruned key by key. Before this, every TTL
+    # restart deleted pins added beyond the defaults (19, 26) and re-added a
+    # deleted default pin.
+    _USER_KEYED_MAPS = frozenset({"ttl.pins", "ttl.led_strips"})
+
+    def _merge_defaults(self, target: dict[str, Any], defaults: dict[str, Any],
+                        path: str = "") -> None:
         """
-        Recursively merge defualts into target only for missing keys
+        Recursively merge defaults into target only for missing keys
         Does not overwrite existing values in target
         """
         for key, val in defaults.items():
+            full_key = f"{path}.{key}" if path else key
             if key not in target:
                 # Missing key - copy the default
-                target[key] = val
+                target[key] = copy.deepcopy(val)
             # Both present and both dicts - recurse
-            elif isinstance(target[key], dict) and isinstance(val, dict):
-                self._merge_defaults(target[key], val)
+            elif (isinstance(target[key], dict) and isinstance(val, dict)
+                    and full_key not in self._USER_KEYED_MAPS):
+                self._merge_defaults(target[key], val, full_key)
                 # Otherwise target has a value, do not overwrite
 
 
-    def _prune_stale_keys(self, target: dict[str, Any], reference: dict[str, Any]) -> None:
+    def _prune_stale_keys(self, target: dict[str, Any], reference: dict[str, Any],
+                          path: str = "") -> None:
         """Remove from *target* any non-private key absent from *reference*.
 
         Called after merging so that keys removed from base_config.json or the
@@ -258,11 +287,13 @@ class Config:
         for key in list(target.keys()):
             if key.startswith("_") or key == "export" or key in self._sidecar_sections:
                 continue
+            full_key = f"{path}.{key}" if path else key
             if key not in reference:
-                self.logger.info(f"Pruning stale config key: {key}")
+                self.logger.info(f"Pruning stale config key: {full_key}")
                 del target[key]
-            elif isinstance(target[key], dict) and isinstance(reference.get(key), dict):
-                self._prune_stale_keys(target[key], reference[key])
+            elif (isinstance(target[key], dict) and isinstance(reference.get(key), dict)
+                    and full_key not in self._USER_KEYED_MAPS):
+                self._prune_stale_keys(target[key], reference[key], full_key)
 
     # ── Runtime-state sidecar ──────────────────────────────────────────────
     def _load_sidecar(self) -> None:

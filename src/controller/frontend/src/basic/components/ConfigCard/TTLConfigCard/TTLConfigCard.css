@@ -4,7 +4,6 @@
   border-radius: 6px;
   background: var(--card-bg-color);
   color: var(--text-color);
-  box-shadow: 0 0 20px rgba(0,0,0,0.5);
   max-width: 1100px;
 }
 
@@ -79,7 +78,7 @@
 }
 
 .pin-card {
-  border: 1px dashed var(--border-color);
+  border: 1px solid var(--border-color);
   border-radius: 6px;
   padding: 8px 10px;
   display: flex;
@@ -87,14 +86,21 @@
   gap: 6px;
 }
 
-.pin-card--input  { border-color: #4a90d9; }
-.pin-card--output { border-color: #5dba72; }
 
-.pin-card-header {
+/* A line: its name on top (with remove), then a row of pin picker and
+   test buttons that wraps rather than running off a narrow card. */
+.pin-card-title {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+.pin-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ttl-sync-elsewhere { margin: 0; }
 
 .pin-label {
   font-weight: 600;
@@ -129,23 +135,24 @@
 .btn-test-pin {
   padding: 2px 8px;
   border-radius: 4px;
-  border: 1px solid #2a5a3a;
+  border: 1px solid var(--border-color);
   background: transparent;
-  color: #6fcf8a;
+  color: inherit;
   font-size: 0.75rem;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
-.btn-test-pin:hover:not(:disabled) { background: #1a3d26; }
+.btn-test-pin:hover:not(:disabled) { border-color: var(--accent-color); }
+.btn-test-pin:disabled { opacity: 0.5; cursor: default; }
 .btn-test-pin--active {
-  background: #1a3d26;
-  color: #6fcf8a;
-  opacity: 0.7;
-  cursor: default;
+  border-color: var(--accent-color);
+  background: var(--accent-color);
+  color: #fff;
 }
 .btn-test-pin--done {
-  border-color: #4a9a5a;
-  color: #4a9a5a;
+  border-color: var(--success-color, #3a9d5d);
+  color: var(--success-color, #3a9d5d);
 }
 
 .field {
@@ -277,3 +284,274 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Applications and role-based lines (TTLLinesEditor) ──────────────── */
+.ttl-application-badge {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-color);
+  color: var(--accent-color);
+  white-space: nowrap;
+}
+.ttl-lines .field-hint, .ttl-config-col .field-hint {
+  font-size: 0.82rem;
+  opacity: 0.75;
+  margin: 4px 0 10px;
+}
+.ttl-lines__problems {
+  margin: 0 0 10px;
+  padding: 8px 8px 8px 24px;
+  border-left: 3px solid var(--warning-color);
+  font-size: 0.85rem;
+}
+.ttl-lines__verified {
+  font-size: 0.85rem;
+  color: var(--success-color);
+  margin: 0 0 10px;
+}
+.ttl-guide-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ttl-guide-bar__btn--todo { border-color: var(--warning-color); }
+.ttl-guide-bar__hint { font-size: 0.82rem; color: var(--warning-color); }
+.ttl-line-role {
+  font-size: 0.78rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.ttl-line-timing summary { cursor: pointer; font-size: 0.85rem; margin: 4px 0; }
+.ttl-line-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+  font-size: 0.85rem;
+}
+.ttl-line-confirm__state { flex: 1; min-width: 120px; }
+.ttl-line-confirm--confirmed .ttl-line-confirm__state { color: var(--success-color); }
+.ttl-line-confirm--stale .ttl-line-confirm__state,
+.ttl-line-confirm--changed .ttl-line-confirm__state,
+.ttl-line-confirm--unconfirmed .ttl-line-confirm__state { color: var(--warning-color); }
+
+/* ── Add pin dialog (AddPinModal) ─────────────────────────────────────── */
+.modal.ttl-add-pin-modal {
+  max-width: 1000px;
+  width: calc(100% - 32px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+/* Pickers on the left, pinout on the right; stacked (pickers first) when narrow. */
+.ttl-add-pin-modal__body {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) 1fr;
+  gap: 16px;
+  align-items: start;
+  margin-top: 8px;
+}
+.ttl-add-pin-modal__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ttl-add-pin-modal__fields select { width: 100%; }
+.ttl-add-pin-modal__pinout {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  border-radius: 6px;
+  background: #fff;
+}
+@media (max-width: 700px) {
+  .ttl-add-pin-modal__body { grid-template-columns: 1fr; }
+}
+
+/* LED strips tab (LedStripsEditor.jsx) */
+.led-strips { display: flex; flex-direction: column; gap: 12px; }
+.led-strips__intro { margin: 0; font-size: 0.85rem; opacity: 0.75; }
+.led-strips__empty { font-size: 0.85rem; opacity: 0.55; }
+.led-strips__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+.led-strips__reboot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--warning-color, #d9a441);
+  background: color-mix(in srgb, var(--warning-color, #d9a441) 12%, transparent);
+  font-size: 0.85rem;
+}
+.led-strips__reboot-btn, .led-strips__add {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-color);
+  background: transparent;
+  color: var(--accent-color);
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.led-strips__reboot-btn:hover:not(:disabled),
+.led-strips__add:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
+.led-strips__reboot-btn:disabled, .led-strips__add:disabled { opacity: 0.45; cursor: not-allowed; }
+.led-strips__add { align-self: flex-start; }
+
+.led-strip {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--border-color) 10%, transparent);
+}
+.led-strip__head { display: flex; align-items: center; gap: 8px; }
+.led-strip__swatch {
+  width: 12px; height: 12px; flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+}
+.led-strip__name {
+  flex: 1; min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.led-strip__name:hover { border-color: var(--border-color); }
+.led-strip__name:focus { outline: none; border-color: var(--accent-color); background: var(--bg-color); }
+.led-strip__status { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
+.led-strip__status--ok { color: var(--success-color, #3a9d5d); opacity: 1; }
+.led-strip__status--pending { color: var(--warning-color, #d9a441); opacity: 1; }
+.led-strip__status--bad { color: var(--recording-color, #d9534f); opacity: 1; cursor: help; }
+
+.led-strip__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+.led-strip__field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.led-strip__field > span {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.65;
+}
+.led-strip__field select,
+.led-strip__field input {
+  width: 100%; min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+}
+.led-strip__check { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; align-self: end; }
+.led-strip__problem {
+  padding: 6px 8px;
+  border-left: 3px solid var(--warning-color, #d9a441);
+  font-size: 0.8rem;
+}
+.led-strip__test { display: flex; align-items: center; gap: 8px; }
+.led-strip__test input[type="color"] {
+  width: 2.4em; height: 1.7em;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+.led-strip__advanced > summary,
+.led-strips__wiring > summary { cursor: pointer; font-size: 0.8rem; opacity: 0.7; }
+.led-strip__advanced[open] > summary { margin-bottom: 8px; }
+.led-strip__meta { margin-top: 8px; font-size: 0.75rem; opacity: 0.65; }
+.led-strips__wiring ul { margin: 6px 0 0; padding-left: 18px; font-size: 0.8rem; opacity: 0.8; }
+.led-strips__wiring li { margin-bottom: 4px; }
+
+/* LED strips: Test panel, laid out like a strip card. One button lights
+   the strips and, while they are lit, turns them off. */
+.led-test {
+  display: flex; flex-direction: column; gap: 10px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--border-color) 10%, transparent);
+}
+.led-test__row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.led-test__title { font-size: 0.95rem; font-weight: 600; padding: 3px 0; }
+.led-test__colors { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.led-test__chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.led-test__chip:hover { border-color: var(--accent-color); }
+.led-test__chip--on { border-color: var(--accent-color); box-shadow: 0 0 0 1px var(--accent-color); }
+.led-test__chip input[type="color"] { width: 18px; height: 18px; padding: 0; border: none; background: none; cursor: pointer; }
+.led-test__dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--border-color); }
+.led-test__toggle {
+  margin-left: auto;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-color);
+  background: transparent;
+  color: var(--accent-color);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.led-test__toggle:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
+.led-test__toggle--on,
+.led-test__toggle--on:hover:not(:disabled) { background: var(--accent-color); color: #fff; }
+.led-test__toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+.led-test__note { font-size: 0.8em; color: var(--secondary-text-color); }
+.led-test__note--bad { color: var(--recording-color); }
+
+/* A line's header leads with its name (label, else its use): that tells
+   the user more than the GPIO number. The pin picker beside it is smaller;
+   choose another free pin there to move the line. */
+.ttl-line-name {
+  font-weight: 600;
+  font-size: 0.95rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pin-label-select {
+  flex: 0 0 auto;
+  width: auto;
+  font-size: 0.78rem;
+  opacity: 0.85;
+  padding: 2px 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: inherit;
+}
+.ttl-moved-hint { color: var(--warning-color, #c98a1a); opacity: 0.9; }
+
+/* External sync tab: the BNC pins (GPIO 26 SYNC, 19 OPTION), fixed to
+   their pin, each added or removed there. */
+.ttl-bnc-pin { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
+.ttl-bnc-empty .ttl-line-name { opacity: 0.7; }
+.ttl-bnc-empty .field-hint { margin: 0; }

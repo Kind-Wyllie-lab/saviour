@@ -1,0 +1,180 @@
+/* Session/protocol timeline (Gantt). The plot is black in both themes (like
+   a scope trace), so its colours are fixed; the toolbar and tooltip follow
+   the theme tokens. */
+.ptl {
+  width: 100%;
+  min-width: 0;
+  color: var(--text-color);
+}
+
+.ptl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  font-size: 0.85em;
+}
+
+.ptl-range { font-variant-numeric: tabular-nums; }
+
+.ptl-hint {
+  color: var(--secondary-text-color);
+  margin-left: auto;
+}
+
+.ptl-reset {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  font-size: 0.95em;
+}
+.ptl-reset:disabled { opacity: 0.4; cursor: default; }
+.ptl-reset:hover:not(:disabled) {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.ptl-plot {
+  position: relative;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: #000;
+  overflow: hidden;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.ptl-plot svg { display: block; }
+
+.ptl-grid {
+  stroke: #3a3a3a;
+  stroke-width: 1;
+}
+
+.ptl-grid--minor { stroke: #222; }
+
+.ptl-baseline {
+  stroke: #262626;
+  stroke-width: 1;
+}
+
+.ptl-axis {
+  stroke: #777;
+  stroke-width: 1;
+}
+
+.ptl-tick {
+  fill: #aaa;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ptl-label {
+  fill: #e6e6e6;
+  font-size: 12px;
+}
+
+.ptl-sublabel {
+  fill: #999;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ptl-bar { fill: var(--accent-color); }
+
+/* A level held past the last step: same hue, lighter, so it reads as
+   "continues" rather than a planned end. */
+.ptl-bar--held { fill-opacity: 0.45; }
+
+/* One row picked in the editor: the rest step back. */
+.ptl-bar--faded { opacity: 0.3; }
+.ptl-row--faded .ptl-label { fill: #777; }
+.ptl-row--focus .ptl-label { font-weight: 700; }
+
+/* Where a running test is now. */
+.ptl-now {
+  stroke: #ff4d4d;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.ptl-cursor {
+  stroke: #bbb;
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+
+.ptl-brush {
+  fill: var(--accent-color);
+  fill-opacity: 0.15;
+  stroke: var(--accent-color);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.ptl-tooltip {
+  position: absolute;
+  max-width: 280px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: normal;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  z-index: 2;
+}
+
+.ptl-tooltip--quiet { color: var(--secondary-text-color); }
+
+.ptl-empty {
+  padding: 12px;
+  color: var(--secondary-text-color);
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+}
+
+/* TTL lines in other modes (experiment start, clock, sync): reference only. */
+.ptl-bar--ref { fill: #6b6b6b; }
+.ptl-row--ref .ptl-label { fill: #8a8a8a; }
+
+/* Trial strip: one mark per trial of a trial block, coloured per block. */
+.ptl-band { fill-opacity: 0.85; }
+.ptl-band--c0 { fill: #e0a03a; }
+.ptl-band--c1 { fill: #4fb0c6; }
+.ptl-band--c2 { fill: #b07cd8; }
+.ptl-band--c3 { fill: #6cc070; }
+.ptl-band--c4 { fill: #e06c75; }
+.ptl-band--c5 { fill: #d0c060; }
+.ptl-band-label { fill: #000; font-size: 10px; font-weight: 600; pointer-events: none; }
+
+/* The protocol's declared duration. */
+.ptl-end { stroke: #e06c75; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.ptl-end-label { fill: #e06c75; font-size: 10px; }
+
+/* Editing: new-step preview, the picked step, cursors. */
+.ptl-create { fill: var(--accent-color); fill-opacity: 0.45; stroke: var(--accent-color); }
+/* An LED step, filled with its colour (inline): an outline so white and
+   black still read on either theme. */
+.ptl-bar--colored { stroke: rgba(127, 127, 127, 0.7); stroke-width: 1; }
+.ptl-bar--selected { fill: #fff; stroke: var(--accent-color); stroke-width: 2; }
+.ptl-plot--editable svg { cursor: crosshair; }
+.ptl-plot--editable.ptl-plot--onbar svg { cursor: pointer; }
+
+/* TTL rows as a logic trace: low along the bottom, high along the top. */
+.ptl-trace { fill: none; stroke: var(--accent-color); stroke-width: 1.5; stroke-linejoin: miter; }
+.ptl-trace--ref { stroke: #6b6b6b; }
+.ptl-trace-fill { fill: var(--accent-color); fill-opacity: 0.18; }
+.ptl-trace-fill--ref { fill: #6b6b6b; }
+
+/* Hand-drag panning: on the time axis, with Space held, or middle-drag. */
+.ptl-plot--pannable svg, .ptl-plot--editable.ptl-plot--pannable svg { cursor: grab; }
+.ptl-plot--panning svg, .ptl-plot--editable.ptl-plot--panning svg { cursor: grabbing; }

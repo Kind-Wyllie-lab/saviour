@@ -33,6 +33,9 @@ def _web(**config_overrides):
     facade.get_uptime.return_value = 123
     facade.get_ptp_sync.return_value = 0
     facade.get_modules_by_target.return_value = {}
+    facade.get_rig_check.return_value = {
+        "level": "ok", "ok": True, "pending": False, "items": [],
+        "summary": "No expected hardware set"}
     facade.is_module_recording.return_value = False
     facade.check_ptp_sync.return_value = {
         "ok": True, "max_offset_us": 5.0, "threshold_us": 50}
@@ -115,6 +118,22 @@ class TestState:
         assert data["ptp"]["start_gate_ns"] == 50_000
         assert data["ptp"]["synced"] is True
         assert data["disk"]["status"] == "unknown"
+        assert data["ui_clients"] == {"total": 0, "admins": 0, "ips": []}
+
+    def test_state_counts_ui_clients(self):
+        web, password = _web()
+        guest = web.socketio.test_client(web.app)
+        admin = web.socketio.test_client(web.app, auth={"password": password})
+        try:
+            data = web.app.test_client().get(
+                "/api/v1/state", headers=_auth(password)).get_json()
+        finally:
+            guest.disconnect()
+            admin.disconnect()
+        assert data["ui_clients"]["total"] == 2
+        assert data["ui_clients"]["admins"] == 1
+        # The Socket.IO test client has no remote address.
+        assert len(data["ui_clients"]["ips"]) == 1
 
     def test_state_ptp_not_synced_when_over_gate(self):
         web, password = _web(**{"recording.ptp_start_gate_us": 50})
@@ -429,6 +448,18 @@ class TestTtlPulse:
         assert resp.get_json()["error"]["code"] == "pin_not_output"
         web.facade.send_command.assert_not_called()
 
+    def test_scheduled_pin_409_names_the_protocol(self):
+        web, password = self._pulse_web(pins={"2": {"mode": "scheduled"}})
+        resp = web.app.test_client().post(
+            "/api/v1/modules/ttl1/pulse", json={"pin": 2},
+            headers=_auth(password))
+        assert resp.status_code == 409
+        err = resp.get_json()["error"]
+        assert err["code"] == "pin_busy"
+        assert "session protocol" in err["message"]
+        assert 'mode to "None"' not in err["message"]
+        web.facade.send_command.assert_not_called()
+
     def test_generator_driven_pin_409(self):
         web, password = self._pulse_web()
         resp = web.app.test_client().post(
@@ -687,9 +718,23 @@ class TestSessionCreate:
         assert resp.get_json()["session_name"] == "MyExp_all_20260907"
         assert resp.get_json()["state"] == "pending"
         web.facade.create_session.assert_called_once_with(
-            "MyExp", "all", None, "asg", unattended=False)
+            "MyExp", "all", None, "asg", unattended=False, protocol_name=None,
+            ephys=False, external_sync=None)
         web._write_session_metadata.assert_called_once()
         web.facade.force_start_session.assert_not_called()
+
+    def test_create_passes_the_protocol_name(self):
+        web, password = _web()
+        web.facade.create_session.return_value = {
+            "success": True, "session_name": "MyExp_all_20260907"}
+        web.facade.get_recording_sessions.return_value = {
+            "MyExp_all_20260907": _session("MyExp_all_20260907", state="pending"),
+        }
+        web.app.test_client().post(
+            "/api/v1/sessions",
+            json={"name": "MyExp", "target": "all", "protocol": "tones"},
+            headers=_auth(password))
+        assert web.facade.create_session.call_args.kwargs["protocol_name"] == "tones"
 
     def test_create_with_autostart(self):
         web, password = _web()
@@ -1252,6 +1297,30 @@ class TestSyncRig:
         web.facade.send_command.assert_called_once_with(
             "microphone_4703", "sync_selftest", {"pulses": 12, "interval_s": 1.5})
 
+    def test_selftest_passes_calibrate(self):
+        web, password = self._web()
+        client = web.app.test_client()
+        url = "/api/v1/modules/microphone_4703/sync_selftest"
+        assert client.post(url, json={"calibrate": False},
+                           headers=_auth(password)).status_code == 202
+        web.facade.send_command.assert_called_once_with(
+            "microphone_4703", "sync_selftest", {"calibrate": False})
+        assert client.post(url, json={"calibrate": "no"},
+                           headers=_auth(password)).status_code == 400
+
+    def test_selftest_passes_mic_input_and_external_distance(self):
+        web, password = self._web()
+        client = web.app.test_client()
+        url = "/api/v1/modules/microphone_4703/sync_selftest"
+        body = {"mic_input": "current", "external_distance_m": 0.5}
+        assert client.post(url, json=body, headers=_auth(password)).status_code == 202
+        web.facade.send_command.assert_called_once_with(
+            "microphone_4703", "sync_selftest", body)
+        for bad in ({"mic_input": "external"}, {"external_distance_m": -1},
+                    {"external_distance_m": True}, {"external_distance_m": "1"}):
+            assert client.post(url, json=bad,
+                               headers=_auth(password)).status_code == 400
+
     def test_selftest_rejects_non_microphone_and_bad_numbers(self):
         web, password = self._web()
         client = web.app.test_client()
@@ -1308,3 +1377,96 @@ class TestSyncRig:
                         headers=_auth(password))
         assert r.status_code == 404
         web.facade.send_command.assert_not_called()
+
+
+class TestLightingConfigPatchWhileRecording:
+    def test_dmx_lighting_patch_allowed_while_recording(self):
+        web, password = _web()
+        web.facade.get_modules.return_value = {
+            "dmx_lighting_ab12": {"type": "dmx_lighting"}}
+        web.facade.is_module_recording.return_value = True
+        resp = web.app.test_client().patch(
+            "/api/v1/modules/dmx_lighting_ab12/config",
+            json={"dmx_lighting": {"schedule": {"lights_on": "06:30"}}},
+            headers=_auth(password))
+        assert resp.status_code != 409
+
+
+class TestSecretsMasked:
+    """The Samba export.share_password must not leave the controller in any
+    REST response (seen 2026-11-16: a PATCH .../config response printed it
+    in config_diffs). Masked as "***"; a masked value sent back is dropped."""
+
+    PW = "real-share-pw"
+
+    def _web(self):
+        web, password = _web()
+        cfg = {"camera": {"fps": 30},
+               "export": {"share_path": "//10.0.0.1/share",
+                          "share_password": self.PW}}
+        web.facade.get_modules.return_value = {
+            "cam1": {"type": "camera", "config": cfg,
+                     "config_diffs": [("export.share_password", self.PW, None)]}}
+        web.facade.is_module_recording.return_value = False
+        state = {"true_config": cfg, "target_config": cfg, "status": "FAILED",
+                 "diffs": [("export.share_password", self.PW, None)]}
+        web.facade.get_module_configs.return_value = {"cam1": state}
+        return web, password
+
+    def test_module_list_and_detail(self):
+        web, password = self._web()
+        c = web.app.test_client()
+        for url in ("/api/v1/modules", "/api/v1/modules/cam1"):
+            body = c.get(url, headers=_auth(password)).get_data(as_text=True)
+            assert self.PW not in body
+            assert '"***"' in body
+
+    def test_config_read_including_diffs(self):
+        web, password = self._web()
+        resp = web.app.test_client().get(
+            "/api/v1/modules/cam1/config", headers=_auth(password))
+        assert self.PW not in resp.get_data(as_text=True)
+        data = resp.get_json()
+        assert data["config"]["export"]["share_password"] == "***"
+        assert data["config"]["export"]["share_path"] == "//10.0.0.1/share"
+        assert data["config_diffs"] == [["export.share_password", "***", None]]
+
+    def test_patch_response_masked_and_roundtrip_keeps_real_password(self):
+        web, password = self._web()
+        resp = web.app.test_client().patch(
+            "/api/v1/modules/cam1/config",
+            json={"camera": {"fps": 60}, "export": {"share_password": "***"}},
+            headers=_auth(password))
+        assert self.PW not in resp.get_data(as_text=True)
+        sent = web.facade.send_command.call_args[0][2]
+        assert sent["export"]["share_password"] == self.PW  # not "***"
+        assert sent["camera"]["fps"] == 60
+
+    def test_a_new_password_can_still_be_set(self):
+        web, password = self._web()
+        web.app.test_client().patch(
+            "/api/v1/modules/cam1/config",
+            json={"export": {"share_password": "new-pw"}}, headers=_auth(password))
+        assert web.facade.send_command.call_args[0][2]["export"]["share_password"] \
+            == "new-pw"
+
+
+class TestRigCheckRoutes:
+    def test_state_includes_rig(self):
+        web, password = _web()
+        body = web.app.test_client().get(
+            "/api/v1/state", headers=_auth(password)).get_json()
+        assert body["rig"]["level"] == "ok"
+
+    def test_readiness_includes_rig_but_not_in_ready(self):
+        web, password = _web()
+        web.facade.get_rig_check.return_value = {
+            "level": "error", "ok": False, "items": [], "summary": "missing"}
+        web.facade.get_modules_by_target.return_value = {
+            "cam1": {"online": True}}
+        web._nas_health = {"status": "ok"}
+        web._recording_module_ids = lambda ids: []
+        body = web.app.test_client().get(
+            "/api/v1/readiness", headers=_auth(password)).get_json()
+        assert body["rig"]["summary"] == "missing"
+        assert "rig" not in body["checks"]

@@ -74,6 +74,21 @@ class TestConfigSyncTransitions:
         })
         assert mgr._config_states["camera_abc"].status == ConfigSyncStatus.SYNCED
 
+    def test_module_reported_sections_ignored_in_diff(self):
+        """led_strip_status is written by the TTL module when it opens a
+        strip: adding one must read SYNCED, not FAILED on that section."""
+        mgr = _make_modules()
+        _register(mgr, "ttl_1")
+        strip = {"driver": "pio", "gpio": 4, "device": "/dev/leds0", "count": 60}
+        mgr.received_module_config("ttl_1", {"ttl": {"led_strips": {}},
+                                             "led_strip_status": {"strips": {}}})
+        mgr.set_target_module_config("ttl_1", {"ttl": {"led_strips": {"led": strip}},
+                                               "led_strip_status": {"strips": {}}})
+        mgr.received_module_config("ttl_1", {
+            "ttl": {"led_strips": {"led": strip}},
+            "led_strip_status": {"strips": {"led": {"count": 60}}}})
+        assert mgr._config_states["ttl_1"].status == ConfigSyncStatus.SYNCED
+
     def test_unregistered_module_auto_registered(self):
         """received_module_config for an unknown module should auto-register it."""
         mgr = _make_modules()
@@ -229,6 +244,22 @@ class TestExportCredentialsApplied:
         mgr.set_target_module_config("camera_abc", {"camera": {"fps": 60}})
         mgr.export_credentials_applied("camera_abc", self.CREDS)
         assert mgr._config_states["camera_abc"].status == ConfigSyncStatus.PENDING
+
+    def test_changed_share_updates_the_target_too(self):
+        """2026-11-05 basic->habitat switch: the baseline target came from a
+        get_config while modules still held the old share; pushing the new
+        share left them FAILED for good although they held what was sent."""
+        mgr = _make_modules()
+        _register(mgr)
+        old = {"camera": {"fps": 30},
+               "export": {"share_ip": "192.168.1.2", "share_path": "habitat_recording",
+                          "share_username": "", "share_password": ""}}
+        mgr.received_module_config("camera_abc", old)   # baseline target = old share
+        mgr.export_credentials_applied("camera_abc", self.CREDS)
+        state = mgr._config_states["camera_abc"]
+        assert state.status == ConfigSyncStatus.SYNCED
+        assert state.target_config["export"]["share_ip"] == "10.0.0.1"
+        assert state.true_config["export"]["share_path"] == "controller_share"
 
     def test_unknown_module_or_no_config_is_a_noop(self):
         mgr = _make_modules()

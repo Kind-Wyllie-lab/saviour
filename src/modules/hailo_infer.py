@@ -15,8 +15,22 @@ repo's `tools/convert_to_hailo.py`. For a HEF that only emits raw YOLO tensors
 (no on-chip NMS), see `apa_camera`'s `HailoRawDetector`.
 """
 
+import contextlib
+import os
+import re
+import urllib.request
+
 import cv2
 import numpy as np
+
+from modules.lp_decode import (
+    DECODE_METHODS,
+    LPModelError,
+    check_input_shape,
+    check_output_shape,
+    decode,
+    prepare_input,
+)
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -36,6 +50,41 @@ def _as_prob(x: np.ndarray) -> np.ndarray:
 
 # Where download_hefs.sh drops the curated stock HEFs on a deployed module.
 MODEL_DIR = "/usr/local/src/saviour/hailo_models"
+
+# HEFs uploaded from the web UI: the browser sends one to the controller,
+# which stages it at /hailo_models/<name> and tells the camera to fetch it
+# (`fetch_hef` on hailo_camera; apa_camera has its own copy). Outside the
+# source tree so a code update never touches them.
+USER_HEF_DIR = "/var/lib/saviour/hailo_models"
+HEF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.hef$")
+MAX_HEF_BYTES = 256 * 1024 * 1024
+
+
+def download_hef(controller_url: str, filename: str, dest_dir: str = USER_HEF_DIR) -> int:
+    """Fetch `<controller_url>/hailo_models/<filename>` into `dest_dir`
+    (via a `.part` file, so a failed download never leaves a truncated HEF).
+    Returns the size in bytes; raises on a bad name, a download error or a
+    file over MAX_HEF_BYTES."""
+    if not HEF_NAME_RE.match(filename or ""):
+        raise ValueError(f"Invalid HEF filename: {filename!r}")
+    url = f"{controller_url.rstrip('/')}/hailo_models/{filename}"
+    dest = os.path.join(dest_dir, filename)
+    tmp = dest + ".part"
+    os.makedirs(dest_dir, exist_ok=True)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp, open(tmp, "wb") as f:
+            total = 0
+            while chunk := resp.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_HEF_BYTES:
+                    raise ValueError("HEF larger than 256 MB")
+                f.write(chunk)
+        os.replace(tmp, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    return total
 
 # 80-class COCO label set (yolov8/yolov6/yolov5/yolox model-zoo detection HEFs).
 COCO_LABELS = [
@@ -127,6 +176,17 @@ CURATED_MODELS = {
         "task": "detection",
         "labels": ["rat"],
     },
+    "rubberducks_yolov8n": {
+        # Custom single-class rubber duck detector (YOLOv8n, 640, on-chip
+        # NMS), compiled for hailo8l; a demo / test object for the AI tab.
+        # Build of 2026-10-28 (sha256 62846bbe...). Same in-tree/not-fetched
+        # status as the rat detectors above.
+        "label": "Rubber duck detector (1 class)",
+        "category": "Object detection",
+        "hef": "rubberducks_yolov8n_640_h8l_nms.hef",
+        "task": "detection",
+        "labels": ["rubber duck"],
+    },
     "yolov8s_pose": {
         "label": "YOLOv8s-pose - body keypoints",
         "category": "Pose estimation",
@@ -138,6 +198,19 @@ CURATED_MODELS = {
         "category": "Pose estimation",
         "hef": "yolov8m_pose.hef",
         "task": "pose",
+    },
+    "rat_lp_384x640": {
+        # Single-view Lightning Pose rat model (11 keypoints: nose, ears, neck,
+        # shoulder/hip mid, tail base, 4 paws), LP 2.4.4, checkpoint
+        # epoch=84-step=6630-best, 384x640 input from 2304x1296 frames,
+        # compiled for hailo8l 2026-11-30 (828 calibration frames; sha256
+        # ff9337bc...). Tracked in-tree with its <name>.json sidecar
+        # (tools/convert_lp_pose_to_hailo.py), which hailo_camera loads as
+        # the model metadata; task lp_pose = keypoints into the CSV.
+        "label": "Rat pose - Lightning Pose, 11 keypoints",
+        "category": "Pose estimation",
+        "hef": "rat_lp_384x640.hef",
+        "task": "lp_pose",
     },
     "yolov8s_seg": {
         "label": "YOLOv8s-seg - instance masks",
@@ -229,9 +302,10 @@ class HailoDetector:
                     continue
                 box = (int(x1 * ow), int(y1 * oh),
                        int((x2 - x1) * ow), int((y2 - y1) * oh))
-                detections.append(Detection(
-                    class_id if class_id < len(labels) else 0, score, box
-                ))
+                # Keep the real class index even past the end of `labels`:
+                # an uploaded HEF may have more classes than were named, and
+                # callers already fall back to the index for an unnamed one.
+                detections.append(Detection(class_id, score, box))
         detections.sort(key=lambda d: d.conf, reverse=True)
         return detections
 
@@ -783,6 +857,61 @@ class HailoDepthEstimator:
 
     def set_threshold(self, threshold: float) -> None:
         self._threshold = threshold
+
+    def close(self):
+        self._hailo.close()
+
+
+class HailoLPPoseDetector:
+    """
+    A single-view Lightning Pose heatmap model (tools/convert_lp_pose_to_hailo.py)
+    for hailo_camera's per-frame keypoints. The .hef contract and the decode
+    live in modules/lp_decode.py; this class only owns the device.
+
+    Outputs are read as FLOAT32 (picamera2's Hailo wrapper default), so
+    HailoRT applies each output's quantisation scale/zero-point itself, for
+    8-bit and 16-bit output layers alike; nothing here sees raw integers.
+    The input and output shapes are checked against the sidecar metadata at
+    load and a mismatch raises LPModelError instead of guessing a layout.
+    """
+
+    task = "lp_pose"
+
+    def __init__(self, hef_path: str, meta, decode_method: str = "exact"):
+        from picamera2.devices.hailo import Hailo
+        if decode_method not in DECODE_METHODS:
+            raise ValueError(f"hailo.lp_decode must be one of {DECODE_METHODS}")
+        self.meta = meta
+        self.decode_method = decode_method
+        self._hailo = Hailo(hef_path)
+        try:
+            inputs, outputs = self._hailo.describe()
+            if len(inputs) != 1:
+                raise LPModelError(f"HEF has {len(inputs)} inputs; an LP model has one")
+            check_input_shape(meta, inputs[0][1])
+            if len(outputs) != 1:
+                raise LPModelError(
+                    f"HEF has {len(outputs)} outputs ({[o[0] for o in outputs]}); an "
+                    "LP heatmap model has exactly one")
+            check_output_shape(meta, outputs[0][1])
+            self.output_desc = (f"{outputs[0][0]} {tuple(outputs[0][1])} "
+                                f"{getattr(outputs[0][2], 'name', outputs[0][2])} "
+                                "native, read as FLOAT32")
+        except Exception:
+            self._hailo.close()
+            raise
+
+    def infer(self, frame_bgr: np.ndarray) -> np.ndarray:
+        """BGR frame -> the .hef's raw (Hm, Wm, K) float32 heatmaps."""
+        return np.asarray(self._hailo.run(prepare_input(frame_bgr, self.meta.input_size)),
+                          dtype=np.float32)
+
+    def decode(self, raw: np.ndarray, out_size: tuple[int, int]) -> np.ndarray:
+        """(K, 3) x, y, conf in `out_size` (width, height) pixels."""
+        return decode(raw, self.meta, out_size=out_size, method=self.decode_method)
+
+    def set_threshold(self, threshold: float) -> None:
+        pass   # the CSV keeps every value; the overlay threshold lives in the module
 
     def close(self):
         self._hailo.close()

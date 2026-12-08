@@ -16,10 +16,16 @@ Author: Andrew SG
 """
 
 import contextlib
+import json
 import os
+import queue
+import re
 import sys
+import threading
 import time
+import urllib.request
 from collections import deque
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -29,10 +35,30 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.camera_base import CameraBase
 
 # Detection + the on-chip-NMS picamera2 wrapper are shared with hailo_camera.
-from modules.hailo_infer import Detection, HailoDetector
-from modules.module import check
+from modules.hailo_infer import MODEL_DIR, Detection, HailoDetector
+from modules.module import check, command
+
+# HEFs uploaded from the web UI (fetch_hef). Outside the source tree so a
+# code update never touches them; MODEL_DIR holds the bundled/zoo HEFs.
+USER_HEF_DIR = "/var/lib/saviour/hailo_models"
+HAILO_DEVICE = "/dev/hailo0"
+_HEF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.hef$")
+MAX_HEF_BYTES = 256 * 1024 * 1024
 
 __all__ = ["Detection", "HailoDetector"]  # re-exported for existing importers
+
+
+class TrackSnapshot(NamedTuple):
+    """One tracking result, published by the inference worker and read
+    without a lock by the capture and preview threads (a single attribute
+    assignment swaps it)."""
+    seq: int                       # increments per result
+    det_cx: int | None             # tracked position, main-stream px; None = no track
+    det_cy: int | None
+    in_zone: bool
+    conf: float | None             # detection accepted on the source frame
+    det: Detection | None          # for the overlay's label
+    frame_id: int                  # CSV frame_id of the frame it was computed on
 
 
 # ---------------------------------------------------------------------------
@@ -301,11 +327,41 @@ class BlobTracker:
 
 class APACameraModule(CameraBase):
     CONFIG_FILENAME = "apa_camera_config.json"
-    CSV_EXTRA_COLUMNS = ["det_cx", "det_cy", "in_zone"]
+    # det_cx/det_cy: tracked (filtered) centroid, main-stream px; det_conf:
+    # confidence of the detection accepted on this frame, blank when the
+    # position is held over from an earlier frame (within lost_timeout_s).
+    # det_frame_id: the frame those values were computed on. Tracking runs on
+    # its own thread at whatever rate inference allows, so a row repeats the
+    # latest result until a new one lands; det_conf is only on the first row
+    # after each new result.
+    CSV_EXTRA_COLUMNS = ["det_cx", "det_cy", "in_zone", "det_conf", "det_frame_id"]
     _DEFAULT_BITRATE_MB = 2
 
     def __init__(self, module_type="apa_camera"):
         super().__init__(module_type)
+
+        # ── APA: inference worker ───────────────────────────────────────────
+        # Detection used to run inside the capture callback, on every frame:
+        # with the rat HEF on a Hailo-8L at 1000x1000 / 25 fps that callback
+        # sat at ~79% of a core and ~13% of frames were dropped (2026-11-10,
+        # CHANGELOG 2026-11-16). Now the callback only hands
+        # the newest frame to this worker (one-slot, drop-oldest queue) and
+        # reads the latest TrackSnapshot back.
+        # _det_lock is held around detect() and around any detector swap or
+        # close: closing HailoRT under an in-flight run() is a hard SIGABRT.
+        self._det_lock = threading.Lock()
+        self._infer_q: queue.Queue = queue.Queue(maxsize=1)
+        self._infer_stop = threading.Event()
+        self._infer_worker: threading.Thread | None = None
+        self._infer_every_n = 1
+        self._infer_counter = 0
+        self._track_snapshot: TrackSnapshot | None = None
+        self._snapshot_seq = 0
+        self._csv_snapshot_seq = -1          # last snapshot whose conf went into the CSV
+        self._infer_latency_s: deque = deque(maxlen=250)
+        self._infer_done_t: deque = deque(maxlen=250)
+        self._infer_handed = 0
+        self._infer_stats_t = time.monotonic()
 
         # ── APA: detection state ────────────────────────────────────────────
         self.detector: HailoDetector | None = None
@@ -319,22 +375,35 @@ class APACameraModule(CameraBase):
         self._inference_fault: str | None = None
         self._labels: list[str] = ["rat"]
         self.threshold = 0.55
-        self.max_detections = 2
-        self._detection_buffer = deque(maxlen=3)
-        self._last_known_det: Detection | None = None
-
-        # ── APA: position tracking ───────────────────────────────────────────
-        self.last_cx = None
-        self.last_cy = None
+        # ── APA: position tracking (one animal per trial) ───────────────────
+        # _update_track() turns each frame's detections into one smoothed
+        # position: the zone test, CSV columns and overlay all use it.
+        self._track_pos: tuple[float, float] | None = None
+        self._track_det: Detection | None = None     # for the overlay's label/conf
+        self._track_seen_t = 0.0                     # monotonic time of last accepted detection
+        self._jump_cand: tuple[float, float, int] | None = None  # far detection: (cx, cy, frames seen)
+        self._frame_conf: float | None = None        # detection accepted on the current frame
+        self.smoothing = 0.5
+        self.max_jump_frac = 0.15
+        self.jump_confirm_frames = 3
+        self.lost_timeout_s = 0.5
         self._prev_in_zone: bool = False
+        self._last_zone_state_t = 0.0
 
         # (mask/shock-zone geometry is computed per-frame from the current array shape)
+        # Each overlay has independent *_display (livestream) and *_record
+        # (burned into the recorded main stream) switches.
         self.mask_radius = None
         self.mask_center_x_offset = 0
         self.mask_center_y_offset = 0
-        self.mask_enabled = False
-        self.shock_zone_enabled = False
-        self.shock_zone_display = False
+        self.mask_display = True
+        self.mask_record = True
+        self._mask_cache: tuple | None = None   # (key, uint8 mask image)
+        self.shock_zone_display = True
+        self.shock_zone_record = False
+        self.track_display = True
+        self.track_record = False
+        self._detector_sig: tuple | None = None
         self.shock_zone_angle_span = 0
         self.shock_zone_start_angle = 0
         self.shock_zone_inner_offset = 0
@@ -344,6 +413,7 @@ class APACameraModule(CameraBase):
         # ── Apply APA config ─────────────────────────────────────────────────
         self._configure_mask_and_shock_zone()
         self._configure_object_detection()
+        self._start_inference_worker()
 
 
     # -----------------------------------------------------------------------
@@ -369,26 +439,53 @@ class APACameraModule(CameraBase):
     def _configure_object_detection(self):
         self._labels = self.config.get("object_detection.labels", ["rat"])
         self.threshold = self.config.get("object_detection.threshold", 0.55)
-        self.max_detections = self.config.get("object_detection.max_detections", 2)
+        self.smoothing = min(0.95, max(0.0, float(self.config.get("object_detection.smoothing", 0.5))))
+        self.max_jump_frac = float(self.config.get("object_detection.max_jump_frac", 0.15))
+        self.jump_confirm_frames = max(1, int(self.config.get("object_detection.jump_confirm_frames", 3)))
+        self.lost_timeout_s = float(self.config.get("object_detection.lost_timeout_s", 0.5))
+        self._infer_every_n = max(1, int(self.config.get("object_detection.infer_every_n", 1)))
+        with self._det_lock:
+            self._configure_detector_locked()
 
+    def _configure_detector_locked(self):
+        """Build, swap or close the detector. Caller holds _det_lock, so the
+        inference worker is never inside detect() while this runs."""
         if not self.config.get("object_detection.enabled", False):
             if self.detector is not None:
                 self.detector.close()
                 self.detector = None
                 self._detector_backend = None
+            self._detector_sig = None
+            self._track_snapshot = None   # don't leave a stale position on screen
             self._inference_fault = None  # nothing expected
             self._sync_hardware_fault()
             return
 
         new_backend = self.config.get("object_detection.backend", "hailo")
-        if self.detector is not None and self._detector_backend == new_backend:
-            return  # same backend already running
+        model_path = self.config.get(
+            "object_detection.model_path",
+            "/usr/local/src/saviour/hailo_models/apa_rats_yolov8_nms.hef"
+        )
+        # Rebuild whenever anything the detector is constructed from changes
+        # (not just the backend): a new HEF, blob-tracker tuning, or the
+        # raw backend's threshold, which it only takes at init.
+        if new_backend == "blob":
+            sig = (new_backend, json.dumps(self.config.get("blob_tracker", {}), sort_keys=True))
+        elif new_backend == "hailo_raw":
+            sig = (new_backend, model_path, self.threshold)
+        else:
+            sig = (new_backend, model_path)
+        if self.detector is not None and self._detector_sig == sig:
+            if hasattr(self.detector, "set_threshold"):
+                self.detector.set_threshold(self.threshold)
+            return  # same detector already running
 
         if self.detector is not None:
             self.detector.close()
             self.detector = None
 
         self._detector_backend = new_backend
+        self._detector_sig = sig
 
         if new_backend == "blob":
             bt = self.config.get("blob_tracker", {})
@@ -409,10 +506,6 @@ class APACameraModule(CameraBase):
             self._sync_hardware_fault()
             return
 
-        model_path = self.config.get(
-            "object_detection.model_path",
-            "/usr/share/hailo-models/yolov8n.hef"
-        )
         try:
             if new_backend == "hailo_raw":
                 self.detector = HailoRawDetector(model_path, threshold=self.threshold)
@@ -425,6 +518,7 @@ class APACameraModule(CameraBase):
             self.logger.error(f"Failed to initialise Hailo detector: {e}")
             self.detector = None
             self._detector_backend = None
+            self._detector_sig = None
             self._inference_fault = (
                 f"Hailo AI HAT unavailable for object detection: {e}"
             )
@@ -447,8 +541,12 @@ class APACameraModule(CameraBase):
 
     def _start_new_recording(self) -> bool:
         result = super()._start_new_recording()
-        if hasattr(self.detector, 'reset'):
-            self.detector.reset()
+        with self._det_lock:
+            if hasattr(self.detector, 'reset'):
+                self.detector.reset()
+        # frame_id restarts at 0 with the new segment; a snapshot from before
+        # would carry an id from the old numbering into the new CSV.
+        self._track_snapshot = None
         return result
 
 
@@ -457,37 +555,196 @@ class APACameraModule(CameraBase):
     # -----------------------------------------------------------------------
 
     def _process_main_frame(self, m: MappedArray, timing) -> dict:
-        self._apply_mask(m)
+        """Capture thread: no inference here (see the worker in __init__).
+        Hand the frame over, then overlay and fill the CSV from the latest
+        published TrackSnapshot."""
+        if self.mask_record:
+            self._apply_mask(m)
 
-        det_cx = det_cy = None
-        in_zone = False
+        tracking = self.config.get("object_detection.enabled", False)
+        snap = None
+        if tracking:
+            self._infer_counter += 1
+            if self._infer_counter % self._infer_every_n == 0:
+                self._hand_to_worker(m.array, timing.timestamp_ns, self._frame_id)
+            snap = self._track_snapshot
 
-        if self.config.get("object_detection.enabled", False):
-            self._detect_objects(m)
-            if self._last_known_det is not None:
-                x, y, w, h = self._last_known_det.box
-                det_cx = int(x + w / 2)
-                det_cy = int(y + h / 2)
-                in_zone = self._is_in_shock_zone(det_cx, det_cy)
+        # Recorded overlays go on after the hand-off so they never feed detection.
+        if self.shock_zone_record:
+            self._apply_shock_zone(m)
+        if tracking and self.track_record:
             self._draw_detections(m)
 
-            if det_cx is not None and in_zone != self._prev_in_zone:
-                self.communication.send_status({
-                    "type": "zone_entered" if in_zone else "zone_exited",
-                    "timestamp_ns": timing.timestamp_ns,
-                })
-                self._prev_in_zone = in_zone
-
+        if snap is None:
+            return {"det_cx": "", "det_cy": "", "in_zone": "", "det_conf": "",
+                    "det_frame_id": ""}
+        conf = ""
+        if snap.seq != self._csv_snapshot_seq:
+            self._csv_snapshot_seq = snap.seq
+            if snap.conf is not None:
+                conf = round(snap.conf, 3)
+        tracked = snap.det_cx is not None
         return {
-            "det_cx": det_cx if det_cx is not None else "",
-            "det_cy": det_cy if det_cy is not None else "",
-            "in_zone": int(in_zone) if det_cx is not None else "",
+            "det_cx": snap.det_cx if tracked else "",
+            "det_cy": snap.det_cy if tracked else "",
+            "in_zone": int(snap.in_zone) if tracked else "",
+            "det_conf": conf,
+            "det_frame_id": snap.frame_id,
         }
 
+    def _hand_to_worker(self, frame: np.ndarray, timestamp_ns: int, frame_id: int) -> None:
+        """Copy the frame (tracking only looks inside the arena mask, whether
+        or not the mask is burned into the recording) and put it in the
+        one-slot queue, replacing any frame the worker hasn't picked up."""
+        work = frame.copy() if self.mask_record else self._masked_copy(frame)
+        if work is frame:
+            work = frame.copy()
+        try:
+            self._infer_q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self._infer_q.put_nowait((work, timestamp_ns, frame_id))
+            self._infer_handed += 1
+        except queue.Full:
+            pass
+
+    def _track_frame(self, frame: np.ndarray, timestamp_ns: int, frame_id: int) -> None:
+        """Worker thread: detect, update the track, test the zone, send the
+        zone events, publish a TrackSnapshot. Event timestamps are those of
+        the frame that was analysed, not of when the result came out."""
+        dets = self._detect_objects(frame)
+        self._update_track(dets, time.monotonic())
+        det_cx = det_cy = None
+        in_zone = False
+        if self._track_pos is not None:
+            det_cx, det_cy = (int(v) for v in self._track_pos)
+            in_zone = bool(self._is_in_shock_zone(det_cx, det_cy))
+
+        # Losing the animal counts as leaving the zone, so a stale
+        # "entered" can't stand while nothing is tracked.
+        if in_zone != self._prev_in_zone:
+            event = {
+                "type": "zone_entered" if in_zone else "zone_exited",
+                "timestamp_ns": timestamp_ns,
+            }
+            if det_cx is None:
+                event["reason"] = "lost"
+            self.communication.send_status(event)
+            self._prev_in_zone = in_zone
+
+        # Periodic report on top of the edges: the controller holds an
+        # automated shock on only while these keep arriving, so a camera
+        # that crashes mid-zone can't leave it running.
+        now = time.monotonic()
+        if now - self._last_zone_state_t >= self._ZONE_STATE_PERIOD_S:
+            self._last_zone_state_t = now
+            self.communication.send_status({
+                "type": "zone_state",
+                "in_zone": in_zone,
+                "tracking": det_cx is not None,
+                "det_cx": det_cx,
+                "det_cy": det_cy,
+                "det_conf": round(float(self._track_det.conf), 3)
+                            if self._track_det is not None else None,
+                "infer_hz": self._infer_rate_hz(now),
+                "timestamp_ns": timestamp_ns,
+            })
+
+        self._snapshot_seq += 1
+        self._track_snapshot = TrackSnapshot(
+            seq=self._snapshot_seq, det_cx=det_cx, det_cy=det_cy, in_zone=in_zone,
+            conf=float(self._frame_conf) if self._frame_conf is not None else None,
+            det=self._track_det if det_cx is not None else None,
+            frame_id=frame_id,
+        )
+
+    # -----------------------------------------------------------------------
+    # Inference worker
+    # -----------------------------------------------------------------------
+
+    _INFER_STATS_PERIOD_S = 60.0
+
+    def _start_inference_worker(self) -> None:
+        if self._infer_worker and self._infer_worker.is_alive():
+            return
+        self._infer_stop.clear()
+        self._infer_worker = threading.Thread(
+            target=self._inference_worker, daemon=True, name="apa-infer")
+        self._infer_worker.start()
+
+    def _stop_inference_worker(self, timeout: float = 3.0) -> bool:
+        """Signal and join the worker. Must return True before the detector is
+        closed at module stop. False if it didn't stop in time."""
+        self._infer_stop.set()
+        worker = self._infer_worker
+        if worker is None:
+            return True
+        worker.join(timeout)
+        if worker.is_alive():
+            return False
+        self._infer_worker = None
+        return True
+
+    def _inference_worker(self) -> None:
+        self.logger.info("APA inference worker started")
+        while not self._infer_stop.is_set():
+            try:
+                frame, timestamp_ns, frame_id = self._infer_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if not self.config.get("object_detection.enabled", False):
+                continue
+            t0 = time.monotonic()
+            try:
+                self._track_frame(frame, timestamp_ns, frame_id)
+            except Exception as e:
+                self.logger.error(f"APA tracking error: {e}")
+            t1 = time.monotonic()
+            self._infer_latency_s.append(t1 - t0)
+            self._infer_done_t.append(t1)
+            self._maybe_log_infer_stats(t1)
+        self.logger.info("APA inference worker stopped")
+
+    def _infer_rate_hz(self, now: float, window_s: float = 5.0) -> float:
+        recent = [t for t in self._infer_done_t if now - t <= window_s]
+        if len(recent) < 2:
+            return 0.0
+        return round((len(recent) - 1) / max(1e-6, recent[-1] - recent[0]), 1)
+
+    def _maybe_log_infer_stats(self, now: float) -> None:
+        if now - self._infer_stats_t < self._INFER_STATS_PERIOD_S:
+            return
+        self._infer_stats_t = now
+        lat = sorted(self._infer_latency_s)
+        if not lat:
+            return
+        p50 = lat[len(lat) // 2] * 1000
+        p95 = lat[min(len(lat) - 1, int(len(lat) * 0.95))] * 1000
+        self.logger.info(
+            f"APA tracking: {self._infer_rate_hz(now)} Hz, "
+            f"track step p50 {p50:.0f} ms / p95 {p95:.0f} ms, "
+            f"{self._infer_handed} frames handed over since last report")
+        self._infer_handed = 0
+
     def _process_lores_frame(self, m: MappedArray, timing) -> None:
-        self._apply_mask(m)
-        self._apply_shock_zone(m)
-        if self.config.get("object_detection.enabled", False):
+        if self.mask_display:
+            self._apply_mask(m)
+        if self.shock_zone_display:
+            self._apply_shock_zone(m)
+        if self.track_display and self.config.get("object_detection.enabled", False):
+            self._draw_detections(m)
+
+    def _process_main_preview_frame(self, m, timing) -> None:
+        """High-quality livestream: a copy of the recorded frame, so it already
+        carries every *_record overlay. Add only the display-only ones (a
+        recorded overlay can't be taken back off the preview)."""
+        if self.mask_display and not self.mask_record:
+            self._apply_mask(m)
+        if self.shock_zone_display and not self.shock_zone_record:
+            self._apply_shock_zone(m)
+        if (self.track_display and not self.track_record
+                and self.config.get("object_detection.enabled", False)):
             self._draw_detections(m)
 
     def _apply_framerate(self, arr, framerate: str, stream: str = "main") -> None:
@@ -520,47 +777,106 @@ class APACameraModule(CameraBase):
     # Object detection
     # -----------------------------------------------------------------------
 
-    def _detect_objects(self, m: MappedArray):
+    # Candidates considered per frame: the track takes the nearest one, so a
+    # brighter false positive elsewhere doesn't steal it.
+    _MAX_CANDIDATES = 5
+    # zone_state report rate while tracking (the controller's auto shocking
+    # treats a report older than apa.auto_shock.zone_state_timeout_s as stale).
+    _ZONE_STATE_PERIOD_S = 0.2
+
+    def _detect_objects(self, frame: np.ndarray) -> list[Detection]:
+        """Detections on this frame, most confident first (at most
+        _MAX_CANDIDATES); [] when there's no detector or inference fails."""
         if self.detector is None:
-            return
-        frame = m.array
+            return []
         if frame.dtype != np.uint8:
             frame = frame.astype(np.uint8)
         if frame.ndim != 3 or frame.shape[2] != 3:
+            return []
+        with self._det_lock:
+            detector = self.detector
+            if detector is None:
+                return []
+            try:
+                return detector.detect(frame, self._labels)[: self._MAX_CANDIDATES]
+            except Exception as e:
+                self.logger.error(f"Hailo inference error: {e}")
+                return []
+
+    @staticmethod
+    def _centre(det: Detection) -> tuple[float, float]:
+        x, y, w, h = det.box
+        return x + w / 2, y + h / 2
+
+    def _update_track(self, dets: list[Detection], now: float) -> None:
+        """Fold this frame's detections into the single tracked position.
+
+        - With a track: take the nearest detection within the jump gate
+          (max_jump_frac × the frame's short side) and smooth towards it
+          (position = smoothing × old + (1 − smoothing) × new).
+        - Starting a track, or jumping outside the gate, needs the most
+          confident detection to be seen near the same place
+          jump_confirm_frames frames running: a one-frame false positive is
+          ignored, while a real relocation (or the animal reappearing) is
+          picked up.
+        - No accepted detection for lost_timeout_s clears the track, so the
+          position, CSV columns and zone state don't freeze on the last
+          sighting.
+        """
+        self._frame_conf = None
+        if self._track_pos is not None and now - self._track_seen_t > self.lost_timeout_s:
+            self._track_pos = self._track_det = None
+            self._jump_cand = None
+        if not dets:
             return
-        try:
-            dets = self.detector.detect(frame, self._labels)[: self.max_detections]
-            if dets:
-                self._last_known_det = dets[0]
-                self._detection_buffer.append(dets[0])
-            else:
-                self._detection_buffer.append(None)
-        except Exception as e:
-            self.logger.error(f"Hailo inference error: {e}")
+
+        gate = self.max_jump_frac * min(self.width or 1, self.height or 1)
+        if self._track_pos is not None:
+            tx, ty = self._track_pos
+            nearest = min(dets, key=lambda d: np.hypot(self._centre(d)[0] - tx,
+                                                       self._centre(d)[1] - ty))
+            nx, ny = self._centre(nearest)
+            if np.hypot(nx - tx, ny - ty) <= gate:
+                self._jump_cand = None
+                self._accept(nearest, now, reset=False)
+                return
+
+        # No track, or every candidate is a jump: count the top one towards
+        # (re)acquiring.
+        cx, cy = self._centre(dets[0])
+        if self._jump_cand is not None and np.hypot(cx - self._jump_cand[0],
+                                                    cy - self._jump_cand[1]) <= gate:
+            count = self._jump_cand[2] + 1
+        else:
+            count = 1
+        self._jump_cand = (cx, cy, count)
+        if count >= self.jump_confirm_frames:
+            self._jump_cand = None
+            self._accept(dets[0], now, reset=True)
+
+    def _accept(self, det: Detection, now: float, reset: bool) -> None:
+        cx, cy = self._centre(det)
+        if reset or self._track_pos is None:
+            self._track_pos = (cx, cy)
+        else:
+            a = self.smoothing
+            px, py = self._track_pos
+            self._track_pos = (a * px + (1 - a) * cx, a * py + (1 - a) * cy)
+        self._track_det = det
+        self._track_seen_t = now
+        self._frame_conf = det.conf
 
 
     def _draw_detections(self, m: MappedArray) -> None:
         try:
-            if self._last_known_det is None:
+            # The worker owns the tracker; draw its last published result.
+            snap = self._track_snapshot
+            if snap is None or snap.det_cx is None or snap.det is None:
                 return
-            det = self._last_known_det
-            x, y, w, h = det.box
-            if w <= 0 or h <= 0:
-                return
-
-            # Zone check and smoothing always in main-stream pixel space
-            cx = int(x + w / 2)
-            cy = int(y + h / 2)
-
-            if self.config.get("object_detection.coordinate_smoothing"):
-                alpha = 0.5
-                if self.last_cx is None: self.last_cx = cx
-                if self.last_cy is None: self.last_cy = cy
-                cx = int(alpha * cx + (1 - alpha) * self.last_cx)
-                cy = int(alpha * cy + (1 - alpha) * self.last_cy)
-            self.last_cx, self.last_cy = cx, cy
-
-            in_zone = self._is_in_shock_zone(cx, cy)
+            det = snap.det
+            # Tracked (smoothed) position, in main-stream pixel space
+            cx, cy = snap.det_cx, snap.det_cy
+            in_zone = snap.in_zone
             color = (0, 0, 255) if in_zone else (0, 255, 0)
 
             # Scale to the current frame's dimensions for drawing
@@ -573,8 +889,13 @@ class APACameraModule(CameraBase):
             cv2.circle(m.array, (draw_cx, draw_cy), 5, color, -1)
 
             if in_zone:
-                cv2.putText(m.array, "IN SHOCK ZONE", (50, 100),
-                            cv2.FONT_HERSHEY_SIMPLEX, 2.0, (0, 0, 255), 4, cv2.LINE_AA)
+                # Scaled to the frame (a fixed 2.0 filled the 640 px preview),
+                # bottom-left: the other overlays use the top and bottom-centre.
+                scale = max(0.4, fh * 0.001)
+                margin = max(6, int(fh * 0.02))
+                cv2.putText(m.array, "IN SHOCK ZONE", (margin, fh - margin),
+                            cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 255),
+                            max(1, round(scale * 2)), cv2.LINE_AA)
 
             lbl = (f"{self._labels[det.category]}" if det.category < len(self._labels)
                    else f"cls{det.category}")
@@ -593,10 +914,14 @@ class APACameraModule(CameraBase):
             self.mask_radius          = self.config.get("mask.mask_radius")
             self.mask_center_x_offset = self.config.get("mask.mask_center_x_offset") or 0
             self.mask_center_y_offset = self.config.get("mask.mask_center_y_offset") or 0
-            self.mask_enabled         = self.config.get("mask.mask_enabled")
+            self.mask_display         = bool(self.config.get("mask.mask_display", True))
+            self.mask_record          = bool(self.config.get("mask.mask_record", True))
+            self._mask_cache          = None
 
-            self.shock_zone_enabled      = self.config.get("shock_zone.shock_zone_enabled")
-            self.shock_zone_display      = self.config.get("shock_zone.shock_zone_display")
+            self.shock_zone_display      = bool(self.config.get("shock_zone.shock_zone_display", True))
+            self.shock_zone_record       = bool(self.config.get("shock_zone.shock_zone_record", False))
+            self.track_display = bool(self.config.get("object_detection.overlay_display", True))
+            self.track_record  = bool(self.config.get("object_detection.overlay_record", False))
             self.shock_zone_angle_span   = self.config.get("shock_zone.shock_zone_angle_span_deg")
             self.shock_zone_start_angle  = self.config.get("shock_zone.shock_zone_start_angle_deg") - 90
             self.shock_zone_inner_offset = self.config.get("shock_zone.shock_zone_inner_offset")
@@ -607,21 +932,37 @@ class APACameraModule(CameraBase):
             self.logger.error(f"Error configuring mask/shock zone: {e}")
 
 
+    def _mask_image(self, h: int, w: int) -> np.ndarray | None:
+        """The arena-circle mask for an h×w frame, cached per size and
+        geometry (lores and main differ, so the last one built is kept)."""
+        if self.mask_radius is None:
+            return None
+        key = (h, w, self.mask_radius, self.mask_center_x_offset, self.mask_center_y_offset)
+        if self._mask_cache is not None and self._mask_cache[0] == key:
+            return self._mask_cache[1]
+        r = int(0.5 * self.mask_radius * min(h, w))
+        if r <= 0:
+            return None
+        img = np.zeros((h, w), dtype="uint8")
+        cv2.circle(img, (w // 2 + self.mask_center_x_offset,
+                         h // 2 + self.mask_center_y_offset), r, 255, -1)
+        self._mask_cache = (key, img)
+        return img
+
     def _apply_mask(self, m: MappedArray) -> None:
-        if not self.mask_enabled or self.mask_radius is None:
-            return
-        h, w = m.array.shape[:2]
-        cx = w // 2 + self.mask_center_x_offset
-        cy = h // 2 + self.mask_center_y_offset
-        r  = int(0.5 * self.mask_radius * min(h, w))
-        if r > 0:
-            mask_img = np.zeros((h, w), dtype="uint8")
-            cv2.circle(mask_img, (cx, cy), r, 255, -1)
+        mask_img = self._mask_image(*m.array.shape[:2])
+        if mask_img is not None:
             m.array[:] = cv2.bitwise_and(m.array, m.array, mask=mask_img)
+
+    def _masked_copy(self, frame: np.ndarray) -> np.ndarray:
+        mask_img = self._mask_image(*frame.shape[:2])
+        if mask_img is None:
+            return frame
+        return cv2.bitwise_and(frame, frame, mask=mask_img)
 
 
     def _apply_shock_zone(self, m: MappedArray) -> None:
-        if not self.shock_zone_display or self.mask_radius is None:
+        if self.mask_radius is None:
             return
         h, w    = m.array.shape[:2]
         cx      = w // 2 + self.mask_center_x_offset
@@ -654,17 +995,74 @@ class APACameraModule(CameraBase):
         outer_r     = int(0.5 * self.mask_radius * min(self.height, self.width))
         inner_r     = max(0, int(self.shock_zone_inner_offset * outer_r))
         start_angle = self.shock_zone_start_angle - (self.shock_zone_angle_span * 0.5)
-        end_angle   = start_angle + self.shock_zone_angle_span
 
         dx, dy = cx - frame_cx, cy - frame_cy
         r      = np.hypot(dx, dy)
-        theta  = (np.degrees(np.arctan2(dy, dx)) + 360) % 360
+        theta  = np.degrees(np.arctan2(dy, dx)) % 360
 
         if not (inner_r <= r <= outer_r):
             return False
-        if start_angle < end_angle:
-            return start_angle <= theta <= end_angle
-        return theta >= start_angle or theta <= end_angle
+        # Modulo, so an arc that crosses 0°/360° (e.g. a zone centred on 0°)
+        # works; the raw start/end comparison missed those. bool(): numpy's
+        # bool_ isn't JSON serialisable, and zone_state carries this value.
+        return bool((theta - start_angle) % 360 <= self.shock_zone_angle_span)
+
+
+    # -----------------------------------------------------------------------
+    # HEF models — pick an on-device file or fetch an uploaded one
+    # -----------------------------------------------------------------------
+
+    @command()
+    def list_hefs(self) -> dict:
+        """On-device HEFs for the config card's model picker: the bundled /
+        model-zoo ones in MODEL_DIR plus uploads in USER_HEF_DIR, and whether
+        a Hailo accelerator is fitted at all."""
+        hefs = []
+        for source, folder in (("bundled", MODEL_DIR), ("uploaded", USER_HEF_DIR)):
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(folder, name)
+                if name.endswith(".hef") and os.path.isfile(path):
+                    hefs.append({"name": name, "path": path, "source": source,
+                                 "size_bytes": os.path.getsize(path)})
+        return {
+            "hailo_present": os.path.exists(HAILO_DEVICE),
+            "hefs": hefs,
+            "current": self.config.get("object_detection.model_path", ""),
+        }
+
+    @command()
+    def fetch_hef(self, controller_url: str = "", filename: str = "") -> dict:
+        """Download an uploaded HEF from the controller (GET
+        /hailo_models/<filename>, staged there by the web UI's upload) into
+        USER_HEF_DIR. Returns the refreshed list_hefs() plus `fetched`."""
+        if not _HEF_NAME_RE.match(filename or ""):
+            return {**self.list_hefs(), "error": f"Invalid HEF filename: {filename!r}"}
+        if not controller_url:
+            return {**self.list_hefs(), "error": "controller_url is required"}
+        url = f"{controller_url.rstrip('/')}/hailo_models/{filename}"
+        dest = os.path.join(USER_HEF_DIR, filename)
+        tmp = dest + ".part"
+        try:
+            os.makedirs(USER_HEF_DIR, exist_ok=True)
+            with urllib.request.urlopen(url, timeout=30) as resp, open(tmp, "wb") as f:
+                total = 0
+                while chunk := resp.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_HEF_BYTES:
+                        raise ValueError("HEF larger than 256 MB")
+                    f.write(chunk)
+            os.replace(tmp, dest)
+        except Exception as e:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            self.logger.error(f"fetch_hef {filename} failed: {e}")
+            return {**self.list_hefs(), "error": f"Download failed: {e}"}
+        self.logger.info(f"Fetched HEF {filename} ({total // 1024} KiB) to {dest}")
+        return {**self.list_hefs(), "fetched": dest}
 
 
     # -----------------------------------------------------------------------
@@ -673,9 +1071,16 @@ class APACameraModule(CameraBase):
 
     def stop(self) -> bool:
         try:
-            if self.detector is not None:
-                self.detector.close()
-                self.detector = None
+            if self._stop_inference_worker():
+                with self._det_lock:
+                    if self.detector is not None:
+                        self.detector.close()
+                        self.detector = None
+            else:
+                # Closing HailoRT under an in-flight run() aborts the process;
+                # leave the device to the OS at exit instead.
+                self.logger.error("APA inference worker did not stop; "
+                                  "not closing the detector")
             return super().stop()
         except Exception as e:
             self.logger.error(f"Error stopping module: {e}")

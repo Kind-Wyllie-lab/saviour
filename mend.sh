@@ -9,7 +9,7 @@
 #   2. Rebuilds the Python virtual environment
 #   3. Rebuilds the frontend (controller only)
 #   4. Rebuilds AudioMoth-USB-Microphone if missing or binary is stale
-#   5. Installs / refreshes the saviour-config symlink
+#   5. Installs / refreshes the saviour-config and saviour-status symlinks
 #   6. Applies logging and NTP configuration; turns off background OS
 #      update jobs on modules
 #   7. Disables NVMe APST (power-state transitions) on devices with an NVMe root
@@ -138,6 +138,7 @@ SYSTEM_PACKAGES=(
     samba-common-bin
     cifs-utils
     dnsmasq
+    dnsmasq-utils
     avahi-daemon
     iptables-persistent
     libusb-1.0-0-dev
@@ -220,8 +221,19 @@ if [ "$DETECTED_ROLE" = "controller" ]; then
     if command -v npm &>/dev/null; then
         fix "Rebuilding frontend for ${TYPE:-unknown} controller"
         cd "$TARGET_DIR/src/controller/frontend"
-        npm install --silent >> "$LOG" 2>&1
-        npm run build >> "$LOG" 2>&1
+        # Build as the checkout's owner, not root: root-owned dist/ and
+        # node_modules/ break that user's own `npm run build` (EACCES).
+        # Earlier root builds' files are handed back first.
+        OWNER=$(stat -c %U "$TARGET_DIR")
+        if [ "$(id -u)" = 0 ] && [ -n "$OWNER" ] && [ "$OWNER" != root ]; then
+            chown -R "$OWNER": dist node_modules .env.local 2>/dev/null || true
+            OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
+            NPM=(sudo -u "$OWNER" env PATH="$PATH" HOME="$OWNER_HOME" npm)
+        else
+            NPM=(npm)
+        fi
+        "${NPM[@]}" install --silent >> "$LOG" 2>&1
+        "${NPM[@]}" run build >> "$LOG" 2>&1
         cd "$TARGET_DIR"
         ok "Frontend rebuilt"
     else
@@ -274,6 +286,26 @@ else
     else
         fix "Installing symlink $SAVIOUR_CONFIG_LINK → $SAVIOUR_CONFIG_SRC"
         ln -sf "$SAVIOUR_CONFIG_SRC" "$SAVIOUR_CONFIG_LINK"
+    fi
+fi
+
+# Interactive logins start in the checkout (marked block in the owner's ~/.bashrc).
+if saviour-config --apply-shell >> "$LOG" 2>&1; then
+    ok "Login shells start in $TARGET_DIR"
+else
+    warn "Could not update ~/.bashrc — run 'sudo saviour-config --apply-shell'"
+fi
+
+# saviour-status: read-only overview command, installed the same way.
+SAVIOUR_STATUS_SRC="$TARGET_DIR/saviour-status"
+SAVIOUR_STATUS_LINK="/usr/local/bin/saviour-status"
+if [ -f "$SAVIOUR_STATUS_SRC" ]; then
+    chmod +x "$SAVIOUR_STATUS_SRC"
+    if [ "$(readlink -f "$SAVIOUR_STATUS_LINK" 2>/dev/null)" = "$SAVIOUR_STATUS_SRC" ]; then
+        ok "saviour-status symlink already correct"
+    else
+        fix "Installing symlink $SAVIOUR_STATUS_LINK → $SAVIOUR_STATUS_SRC"
+        ln -sf "$SAVIOUR_STATUS_SRC" "$SAVIOUR_STATUS_LINK"
     fi
 fi
 
@@ -460,6 +492,15 @@ if [ -f /etc/saviour/config ]; then
             "$SAVIOUR_CONFIG_LINK" --apply-firewall >> "$LOG" 2>&1 \
                 && ok "Firewall / interface binding applied" \
                 || warn "Could not apply firewall — run 'sudo saviour-config --apply-firewall' manually"
+
+            # SSH certificate trust (plans/ssh-certificate-auth.md): a module
+            # re-fetches its controller's CA public key + revocation list here,
+            # so a mend carries a new CA or revoked certificate to the fleet.
+            # No CA configured is a normal outcome, not a warning.
+            fix "Syncing SSH certificate trust"
+            "$SAVIOUR_CONFIG_LINK" --apply-ssh >> "$LOG" 2>&1 \
+                && ok "SSH certificate trust in sync" \
+                || warn "Could not sync SSH certificate trust — see /var/log/saviour-config.log"
         else
             warn "saviour-config not installed yet (see step 5 above) — skipping unit regeneration"
         fi

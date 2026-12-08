@@ -159,8 +159,11 @@ class RS485Bus:
         Fired when a unit is first seen AND on every subsequent update
         (firmware/serial/last_seen refresh).  Check unit.address to distinguish.
 
-    on_transponder_read(unit_addr, tid: bytes, type_name: str, timestamp: float)
-        Fired for every spontaneous transponder read frame.
+    on_transponder_read(unit_addr, tid: bytes, type_name: str, timestamp: float,
+                        type_code: int | None)
+        Fired for every spontaneous transponder read frame. ``type_code`` is
+        the raw type byte when it is one of TRANSPONDER_TYPES, else None (the
+        whole content is then the ID).
 
     on_bus_status(connected: bool, port: str)
         Fired on connect and disconnect.
@@ -188,9 +191,15 @@ class RS485Bus:
         # Scan-window state
         self._scanning       = False
         self._scan_deadline  = 0.0
+        # When the latest bus logon was sent (None: never). A unit whose
+        # last_seen is older didn't answer it (unplugged, dead decoder).
+        self.last_scan_started: float | None = None
 
         # Post-discovery serial-number query queue (one at a time, rate-limited)
         self._query_queue: queue.Queue = queue.Queue()
+        # A query taken off the queue but not yet answered (its gap, the
+        # send, a moment for the reply): still pending to a caller.
+        self._query_busy = False
         self._query_thread = threading.Thread(
             target=self._query_worker, daemon=True, name='rs485-query')
         self._query_thread.start()
@@ -217,12 +226,17 @@ class RS485Bus:
 
     # ── Connection ────────────────────────────────────────────────────────────
 
-    def connect(self, port: str = '', baud: int = BAUD_DEFAULT) -> bool:
+    def connect(self, port: str = '', baud: int = BAUD_DEFAULT,
+                opener: Callable[[], object] | None = None) -> bool:
         """
         Open the serial port.  If *port* is empty the first auto-detected
         USB-serial adapter is used.  Returns True on success.
+
+        *opener*, if given, returns the serial-like object to use instead of
+        opening *port* (the simulated bus, ``rfid_mock.MockBusSerial``);
+        *port* is then only a label.
         """
-        if not port:
+        if opener is None and not port:
             ports = self.find_ports()
             if not ports:
                 log.error('No USB-serial port found')
@@ -231,14 +245,17 @@ class RS485Bus:
             log.info('Auto-selected port: %s', port)
 
         try:
-            self._serial = serial.Serial(
-                port=port,
-                baudrate=baud,
-                bytesize=serial.EIGHTBITS,
-                parity=serial.PARITY_NONE,
-                stopbits=serial.STOPBITS_ONE,
-                timeout=0.1,
-            )
+            if opener is not None:
+                self._serial = opener()
+            else:
+                self._serial = serial.Serial(
+                    port=port,
+                    baudrate=baud,
+                    bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE,
+                    stopbits=serial.STOPBITS_ONE,
+                    timeout=0.1,
+                )
         except serial.SerialException as exc:
             log.error('Cannot open %s: %s', port, exc)
             self._serial = None
@@ -309,9 +326,20 @@ class RS485Bus:
             return
         frame = build_frame(HOST_ADDR, BROADCAST_ADDR)   # empty = logon
         self._scanning      = True
-        self._scan_deadline = time.time() + 3.0
+        self.last_scan_started = time.time()
+        self._scan_deadline = self.last_scan_started + 3.0
         self._send(frame)
         log.info('Bus scan started (broadcast logon sent)')
+
+    @property
+    def pending_queries(self) -> int:
+        """Serial-number queries not yet answered (queued or in flight)."""
+        return self._query_queue.qsize() + (1 if self._query_busy else 0)
+
+    def answered_last_scan(self, unit: UnitInfo) -> bool:
+        """Whether ``unit`` replied to the latest logon (True before any)."""
+        return (self.last_scan_started is None
+                or unit.last_seen >= self.last_scan_started)
 
     def get_serial_number(self, unit_addr: int) -> None:
         """Request the 4-byte hardware serial number from a specific unit."""
@@ -345,9 +373,14 @@ class RS485Bus:
             addr = self._query_queue.get()
             if not self.is_connected:
                 continue
-            time.sleep(0.25)   # small gap - never saturate the bus
-            log.debug('Querying serial number for unit %02Xh', addr)
-            self.get_serial_number(addr)
+            self._query_busy = True
+            try:
+                time.sleep(0.25)   # small gap - never saturate the bus
+                log.debug('Querying serial number for unit %02Xh', addr)
+                self.get_serial_number(addr)
+                time.sleep(0.1)    # the reply is a few ms at 19200 baud
+            finally:
+                self._query_busy = False
 
     # ── Frame reader state machine ────────────────────────────────────────────
 
@@ -467,26 +500,28 @@ class RS485Bus:
             # The first byte may be a type indicator (0x20 / 0x13 / 0x15 / 0x17)
             if content:
                 if content[0] in TRANSPONDER_TYPES:
-                    type_name = TRANSPONDER_TYPES[content[0]]
+                    type_code = content[0]
+                    type_name = TRANSPONDER_TYPES[type_code]
                     tid       = content[1:]
                 else:
+                    type_code = None
                     type_name = 'Unknown'
                     tid       = content
 
                 tid_hex = tid.hex().upper()
-                log.info('Transponder read unit %02Xh: %s (%s)',
-                         unit_from, tid_hex, type_name)
+                log.debug('Transponder read unit %02Xh: %s (%s)',
+                          unit_from, tid_hex, type_name)
                 self._register_unit(unit_from, ts=ts)
                 if self.on_transponder_read:
                     try:
-                        self.on_transponder_read(unit_from, tid, type_name, ts)
+                        self.on_transponder_read(unit_from, tid, type_name, ts,
+                                                 type_code)
                     except Exception as exc:
                         log.error('on_transponder_read error: %s', exc)
             return
 
         # ── Responses addressed to host ───────────────────────────────────────
         if unit_to == HOST_ADDR:
-            is_new = unit_from not in self.units
             self._register_unit(unit_from, ts=ts)
 
             # Logon response: 3 ASCII decimal bytes (e.g. 38 30 30 = "800")
@@ -496,9 +531,10 @@ class RS485Bus:
                 version = content.decode('ascii')
                 log.info('Unit %02Xh logon response, fw=%s', unit_from, version)
                 self._register_unit(unit_from, firmware_version=version, ts=ts)
-                # Queue a serial-number query for newly discovered units
-                if is_new:
-                    self._query_queue.put(unit_from)
+                # Ask every unit that answers for its serial number, not only
+                # new ones: a decoder swapped onto a known address keeps the
+                # address but not the serial, and the gate map checks that.
+                self._query_queue.put(unit_from)
                 return
 
             if not content:

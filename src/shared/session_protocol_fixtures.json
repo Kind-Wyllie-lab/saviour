@@ -1,0 +1,219 @@
+{
+  "_comment": "Inputs both session-protocol expanders (src/shared/session_protocol.py and frontend src/basic/utils/sessionProtocol.js) must agree on: edges, ok, error and warning counts. Checked by src/tests/test_session_protocol.py.",
+  "cases": [
+    {"name": "set pulse train", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+      {"at_s": 10, "action": "set", "params": {"pin": 17, "level": "low"}},
+      {"at_s": 20, "action": "pulse", "params": {"pin": 22, "width_s": 0.05}},
+      {"at_s": 30, "action": "train", "params": {"pin": 22, "rate_hz": 10, "width_s": 0.02, "count": 3}}]}},
+    {"name": "seeded jitter", "protocol": {"version": 1, "seed": 1234, "steps": [
+      {"at_s": 0, "action": "repeat", "times": 20, "every_s": 2, "jitter_s": [0, 3],
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 4, "width_s": 0.05}}]}]}},
+    {"name": "nested repeat with jitter", "protocol": {"version": 1, "seed": 7, "steps": [
+      {"at_s": 5, "action": "repeat", "times": 3, "every_s": 30, "jitter_s": [1, 4], "steps": [
+        {"at_s": 0, "action": "set", "params": {"pin": 2, "level": "high"}},
+        {"at_s": 0.5, "action": "repeat", "times": 4, "every_s": 1, "jitter_s": [0, 0.5],
+         "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 3, "width_s": 0.1}}]},
+        {"at_s": 10, "action": "set", "params": {"pin": 2, "level": "low"}}]}]}},
+    {"name": "rig test 1", "allowed_pins": [2], "protocol": {"version": 1, "seed": 1234, "steps": [
+      {"at_s": 0, "action": "set", "params": {"pin": 2, "level": "high"}},
+      {"at_s": 5, "action": "set", "params": {"pin": 2, "level": "low"}},
+      {"at_s": 10, "action": "train", "params": {"pin": 2, "rate_hz": 10, "width_s": 0.02, "count": 50}},
+      {"at_s": 20, "action": "repeat", "times": 10, "every_s": 2, "jitter_s": [0, 3],
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 2, "width_s": 0.05}}]}]}},
+    {"name": "module filter", "module_id": "ttl_a", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "module": "ttl_a", "action": "pulse", "params": {"pin": 1, "width_s": 0.1}},
+      {"at_s": 1, "module": "ttl_b", "action": "pulse", "params": {"pin": 1, "width_s": 0.1}},
+      {"at_s": 2, "action": "pulse", "params": {"pin": "1", "width_s": 0.1}}]}},
+    {"name": "back to back", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "pulse", "params": {"pin": 1, "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pin": 1, "width_s": 1}}]}},
+    {"name": "overlap inside set", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "set", "params": {"pin": 17, "level": "high"}},
+      {"at_s": 5, "action": "pulse", "params": {"pin": 17, "width_s": 0.1}},
+      {"at_s": 10, "action": "set", "params": {"pin": 17, "level": "low"}}]}},
+    {"name": "bad steps", "allowed_pins": [1, 2], "protocol": {"version": 1, "end_state": "explode", "steps": [
+      {"at_s": 0, "action": "blink", "params": {"pin": 1}},
+      {"at_s": -1, "action": "pulse", "params": {"pin": 1, "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pin": 9, "width_s": 1}},
+      {"at_s": 0, "action": "set", "params": {"pin": 1, "level": "on"}},
+      {"at_s": 0, "action": "pulse"},
+      {"at_s": 0, "action": "train", "params": {"pin": 2, "rate_hz": 10, "width_s": 0.1, "count": 3}},
+      {"at_s": 0, "action": "repeat", "times": 0, "every_s": 1, "steps": []},
+      {"at_s": 0, "action": "repeat", "times": 2, "every_s": 1, "jitter_s": [3, 1],
+       "steps": [{"action": "pulse", "params": {"pin": 1, "width_s": 0.1}}]}]}},
+    {"name": "warnings", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "set", "params": {"pin": 1, "level": "low"}},
+      {"at_s": 1, "action": "train", "params": {"pin": 2, "rate_hz": 100, "width_s": 0.002, "count": 5}}]}},
+    {"name": "hold", "protocol": {"version": 1, "end_state": "hold", "steps": [
+      {"at_s": 0.1, "action": "set", "params": {"pin": 2, "level": "high"}}]}},
+    {"name": "not an object", "protocol": "nope"},
+    {"name": "no steps", "protocol": {"version": 1}},
+    {"name": "wrong version", "protocol": {"version": 2, "steps": []}},
+    {"name": "spread: light + co-terminating shock, 10 trials over 20 min", "allowed_pins": [2, 17],
+     "protocol": {"version": 1, "seed": 1, "end_state": "all_inactive", "steps": [
+      {"at_s": 60, "action": "repeat", "times": 10, "spread_s": 1130, "min_gap_s": 60, "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 10}},
+        {"at_s": 9, "action": "pulse", "params": {"pin": 2, "width_s": 1}}]}]}},
+    {"name": "spread: nested jitter inside a spread", "protocol": {"version": 1, "seed": 99, "steps": [
+      {"at_s": 0, "action": "repeat", "times": 4, "spread_s": 100, "min_gap_s": 20, "steps": [
+        {"at_s": 0, "action": "repeat", "times": 3, "every_s": 1, "jitter_s": [0, 0.5],
+         "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 3, "width_s": 0.1}}]}]}]}},
+    {"name": "spread: zero slack places trials exactly min_gap apart", "protocol": {"version": 1, "steps": [
+      {"at_s": 5, "action": "repeat", "times": 3, "spread_s": 20, "min_gap_s": 10,
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 3, "width_s": 1}}]}]}},
+    {"name": "spread: errors", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "repeat", "times": 5, "spread_s": 30, "min_gap_s": 10,
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 3, "width_s": 1}}]},
+      {"at_s": 0, "action": "repeat", "times": 2, "spread_s": 30, "every_s": 5,
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 4, "width_s": 1}}]},
+      {"at_s": 0, "action": "repeat", "times": 2, "spread_s": -1,
+       "steps": [{"at_s": 0, "action": "pulse", "params": {"pin": 5, "width_s": 1}}]}]}},
+    {"name": "pins: lights + shock together, 5 trials 5-25 s apart", "allowed_pins": [17, 22],
+     "protocol": {"version": 1, "seed": 4711, "steps": [
+      {"at_s": 30, "action": "repeat", "times": 5, "every_s": 5, "jitter_s": [0, 20], "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pins": [17, 22], "width_s": 2}}]}]}},
+    {"name": "pins: set and train on several pins", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "set", "params": {"pins": [2, 3], "level": "high"}},
+      {"at_s": 5, "action": "set", "params": {"pins": ["2", 3], "level": "low"}},
+      {"at_s": 10, "action": "train", "params": {"pins": [2, 3], "rate_hz": 5, "width_s": 0.05, "count": 3}}]}},
+    {"name": "pins: errors", "allowed_pins": [1, 2], "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "pulse", "params": {"pin": 1, "pins": [2], "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pins": [], "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pins": [1, 1], "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pins": [1, 9], "width_s": 1}},
+      {"at_s": 0, "action": "pulse", "params": {"pins": 1, "width_s": 1}}]}},
+    {"name": "module: another module's repeat still draws (whole protocol)", "protocol": {"version": 1, "seed": 3, "steps": [
+      {"at_s": 0, "module": "sound_x", "action": "repeat", "times": 4, "every_s": 5, "jitter_s": [0, 10],
+       "steps": [{"at_s": 0, "action": "play", "params": {"file": "tone.wav"}}]},
+      {"at_s": 0, "action": "repeat", "times": 4, "every_s": 5, "jitter_s": [0, 10],
+       "steps": [{"at_s": 0, "module": "ttl_a", "action": "pulse", "params": {"pin": 4, "width_s": 1}}]}]}},
+    {"name": "module: another module's repeat still draws (one module)", "module_id": "ttl_a", "protocol": {"version": 1, "seed": 3, "steps": [
+      {"at_s": 0, "module": "sound_x", "action": "repeat", "times": 4, "every_s": 5, "jitter_s": [0, 10],
+       "steps": [{"at_s": 0, "action": "play", "params": {"file": "tone.wav"}}]},
+      {"at_s": 0, "action": "repeat", "times": 4, "every_s": 5, "jitter_s": [0, 10],
+       "steps": [{"at_s": 0, "module": "ttl_a", "action": "pulse", "params": {"pin": 4, "width_s": 1}}]}]}},
+    {"name": "sound: tone with lights + shock on the same trials (whole protocol)", "allowed_pins": [4, 6],
+     "protocol": {"version": 1, "seed": 4711, "steps": [
+      {"at_s": 30, "action": "repeat", "times": 5, "every_s": 5, "jitter_s": [0, 20], "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pins": [4, 6], "width_s": 2}},
+        {"at_s": 0, "action": "play", "params": {"file": "tone_5k.wav", "duration_s": 2}}]}]}},
+    {"name": "sound: the sound module's part", "module_type": "sound", "module_id": "sound_9f00",
+     "sound_files": {"tone_5k.wav": 3.0, "noise.wav": null}, "outputs": 4,
+     "protocol": {"version": 1, "seed": 4711, "steps": [
+      {"at_s": 30, "action": "repeat", "times": 5, "every_s": 5, "jitter_s": [0, 20], "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pins": [4, 6], "width_s": 2}},
+        {"at_s": 0, "action": "play", "params": {"file": "tone_5k.wav", "duration_s": 2}}]},
+      {"at_s": 200, "module": "sound_9f00", "action": "play", "params": {"file": "tone_5k.wav", "output": 3, "volume": 0.5}},
+      {"at_s": 201, "module": "sound_other", "action": "play", "params": {"file": "missing.wav"}},
+      {"at_s": 210, "action": "play", "params": {"file": "noise.wav", "output": 2}}]}},
+    {"name": "sound: the TTL module's part ignores plays", "module_type": "ttl", "allowed_pins": [4, 6],
+     "protocol": {"version": 1, "seed": 4711, "steps": [
+      {"at_s": 30, "action": "repeat", "times": 5, "every_s": 5, "jitter_s": [0, 20], "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pins": [4, 6], "width_s": 2}},
+        {"at_s": 0, "action": "play", "params": {"file": "../etc/passwd", "output": 0}}]}]}},
+    {"name": "sound: errors and warnings", "module_type": "sound", "outputs": 1,
+     "sound_files": {"a.wav": 1.5, "b.wav": 0.5},
+     "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "play", "params": {"file": "a.wav"}},
+      {"at_s": 1, "action": "play", "params": {"file": "b.wav"}},
+      {"at_s": 5, "action": "play", "params": {"file": "a.wav", "output": 2}},
+      {"at_s": 6, "action": "play", "params": {"file": "../a.wav"}},
+      {"at_s": 7, "action": "play", "params": {"file": "c.wav"}},
+      {"at_s": 8, "action": "play", "params": {"file": "a.wav", "volume": 9}},
+      {"at_s": 9, "action": "play", "params": {"file": "a.wav", "volume": 2}},
+      {"at_s": 12, "action": "play", "params": {"file": "a.wav", "duration_s": 0}},
+      {"at_s": 13, "action": "play", "params": {}},
+      {"at_s": 14, "action": "play", "params": {"file": "b.wav", "duration_s": 3}}]}},
+    {"name": "set with duration", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "set", "params": {"pin": 17, "level": "high", "duration_s": 2.5}},
+      {"at_s": 5, "action": "set", "params": {"pin": 17, "level": "high", "duration_s": 0}},
+      {"at_s": 8, "action": "set", "params": {"pin": 17, "level": "low", "duration_s": 1}},
+      {"at_s": 12, "action": "set", "params": {"pin": 22, "level": "high", "duration_s": 0.001}}]}},
+    {"name": "set with bad duration", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "set", "params": {"pin": 17, "level": "high", "duration_s": -1}},
+      {"at_s": 2, "action": "set", "params": {"pin": 22, "level": "high", "duration_s": "5"}}]}},
+    {"name": "built sounds stretch", "module_type": "sound", "outputs": 2,
+     "sound_files": {"tone.wav": 1.0, "bark.wav": 2.0}, "stretchable": ["tone.wav"], "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "play", "params": {"file": "tone.wav", "duration_s": 10}},
+      {"at_s": 20, "action": "play", "params": {"file": "tone.wav"}},
+      {"at_s": 30, "action": "play", "params": {"file": "bark.wav", "duration_s": 10}},
+      {"at_s": 40, "action": "play", "params": {"file": "tone.wav", "duration_s": 0.5}}]}},
+    {"name": "random with a max gap", "allowed_pins": [2, 17], "protocol": {"version": 1, "seed": 7, "steps": [
+      {"at_s": 0, "action": "repeat", "times": 8, "spread_s": 1189, "min_gap_s": 60, "max_gap_s": 180, "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 10}},
+        {"at_s": 10, "action": "pulse", "params": {"pin": 2, "width_s": 1}}]}]}},
+    {"name": "random max gap squeezed to fit", "protocol": {"version": 1, "seed": 3, "steps": [
+      {"at_s": 5, "action": "repeat", "times": 6, "spread_s": 400, "min_gap_s": 30, "max_gap_s": 200, "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 1}}]}]}},
+    {"name": "random max gap errors", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "repeat", "times": 3, "spread_s": 100, "min_gap_s": 30, "max_gap_s": 10, "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 1}}]},
+      {"at_s": 0, "action": "repeat", "times": 3, "spread_s": 100, "max_gap_s": "x", "steps": [
+        {"at_s": 0, "action": "pulse", "params": {"pin": 17, "width_s": 1}}]}]}},
+    {"name": "declared duration, steps inside", "protocol": {"version": 1, "duration_s": 1200, "steps": [
+      {"at_s": 10, "action": "pulse", "params": {"pin": 17, "width_s": 1}}]}},
+    {"name": "declared duration, steps past it", "protocol": {"version": 1, "duration_s": 30.5, "steps": [
+      {"at_s": 10, "action": "pulse", "params": {"pin": 17, "width_s": 1}},
+      {"at_s": 30, "action": "pulse", "params": {"pin": 17, "width_s": 2}}]}},
+    {"name": "declared duration, bad", "protocol": {"version": 1, "duration_s": 0, "steps": [
+      {"at_s": 10, "action": "pulse", "params": {"pin": 17, "width_s": 1}}]}},
+    {"name": "declared duration, text", "protocol": {"version": 1, "duration_s": "20 min", "steps": []}},
+    {"name": "train by duration", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "train", "params": {"pin": 17, "rate_hz": 5, "width_s": 0.1, "duration_s": 10}},
+      {"at_s": 20, "action": "train", "params": {"pin": 22, "rate_hz": 3, "width_s": 0.05, "duration_s": 1.1}},
+      {"at_s": 30, "action": "train", "params": {"pin": 22, "rate_hz": 10, "width_s": 0.02, "duration_s": 0.01}}]}},
+    {"name": "train by duration, errors", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "train", "params": {"pin": 17, "rate_hz": 5, "width_s": 0.1, "duration_s": 10, "count": 3}},
+      {"at_s": 2, "action": "train", "params": {"pin": 17, "rate_hz": 5, "width_s": 0.1, "duration_s": 0}}]}},
+    {"name": "square wave", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "square", "params": {"pin": 17, "rate_hz": 5, "duration_s": 10}},
+      {"at_s": 20, "action": "square", "params": {"pin": 22, "rate_hz": 3, "duty": 0.25, "count": 4}}]}},
+    {"name": "square wave errors", "protocol": {"version": 1, "steps": [
+      {"at_s": 1, "action": "square", "params": {"pin": 17, "rate_hz": 5, "duty": 1, "count": 3}},
+      {"at_s": 5, "action": "square", "params": {"pin": 17, "rate_hz": 5, "duty": 0, "count": 3}},
+      {"at_s": 9, "action": "square", "params": {"pin": 17, "count": 3}}]}},
+    {"name": "leds basic", "module_type": "ttl", "led_strips": {"left": 30, "right": null}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#FF0000", "last": 10, "duration_s": 2}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 1, "last": 10, "brightness": 0.5}},
+      {"at_s": 1, "action": "leds", "params": {"strips": ["left", "right"], "color": "#0000ff", "first": 20, "duration_s": 0.5}},
+      {"at_s": 3, "action": "set", "params": {"pin": 17, "level": "high", "duration_s": 1}},
+      {"at_s": 4, "action": "play", "params": {"file": "x.wav"}}]}},
+    {"name": "leds repeat with pulses", "led_strips": {"left": 60}, "protocol": {"version": 1, "seed": 5, "steps": [
+      {"at_s": 10, "action": "repeat", "times": 4, "every_s": 3, "jitter_s": [0, 2], "steps": [
+        {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ffffff", "duration_s": 1}},
+        {"at_s": 0, "action": "pulse", "params": {"pin": 4, "width_s": 0.05}}]}]}},
+    {"name": "leds errors", "led_strips": {"left": 10}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000", "duration_s": 5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 3, "last": 4}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "middle", "color": "#00ff00"}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "red"}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "last": 11}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "first": 5, "last": 2}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "brightness": 1.5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "left", "strips": ["left"], "color": "#00ff00"}},
+      {"at_s": 6, "action": "leds", "params": {"strip": "left", "color": "#00ff00", "duration_s": 0.001}}]}},
+    {"name": "leds white (RGBW)", "led_strips": {"cue": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": 1, "duration_s": 1}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#ff0000", "white": 0.5, "brightness": 0.5, "first": 3}},
+      {"at_s": 3, "action": "leds", "params": {"strip": "cue", "color": "#00ff00", "white": null, "last": 2}}]}},
+    {"name": "leds white errors", "led_strips": {"cue": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": 1.5}},
+      {"at_s": 1, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": -0.1}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "cue", "color": "#000000", "white": "full"}}]}},
+    {"name": "leds flash", "led_strips": {"left": 30, "right": 8}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "count": 4}},
+      {"at_s": 5, "action": "flash", "params": {"strips": ["left", "right"], "color": "#ff0000", "white": 0.5, "rate_hz": 4, "duty": 0.25, "duration_s": 1.1, "first": 2, "last": 5}},
+      {"at_s": 0.1, "action": "leds", "params": {"strip": "right", "color": "#00ff00", "duration_s": 1}},
+      {"at_s": 8, "action": "flash", "params": {"strip": "right", "color": "#0000ff", "rate_hz": 40, "count": 3}}]}},
+    {"name": "leds flash errors", "led_strips": {"left": 10}, "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 1, "count": 5}},
+      {"at_s": 2, "action": "leds", "params": {"strip": "left", "color": "#00ff00"}},
+      {"at_s": 10, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "duty": 1, "count": 2}},
+      {"at_s": 12, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "count": 2}},
+      {"at_s": 14, "action": "flash", "params": {"strip": "left", "color": "#ffffff", "rate_hz": 2, "count": 2, "duration_s": 1}}]}},
+    {"name": "leds skipped by the sound module", "module_type": "sound", "protocol": {"version": 1, "steps": [
+      {"at_s": 0, "action": "leds", "params": {"strip": "left", "color": "#ff0000"}},
+      {"at_s": 1, "action": "play", "params": {"file": "x.wav", "duration_s": 1}}]}}
+  ]
+}

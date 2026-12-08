@@ -34,6 +34,7 @@
         "bitrate_mb": 2,
         "exposure_warn_pct": 5.0,
         "exposure_overlay": true,
+        "drop_overlay": true,
         "exposure_clip_high": 250,
         "exposure_clip_low": 5,
         "exposure_check_interval_s": 1.0,
@@ -49,6 +50,8 @@
         "_recording_filetype": "ts"
     },
     "habitat_motion": {
+        "always_record": false,
+        "_always_record_note": "true = record the whole session as one clip regardless of motion (testing, calibration, or a box that must be fully covered). No segment rotation yet: one file per session.",
         "algorithm": "frame_diff",
         "activity_threshold": 0.0005,
         "activity_min_duration_s": 0.5,

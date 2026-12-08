@@ -35,23 +35,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from modules.sync_pulser import SyncPulser
-
-# Colour palette for the monitoring spectrogram, selectable via
-# `monitoring.colormap`. Value None => plain grayscale (no colormap).
-_SPEC_COLORMAPS = {
-    "inferno":   cv2.COLORMAP_INFERNO,
-    "magma":     cv2.COLORMAP_MAGMA,
-    "plasma":    cv2.COLORMAP_PLASMA,
-    "viridis":   cv2.COLORMAP_VIRIDIS,
-    "jet":       cv2.COLORMAP_JET,
-    "hot":       cv2.COLORMAP_HOT,
-    "bone":      cv2.COLORMAP_BONE,
-    "ocean":     cv2.COLORMAP_OCEAN,
-    "grayscale": None,
-}
-if hasattr(cv2, "COLORMAP_TURBO"):  # OpenCV >= 4.1.2
-    _SPEC_COLORMAPS["turbo"] = cv2.COLORMAP_TURBO
-_SPEC_COLORMAP_DEFAULT = "inferno"
+from src.shared import spectrogram_palette as palette
 
 
 class AudiomothModule(Module):
@@ -68,6 +52,12 @@ class AudiomothModule(Module):
         # surfaced the same way as CameraBase.hardware_fault -- readiness
         # check + every health heartbeat.
         self.hardware_fault: str | None = None
+        # serial -> {"external": bool, "active": "internal"|"external"} from
+        # the AudioMoth tool's MICROPHONE query (_refresh_inputs).
+        self.audiomoth_inputs: dict[str, dict] = {}
+        self._inputs_for: frozenset = frozenset()
+        self._inputs_checked_at = 0.0
+        self._input_watch_stop = threading.Event()
         self._find_audiomoths() # Discover any and all connected microphones
 
         # Per-segment recording threads and state
@@ -160,6 +150,7 @@ class AudiomothModule(Module):
 
         def _run(c):
             r = subprocess.run(c, capture_output=True, text=True, timeout=10)
+            self._audiomoth_quiet_after = time.monotonic() + self._AFTER_UPDATE_S
             # The binary writes errors to stdout (puts()), not stderr
             msg = (r.stdout.strip() or r.stderr.strip())
             return r.returncode, msg
@@ -170,6 +161,8 @@ class AudiomothModule(Module):
                 self.logger.error(f"AudioMoth config failed: {msg}")
                 return {"result": "Error", "error": msg}
             self.logger.info(f"AudioMoth configured: {' '.join(cmd)}")
+            override_errors = self._apply_gain_overrides()
+            self._apply_inputs()
 
             # LED is a separate top-level operation, not a config flag
             led_enabled = self.config.get("audiomoth.led_enabled", True)
@@ -177,6 +170,9 @@ class AudiomothModule(Module):
             if led_rc != 0:
                 self.logger.warning(f"AudioMoth LED set failed: {led_msg}")
 
+            if override_errors:
+                return {"result": "Error", "output": msg,
+                        "error": "; ".join(override_errors)}
             return {"result": "Success", "output": msg}
         except FileNotFoundError:
             self.logger.error(f"AudioMoth binary not found at {AUDIOMOTH_CMD}")
@@ -187,24 +183,226 @@ class AudiomothModule(Module):
             return {"result": "Error", "error": str(e)}
 
 
+    # -- Per-AudioMoth gain (audiomoth_settings) ---------------------------
+
+    def _gain_overrides(self) -> dict[str, int]:
+        """serial -> gain for every AudioMoth with a valid per-device gain in
+        `audiomoth_settings`. Invalid entries are logged and skipped, so one
+        bad value can't stop the rest being applied."""
+        raw = self.config.get("audiomoth_settings", {}) or {}
+        out: dict[str, int] = {}
+        if not isinstance(raw, dict):
+            return out
+        for serial, settings in raw.items():
+            if not isinstance(settings, dict) or settings.get("gain") in (None, ""):
+                continue
+            try:
+                gain = int(settings["gain"])
+            except (TypeError, ValueError):
+                gain = -1
+            if 0 <= gain <= 4:
+                out[serial] = gain
+            else:
+                self.logger.warning(
+                    f"audiomoth_settings.{serial}.gain {settings['gain']!r} ignored "
+                    "(must be 0-4)")
+        return out
+
+    def _gain_for(self, serial: str) -> int:
+        """The gain an AudioMoth runs at: its override, else audiomoth.gain."""
+        return self._gain_overrides().get(
+            serial, int(self.config.get("audiomoth.gain", 2)))
+
+    # A MICROPHONE switch sent soon after a CONFIG/UPDATE, with a query in
+    # between, is dropped by the firmware (1.3.2): the unit lands one switch
+    # behind (found on the desk rig 2026-11-11). Waiting ~1 s after the
+    # update avoids it, so MICROPHONE commands wait for this.
+    _AFTER_UPDATE_S = 1.0
+
+    def _run_audiomoth(self, args: list[str]) -> tuple[int, str]:
+        if args and args[0] == "microphone":
+            wait = getattr(self, "_audiomoth_quiet_after", 0.0) - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+        r = subprocess.run([AUDIOMOTH_CMD, *args], capture_output=True, text=True,
+                           timeout=10)
+        if args and args[0] in ("update", "config"):
+            self._audiomoth_quiet_after = time.monotonic() + self._AFTER_UPDATE_S
+        # The binary writes errors to stdout (puts()), not stderr
+        return r.returncode, (r.stdout.strip() or r.stderr.strip())
+
+    def _apply_gain_overrides(self) -> list[str]:
+        """Set each connected AudioMoth that has a per-device gain, by serial,
+        with the non-disruptive `update gain` (the stream keeps running).
+        Returns error messages (empty when all applied)."""
+        errors = []
+        for serial, gain in self._gain_overrides().items():
+            if serial not in self.audiomoths:
+                continue  # not connected; applied when it is next configured
+            rc, msg = self._run_audiomoth(["update", "gain", str(gain), serial])
+            if rc == 0:
+                self.logger.info(f"AudioMoth {serial} gain set to {gain} (per-device)")
+            else:
+                errors.append(f"{serial}: {msg}")
+                self.logger.error(f"AudioMoth {serial} gain update failed: {msg}")
+        return errors
+
+    # -- Microphone input (internal MEMS / external) ------------------------
+    # AudioMoth hardware >= 1.2.1 (USB Microphone firmware >= 1.3.2) can take
+    # an external microphone. Each unit records through the input chosen in
+    # audiomoth_settings.<serial>.input; with none chosen, the external one
+    # when it has one. sync_selftest moves it to the internal mic for the
+    # test (the buzzer sits next to the AudioMoth) and back.
+    # plans/per-audiomoth-settings.md.
+
+    _INPUT_RECHECK_S = 15.0  # firmware switches to a newly plugged-in mic
+
+    _INPUT_LINE = re.compile(r"^([0-9A-Fa-f]{16}) - (.*)$")
+
+    @classmethod
+    def _parse_inputs(cls, text: str) -> dict[str, dict]:
+        """`MICROPHONE` output -> serial -> {external, active}. Each unit lists
+        `int`, plus `ext` when an external mic is available, with the one in
+        use in parentheses, e.g. `2474750264200FAD - int (ext)`."""
+        out = {}
+        for line in text.splitlines():
+            m = cls._INPUT_LINE.match(line.strip())
+            if not m:
+                continue
+            tokens = m.group(2).lower().split()
+            external = any(t.strip("()") == "ext" for t in tokens)
+            active = "external" if "(ext)" in tokens else "internal"
+            out[m.group(1).upper()] = {"external": external, "active": active}
+        return out
+
+    def _refresh_inputs(self) -> dict[str, dict]:
+        """Ask every AudioMoth which inputs it has (read-only). Older firmware
+        that doesn't know MICROPHONE leaves the map empty (= internal only)."""
+        try:
+            rc, msg = self._run_audiomoth(["microphone"])
+        except Exception as e:  # binary missing, timeout
+            self.logger.debug(f"AudioMoth microphone query failed: {e}")
+            return self.audiomoth_inputs
+        if rc == 0:
+            self.audiomoth_inputs = self._parse_inputs(msg)
+        else:
+            self.logger.debug(f"AudioMoth microphone query failed: {msg}")
+        return self.audiomoth_inputs
+
+    def _set_input(self, serial: str, which: str) -> bool:
+        """Switch one AudioMoth to `which` ("internal"/"external") and wait
+        for it to report the change (~0.7 s); resend once if it doesn't."""
+        for attempt in (1, 2):
+            rc, msg = self._run_audiomoth(
+                ["microphone", "ext" if which == "external" else "int", serial])
+            if rc != 0:
+                self.logger.error(f"AudioMoth {serial}: switching to the {which} "
+                                  f"microphone failed: {msg}")
+                return False
+            deadline = time.monotonic() + 3.0
+            while True:
+                if self._refresh_inputs().get(serial, {}).get("active") == which:
+                    self.logger.info(f"AudioMoth {serial}: using the {which} microphone")
+                    return True
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.25)
+            self.logger.warning(f"AudioMoth {serial}: still not on the {which} "
+                                f"microphone after attempt {attempt}")
+        self.logger.error(f"AudioMoth {serial}: switching to the {which} "
+                          "microphone didn't take")
+        return False
+
+    def _input_watch(self) -> None:
+        """Re-apply each AudioMoth's chosen input every _INPUT_RECHECK_S (the
+        firmware switches to a mic as it's plugged in). _apply_inputs skips
+        recordings and sync tests itself."""
+        while not self._input_watch_stop.wait(self._INPUT_RECHECK_S):
+            try:
+                if self.audiomoths:
+                    self._apply_inputs()
+            except Exception as e:
+                self.logger.debug(f"input watch: {e}")
+
+    def _input_pref(self, serial: str) -> str | None:
+        """The input chosen for this AudioMoth ("internal"/"external"), or
+        None when none is (= external when it has one)."""
+        raw = (self.config.get("audiomoth_settings", {}) or {}).get(serial)
+        want = raw.get("input") if isinstance(raw, dict) else None
+        if want in (None, ""):
+            return None
+        if want not in ("internal", "external"):
+            self.logger.warning(
+                f"audiomoth_settings.{serial}.input {want!r} ignored "
+                "(want internal or external)")
+            return None
+        return want
+
+    def _apply_inputs(self) -> list[str]:
+        """Put every connected AudioMoth on its chosen input (external when
+        none is chosen and it has one; internal when the chosen external mic
+        isn't there). Not while recording or during a sync test. Returns the
+        serials switched (device IDs are refreshed after, in case a switch
+        re-enumerates the USB device)."""
+        if getattr(self, "is_recording", False) or self._sync_lock.locked():
+            return []
+        switched = []
+        for serial, inp in self._refresh_inputs().items():
+            if serial not in self.audiomoths:
+                continue
+            want = self._input_pref(serial) or "external"
+            if want == "external" and not inp["external"]:
+                continue  # nothing to switch to; it's on internal already
+            if inp["active"] != want and self._set_input(serial, want):
+                switched.append(serial)
+        if switched:
+            self._refresh_inputs()
+            self._find_audiomoths()
+        self._inputs_for = frozenset(self.audiomoths)
+        self._inputs_checked_at = time.monotonic()
+        return switched
+
+    def _input_for(self, serial: str) -> str:
+        return self.audiomoth_inputs.get(serial, {}).get("active", "internal")
+
+    def _input_tag(self, serial: str) -> str:
+        """Live-monitor tag in the AudioMoth tool's own notation, "(ext)" or
+        "(int)"; empty when the unit hasn't answered the MICROPHONE query
+        (older firmware)."""
+        inp = self.audiomoth_inputs.get(serial)
+        if not inp:
+            return ""
+        return "(ext)" if inp.get("active") == "external" else "(int)"
+
     @command()
     def update_gain(self, gain=None):
-        """Update AudioMoth gain without interrupting the audio stream."""
-        if gain is None:
-            gain = int(self.config.get("audiomoth.gain", 2))
-        gain = int(gain)
-
+        """Update AudioMoth gain without interrupting the audio stream: each
+        connected AudioMoth, by serial, to its own gain (audiomoth_settings,
+        falling back to audiomoth.gain). `gain` (legacy callers) replaces the
+        fallback for this call. With no AudioMoth scanned yet, one untargeted
+        update to the fallback gain."""
+        default = int(self.config.get("audiomoth.gain", 2) if gain is None else gain)
         try:
-            result = subprocess.run(
-                [AUDIOMOTH_CMD, "update", "gain", str(gain)],
-                capture_output=True, text=True, timeout=10
-            )
-            if result.returncode == 0:
-                self.logger.info(f"AudioMoth gain updated to {gain}")
-                return {"result": "Success", "gain": gain}
-            else:
-                self.logger.error(f"AudioMoth gain update failed: {result.stderr.strip()}")
-                return {"result": "Error", "error": result.stderr.strip()}
+            if not self.audiomoths:
+                rc, msg = self._run_audiomoth(["update", "gain", str(default)])
+                if rc != 0:
+                    self.logger.error(f"AudioMoth gain update failed: {msg}")
+                    return {"result": "Error", "error": msg}
+                return {"result": "Success", "gains": {}}
+            overrides = self._gain_overrides()
+            gains, errors = {}, []
+            for serial in self.audiomoths:
+                g = overrides.get(serial, default)
+                rc, msg = self._run_audiomoth(["update", "gain", str(g), serial])
+                if rc == 0:
+                    gains[serial] = g
+                else:
+                    errors.append(f"{serial}: {msg}")
+                    self.logger.error(f"AudioMoth {serial} gain update failed: {msg}")
+            self.logger.info(f"AudioMoth gains updated: {gains}")
+            if errors:
+                return {"result": "Error", "gains": gains, "error": "; ".join(errors)}
+            return {"result": "Success", "gains": gains}
         except FileNotFoundError:
             return {"result": "Error", "error": "Binary not found — run setup.sh to install"}
         except subprocess.TimeoutExpired:
@@ -215,8 +413,11 @@ class AudiomothModule(Module):
 
     @command()
     def list_audiomoths(self):
-        """Returns dict containing list of audiomoths"""
-        return {"result": "Success", "audiomoths": self.audiomoths}
+        """Connected AudioMoths (serial -> device ID) and each one's
+        microphone input (serial -> {external, active})."""
+        self._find_audiomoths()
+        return {"result": "Success", "audiomoths": self.audiomoths,
+                "inputs": self._refresh_inputs()}
 
 
     @command()
@@ -230,6 +431,42 @@ class AudiomothModule(Module):
             "url": f"http://{ip}:{port}/video_feed"
         }
 
+
+    def _levels_snapshot(self) -> list[dict]:
+        """Per-AudioMoth level/peak/clip for the controller's dashboard
+        meters, resetting each one's held peak. Stale entries (monitor
+        thread gone quiet for 2 s) are left out."""
+        now = time.time()
+        levels = []
+        with self.monitor_data_lock:
+            for serial, d in self.monitor_data.items():
+                if now - d.get('timestamp', 0) > 2.0:
+                    continue
+                levels.append({
+                    'serial': serial,
+                    'label': self._label_for(serial),
+                    'level_db': round(d.get('level_db', -200.0), 1),
+                    'peak_db': round(d.get('peak_acc', d.get('peak_db', -200.0)), 1),
+                    'clip_pct': round(d.get('clip_pct', 0.0), 3),
+                    'clipping': bool(d.get('clipping')),
+                })
+                d['peak_acc'] = -200.0
+        return levels
+
+    def _publish_levels(self, interval: float) -> None:
+        """audio_levels status at monitoring.levels_hz while the monitor
+        threads run (habitat dashboard meters; lossy, display only)."""
+        while not self.should_stop_monitoring_stream:
+            time.sleep(interval)
+            comm = getattr(self, 'communication', None)
+            if not (comm and comm.controller_ip):
+                continue
+            levels = self._levels_snapshot()
+            if levels:
+                try:
+                    comm.send_status({'type': 'audio_levels', 'levels': levels})
+                except Exception as e:
+                    self.logger.debug(f"audio_levels send failed: {e}")
 
     def _label_for(self, serial: str) -> str:
         """Return the user-defined label for a serial, or the serial itself if none is set."""
@@ -256,6 +493,12 @@ class AudiomothModule(Module):
         self._find_audiomoths()
         if not self.audiomoths:
             return False, self.hardware_fault
+        if (frozenset(self.audiomoths) != self._inputs_for
+                or time.monotonic() - self._inputs_checked_at > self._INPUT_RECHECK_S):
+            # A unit was plugged in or removed, or a mic plugged into one (the
+            # firmware switches to it): put each back on its chosen input.
+            # _apply_inputs skips this mid-recording and during a sync test.
+            self._apply_inputs()
         return True, f"{len(self.audiomoths)} audiomoth(s) connected"
 
 
@@ -379,6 +622,8 @@ class AudiomothModule(Module):
         block_size = max(4096, min(block_size, 1024 * 1024))
         clip_level = float(self.config.get("audiomoth.clip_sample_level", 0.999))
         clip_warn_pct = float(self.config.get("audiomoth.clip_warn_pct", 0.5))
+        latency_probe = bool(self.config.get("microphone.latency_probe", True))
+        sync_offset_ms = self._sync_offset_ms(serial) if latency_probe else None
 
         timestamps_filename = f"{os.path.splitext(filename)[0]}_timestamps.txt"
         if register:  # False for sync_selftest scratch recordings
@@ -410,6 +655,15 @@ class AudiomothModule(Module):
                     # was captured.  Used for post-hoc alignment with video.
                     actual_start = time.time()
                     timestamps_writer.write(f"STARTED {actual_start:.6f}\n")
+                    # Provenance: the gain this AudioMoth ran at (per-device
+                    # override or audiomoth.gain).
+                    timestamps_writer.write(f"GAIN {self._gain_for(serial)}\n")
+                    timestamps_writer.write(f"INPUT {self._input_for(serial)}\n")
+                    if sync_offset_ms is not None:
+                        # This AudioMoth's calibrated latency-anchor offset
+                        # (sync_selftest), applied by parse_mic_sidecar.
+                        timestamps_writer.write(
+                            f"LATENCY_OFFSET_MS {sync_offset_ms:.3f}\n")
                     # Sync-residual diagnostics. Written as "KEY value" trailer
                     # lines — audio_align.parse_mic_sidecar skips any line
                     # containing a space, so these don't perturb the block fit.
@@ -427,12 +681,18 @@ class AudiomothModule(Module):
                     timestamps_writer.flush()
                     with soundfile.SoundFile(filename, mode='x', samplerate=sample_rate, channels=1, subtype="PCM_16") as f:
                         first_block = True
+                        samples_returned = 0
                         while not recording_stop.is_set() and not segment_stop.is_set():
                             # Timestamp BEFORE record() so it marks the start of
                             # the block, not the end (each block is frame_num /
                             # sample_rate seconds long, ~683 ms at default settings).
                             block_start = time.time()
                             data = recorder.record(numframes=frame_num)
+                            samples_returned += data.shape[0]
+                            if latency_probe:
+                                lat_line = stream_latency_line(recorder, samples_returned)
+                                if lat_line:
+                                    timestamps_writer.write(lat_line)
                             timestamps_writer.write(f"{block_start}\n")
                             if first_block:
                                 # See RECORDER_ENTER_MS note above. FIRST_RECORD_*
@@ -587,6 +847,75 @@ class AudiomothModule(Module):
             "mic_distance_m": float(get("sync_pulse.mic_distance_m", 0.0)),
         }
 
+    def _sync_offset_ms(self, serial: str) -> float | None:
+        """This AudioMoth's calibrated anchor offset, or None if uncalibrated.
+        An entry is {"offset_ms", "calibrated_at", ...} (a bare number from
+        the first 2026-11-06 calibrations is accepted too)."""
+        offsets = self.config.get("audiomoth_sync_offsets_ms", {}) or {}
+        try:
+            value = offsets.get(serial) if isinstance(offsets, dict) else None
+            if isinstance(value, dict):
+                value = value.get("offset_ms")
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return None
+
+    # A self-test result only becomes a calibration when it is clean: most
+    # pulses found, loud onsets (a weak onset is detected late), and a tight
+    # spread. Measured on the desk rig: ~33 dB, spread ~0.3 ms.
+    _CAL_MIN_DETECTED_FRAC = 0.75
+    _CAL_MIN_SNR_DB = 25.0
+    _CAL_MAX_MAD_MS = 1.0
+
+    @classmethod
+    def _calibration(cls, fit, onsets) -> tuple[float | None, str | None]:
+        """(new offset ms, None) from one AudioMoth's self-test, or
+        (None, reason) when it can't calibrate. The self-test placed sample 0
+        with the offset in force (fit.latency_offset_ms); its median
+        onset error is what that offset is still out by."""
+        if fit.anchor != "latency" or fit.latency_offset_ms is None:
+            return None, "no LAT lines (microphone.latency_probe off?)"
+        found = [o for o in onsets if o is not None]
+        if len(found) < max(3, cls._CAL_MIN_DETECTED_FRAC * len(onsets)):
+            return None, f"only {len(found)}/{len(onsets)} pulses detected"
+        offs = np.array([o.offset_ms for o in found])
+        snr = float(np.median([o.snr_db for o in found]))
+        if snr < cls._CAL_MIN_SNR_DB:
+            return None, f"onsets too quiet ({snr:.0f} dB): move the buzzer closer"
+        med = float(np.median(offs))
+        mad = float(np.median(np.abs(offs - med)))
+        if mad > cls._CAL_MAX_MAD_MS:
+            return None, f"onsets too spread (MAD {mad:.2f} ms)"
+        return round(fit.latency_offset_ms + med, 3), None
+
+    def _store_sync_offsets(self, calibrated: dict[str, float]) -> None:
+        """Save measured offsets (serial -> ms) and hand the controller the
+        new config, so its copy (and any later save from the UI) has them."""
+        offsets = dict(self.config.get("audiomoth_sync_offsets_ms", {}) or {})
+        cfg = self._sync_cfg()
+        # What it was measured under, so the UI can say when it's stale: the
+        # offset holds for this sample rate / block size, and includes the
+        # buzzer's start-up at this tone.
+        context = {
+            "calibrated_at": round(time.time(), 1),
+            "sample_rate": int(self.config.get("audiomoth.sample_rate", 192000)),
+            "block_size": int(self.config.get("microphone.block_size", 32768)),
+            "tone_hz": cfg["tone_hz"],
+            "drive": cfg["drive"],
+        }
+        for serial, value in calibrated.items():
+            old = self._sync_offset_ms(serial)
+            # Called mid-test, so this is the input the offset was measured on.
+            offsets[serial] = {"offset_ms": value, **context,
+                               "input": self._input_for(serial)}
+            self.logger.info(
+                f"sync_selftest: AudioMoth {serial} ({self._label_for(serial)}) "
+                f"offset {old} -> {value} ms")
+        self.config.set("audiomoth_sync_offsets_ms", offsets)
+        self.facade.send_status({
+            "type": "module_config_updated", "reason": "sync_selftest",
+            "config": self.config.get_all()})
+
     def _get_sync_pulser(self) -> SyncPulser:
         """The pulser for the current config (rebuilt if the pins changed)."""
         cfg = self._sync_cfg()
@@ -637,7 +966,7 @@ class AudiomothModule(Module):
         `<prefix>_sync_pulses_(<seg>_<utc>).csv`, which exports with the
         session; tools/av_sync_check.py then compares buzz-in-audio and
         LED-in-video against the edges. Returns immediately."""
-        if not self.is_recording:
+        if not self._recording_active():
             return {"result": "error", "message": "sync_pulses needs an active recording"}
         try:
             pulser = self._get_sync_pulser()
@@ -687,13 +1016,38 @@ class AudiomothModule(Module):
     @command()
     def sync_selftest(self, pulses: int = 10, interval_s: float = 1.2,
                       pulse_ms: float | None = None, lead_s: float = 4.0,
-                      keep_audio: bool = False) -> dict:
+                      keep_audio: bool = False, calibrate: bool = True,
+                      mic_input: str = "internal",
+                      external_distance_m: float | None = None) -> dict:
         """Measure buzz edge -> audio onset on every AudioMoth, outside a
         session: records to a scratch dir through the same recorder code as
         a real segment, fires `pulses` buzzes, times each onset with the
         aligner's own anchor (audio_align.parse_mic_sidecar) and sends a
-        `sync_selftest_result` status. Returns immediately."""
-        if self.is_recording:
+        `sync_selftest_result` status. Returns immediately.
+
+        With `calibrate`, each AudioMoth with a clean result gets its
+        anchor offset (audiomoth_sync_offsets_ms) updated, so later
+        recordings place its audio on the measured truth.
+
+        `mic_input`: "internal" (default) moves units on an external mic to
+        their internal one for the test (next to the buzzer) and back after;
+        "current" leaves every unit on its active mic, to compare inputs.
+        Only internal-mic results are stored as calibration. With
+        `external_distance_m`, units on the external mic have that
+        buzzer-to-mic flight time removed instead of
+        `sync_pulse.mic_distance_m`."""
+        if mic_input not in ("internal", "current"):
+            return {"result": "error",
+                    "message": "mic_input must be 'internal' or 'current'"}
+        if external_distance_m is not None:
+            try:
+                external_distance_m = float(external_distance_m)
+            except (TypeError, ValueError):
+                external_distance_m = -1.0
+            if not 0 <= external_distance_m <= 100:
+                return {"result": "error",
+                        "message": "external_distance_m must be 0-100 m"}
+        if self._recording_active():
             return {"result": "error", "message": "not while recording -- use sync_pulses"}
         try:
             pulser = self._get_sync_pulser()
@@ -710,7 +1064,8 @@ class AudiomothModule(Module):
             try:
                 result = self._run_sync_selftest(
                     pulser, pulses, interval_s, pulse_ms,
-                    max(2.0, float(lead_s)), bool(keep_audio))
+                    max(2.0, float(lead_s)), bool(keep_audio), bool(calibrate),
+                    mic_input, external_distance_m)
             except Exception as e:
                 self.logger.error(f"sync_selftest failed: {e}", exc_info=True)
                 result = {"status": "error", "message": str(e)}
@@ -721,16 +1076,48 @@ class AudiomothModule(Module):
 
         threading.Thread(target=_run, daemon=True, name="sync-selftest").start()
         return {"result": "started", "pulses": pulses, "interval_s": interval_s,
-                "pulse_ms": pulse_ms}
+                "pulse_ms": pulse_ms, "mic_input": mic_input}
 
     def _run_sync_selftest(self, pulser: SyncPulser, pulses: int, interval_s: float,
-                           pulse_ms: float, lead_s: float, keep_audio: bool) -> dict:
-        from src.controller.audio_align import parse_mic_sidecar
-        from src.shared import av_sync
-
+                           pulse_ms: float, lead_s: float, keep_audio: bool,
+                           calibrate: bool = True, mic_input: str = "internal",
+                           external_distance_m: float | None = None) -> dict:
         self._find_audiomoths()
         if not self.audiomoths:
             return {"status": "error", "message": "No AudioMoth microphones detected"}
+        # Units recording through an external mic are tested on their
+        # internal one, which sits next to the buzzer (no flight time to
+        # guess); they go back to external afterwards, whatever happens.
+        # mic_input="current" leaves them be (comparing the two inputs).
+        inputs = self._refresh_inputs()
+        to_internal = [] if mic_input == "current" else [
+            s for s, inp in inputs.items()
+            if s in self.audiomoths and inp["active"] == "external"]
+        switched = [s for s in to_internal if self._set_input(s, "internal")]
+        if switched:
+            time.sleep(1.0)
+            self._refresh_inputs()
+            self._find_audiomoths()
+        try:
+            result = self._sync_selftest_body(
+                pulser, pulses, interval_s, pulse_ms, lead_s, keep_audio, calibrate,
+                external_distance_m)
+            result["mic_input"] = mic_input
+            return result
+        finally:
+            for s in switched:
+                self._set_input(s, "external")
+            if switched:
+                self._refresh_inputs()
+                self._find_audiomoths()
+
+    def _sync_selftest_body(self, pulser: SyncPulser, pulses: int, interval_s: float,
+                            pulse_ms: float, lead_s: float, keep_audio: bool,
+                            calibrate: bool,
+                            external_distance_m: float | None = None) -> dict:
+        from src.controller.audio_align import parse_mic_sidecar
+        from src.shared import av_sync
+
         cfg = self._sync_cfg()
         scratch = tempfile.mkdtemp(prefix="saviour-sync-selftest-")
         seg_stop, rec_stop = threading.Event(), threading.Event()
@@ -754,7 +1141,7 @@ class AudiomothModule(Module):
                 t.join(timeout=10)
         edge_ns = [e.on_ns for e in edges]
 
-        per_mic = {}
+        per_mic, calibrated = {}, {}
         for serial, path in files.items():
             sidecar = f"{os.path.splitext(path)[0]}_timestamps.txt"
             label = self._label_for(serial)
@@ -762,18 +1149,37 @@ class AudiomothModule(Module):
                 per_mic[label] = {"serial": serial, "error": "no recording produced"}
                 continue
             fit = parse_mic_sidecar(sidecar, path)
+            mic_input = self._input_for(serial)
+            distance = cfg["mic_distance_m"]
+            if mic_input == "external" and external_distance_m is not None:
+                distance = external_distance_m
             onsets = av_sync.audio_onsets(
                 path, fit.sample0_wall_ns, fit.measured_rate_hz, edge_ns,
-                mic_distance_m=cfg["mic_distance_m"])
+                mic_distance_m=distance)
             per_mic[label] = {
                 "serial": serial,
+                "input": mic_input,
+                "mic_distance_m": distance,
                 **av_sync.summarise([o.offset_ms if o else None for o in onsets]),
                 "offsets_ms": [round(o.offset_ms, 2) if o else None for o in onsets],
                 "snr_db": [round(o.snr_db, 1) if o else None for o in onsets],
                 "fit_rate_hz": round(fit.measured_rate_hz, 1),
                 "fit_residual_p95_ms": round(fit.residual_p95_ms, 2),
                 "frame_num": fit.frame_num,
+                "anchor": fit.anchor,
+                "latency_offset_ms": fit.latency_offset_ms,
+                "latency_offset_calibrated": fit.latency_offset_calibrated,
             }
+            new_offset, why_not = self._calibration(fit, onsets)
+            if not why_not and mic_input == "external":
+                # Stored offsets come from the internal mic (the default
+                # test) until the two inputs are shown to agree.
+                why_not = "measured on the external mic (calibration uses the internal mic)"
+            per_mic[label]["measured_offset_ms"] = new_offset
+            if why_not:
+                per_mic[label]["calibration_skipped"] = why_not
+            elif calibrate:
+                calibrated[serial] = new_offset
 
         result = {
             "status": "ok",
@@ -782,13 +1188,18 @@ class AudiomothModule(Module):
             "interval_s": interval_s,
             "pulse_ms": pulse_ms,
             "drive": cfg["drive"],
+            "tone_hz": cfg["tone_hz"],
+            "pwm_backend": getattr(pulser, "pwm_backend", None),
             "mic_distance_m": cfg["mic_distance_m"],
             "edge_spread_us_max": round(
                 max((e.on_spread_ns for e in edges), default=0) / 1e3, 1),
             "block_size": int(self.config.get("microphone.block_size", 32768)),
             "microphones": per_mic,
+            "calibrated": {self._label_for(s): v for s, v in calibrated.items()},
             "sign": "positive offset = audio onset placed after the GPIO edge",
         }
+        if calibrated:
+            self._store_sync_offsets(calibrated)
         with open(os.path.join(scratch, "sync_selftest.json"), "w") as f:
             json.dump(result, f, indent=2)
         if keep_audio:
@@ -895,6 +1306,9 @@ class AudiomothModule(Module):
                     spec_cols = max(10, int(time_window_s * sample_rate / fft_size))
                     with self.monitor_data_lock:
                         prev      = self.monitor_data.get(serial, {})
+                        # Loudest block since _publish_levels last read it,
+                        # so a short call between two sends still shows.
+                        peak_acc  = max(prev.get('peak_acc', -200.0), peak_db)
                         prev_buf  = prev.get('spec_buffer', [])
                         prev_rms  = prev.get('rms_history', [])
                         new_buf   = (prev_buf + [spectrum_db])[-spec_cols:]
@@ -910,6 +1324,7 @@ class AudiomothModule(Module):
                             'rms_history': new_rms,
                             'clip_pct':    clip_pct,
                             'clipping':    clipping,
+                            'peak_acc':    peak_acc,
                             'timestamp':   time.time(),
                         }
                         self._monitor_clip_pct = max(
@@ -934,6 +1349,52 @@ class AudiomothModule(Module):
     # -----------------------------------------------------------------------
     # Cell renderer (shared between stacked and grid layouts)
     # -----------------------------------------------------------------------
+
+    def _monitor_palette(self) -> tuple[tuple, list]:
+        """(base palette stops, call bands) from the monitoring config.
+
+        `monitoring.colour_mode` is "palette" (one palette for the whole
+        image) or "bands" (call bands, grey elsewhere); unset = bands if any
+        are on. `monitoring.colormap` names a built-in palette;
+        `colormap_stops` (written by the controller for a custom palette)
+        wins when set. `call_bands` that don't parse are logged once and
+        ignored, so a bad setting never blanks the monitor. Cached on the
+        raw settings."""
+        mode = self.config.get("monitoring.colour_mode", "")  # unset = auto
+        name = self.config.get("monitoring.colormap", palette.default_palette())
+        stops = self.config.get("monitoring.colormap_stops") or None
+        raw_bands = self.config.get("monitoring.call_bands") or []
+        key = json.dumps([mode, name, stops, raw_bands], sort_keys=True, default=str)
+        cached = getattr(self, "_palette_cache", None)
+        if cached and cached[0] == key:
+            return cached[1], cached[2]
+        base, bands, problem = palette.resolve_colouring(mode, name, stops, raw_bands)
+        if problem:
+            self.logger.warning(f"monitoring.call_bands ignored: {problem}")
+        self._palette_cache = (key, base, bands)
+        return base, bands
+
+    @staticmethod
+    def _draw_band_key(cell: np.ndarray, bands: list, px0: int, py0: int,
+                       plot_h: int, lo_hz: float, hi_hz: float) -> None:
+        """A coloured bar down the plot's left edge over each call band's
+        rows, and the band's label at its top when there's room: the
+        colour key for band colouring, always on screen."""
+        span = hi_hz - lo_hz
+        if span <= 0:
+            return
+        for band in bands:
+            b_lo, b_hi = max(band.lo_hz, lo_hz), min(band.hi_hz, hi_hz)
+            if b_hi <= b_lo:
+                continue  # band entirely outside the plotted range
+            y_top = py0 + int((hi_hz - b_hi) / span * plot_h)
+            y_bot = py0 + int((hi_hz - b_lo) / span * plot_h)
+            colour = palette.band_key_colour(band)
+            cv2.rectangle(cell, (px0, y_top), (px0 + 2, max(y_top, y_bot - 1)),
+                          colour, -1)
+            if band.label and y_bot - y_top >= 14:
+                cv2.putText(cell, band.label, (px0 + 6, y_top + 11),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.33, colour, 1)
 
     def _render_cell(self, cell_w: int, cell_h: int, serial: str, data: dict,
                      mode: str, freq_range: str, sample_rate: int) -> np.ndarray:
@@ -974,6 +1435,8 @@ class AudiomothModule(Module):
 
         # ── Header ──────────────────────────────────────────────────────────
         display_name  = self._label_for(serial)
+        if tag := self._input_tag(serial):
+            display_name = f"{display_name} {tag}"
         header_colour = (80, 80, 80) if is_stale else (200, 200, 200)
         hdr = f"{display_name}  RMS {level_db:.1f} dBFS  Peak {peak_db:.1f} dBFS"
         cv2.putText(cell, hdr, (PADDING, 22),
@@ -1209,15 +1672,12 @@ class AudiomothModule(Module):
                 spec_img = np.flipud(spec_img)
                 spec_norm    = np.clip((spec_img - DB_MIN) / (DB_MAX - DB_MIN) * 255,
                                        0, 255).astype(np.uint8)
-                cmap_name = str(self.config.get(
-                    "monitoring.colormap", _SPEC_COLORMAP_DEFAULT)).lower()
-                cmap = _SPEC_COLORMAPS.get(
-                    cmap_name, _SPEC_COLORMAPS[_SPEC_COLORMAP_DEFAULT])
-                if cmap is None:  # 'grayscale'
-                    spec_colored = cv2.cvtColor(spec_norm, cv2.COLOR_GRAY2BGR)
-                else:
-                    spec_colored = cv2.applyColorMap(spec_norm, cmap)
-                cell[py0:py1, px0:px1] = spec_colored
+                base, bands = self._monitor_palette()
+                row_hz = palette.linear_row_hz(PLOT_H, plot_lo_hz, plot_hi_hz)
+                cell[py0:py1, px0:px1] = palette.colourise(
+                    spec_norm, base, bands, row_hz)
+                self._draw_band_key(cell, bands, px0, py0, PLOT_H,
+                                    plot_lo_hz, plot_hi_hz)
 
             cv2.rectangle(cell, (px0, py0), (px1, py1), (60, 60, 60), 1)
 
@@ -1384,6 +1844,8 @@ class AudiomothModule(Module):
                 peak_db  = data.get('peak_db',  DB_MIN)
                 is_stale = (now - data.get('timestamp', 0)) > 0.5
                 label    = self._label_for(serial)
+                if tag := self._input_tag(serial):
+                    label = f"{label} {tag}"
 
                 # ── Label ─────────────────────────────────────────────────
                 (tw, _), _ = cv2.getTextSize(
@@ -1520,6 +1982,14 @@ class AudiomothModule(Module):
                 self.monitor_threads.append(t)
                 t.start()
 
+            levels_hz = float(self.config.get("monitoring.levels_hz", 2.0) or 0)
+            if levels_hz > 0:
+                t = threading.Thread(target=self._publish_levels,
+                                     args=(1.0 / levels_hz,), daemon=True,
+                                     name="audio-levels")
+                self.monitor_threads.append(t)
+                t.start()
+
             self.is_streaming = self.monitor_stream.start(port)
             if self.is_streaming:
                 self.logger.info(f"Monitoring stream started — http://{getattr(self.network, 'ip', '?')}:{port}/video_feed")
@@ -1584,12 +2054,16 @@ class AudiomothModule(Module):
                 self._sync_pulser = None
             finally:
                 self._sync_lock.release()
-        audiomoth_keys = {k for k in updated_keys if k.startswith("audiomoth.")}
+        audiomoth_keys = {k for k in updated_keys
+                          if k.startswith("audiomoth.") or k == "audiomoth_settings"}
         if not audiomoth_keys:
             return
-        # Gain-only change while streaming: use non-disruptive update
-        if audiomoth_keys == {"audiomoth.gain"} and self.is_streaming:
+        # Gain-only change (module-wide and/or per-device) while streaming:
+        # use the non-disruptive update.
+        if audiomoth_keys <= {"audiomoth.gain", "audiomoth_settings"} and self.is_streaming:
             self.update_gain()
+            if "audiomoth_settings" in audiomoth_keys:
+                self._apply_inputs()  # a changed input (skipped mid-recording)
         else:
             self.configure_audiomoth()
             # Sample rate change re-enumerates the USB device with a new name,
@@ -1610,6 +2084,10 @@ class AudiomothModule(Module):
         try:
             if not super().start():
                 return False
+            self._apply_inputs()  # before streaming opens the devices
+            self._input_watch_stop.clear()
+            threading.Thread(target=self._input_watch, daemon=True,
+                             name="audiomoth-inputs").start()
             self.start_streaming()
             return True
         except Exception as e:
@@ -1620,12 +2098,37 @@ class AudiomothModule(Module):
     def stop(self) -> bool:
         """Stop the module and cleanup."""
         try:
+            self._input_watch_stop.set()
             if self.is_streaming:
                 self.stop_streaming()
             return super().stop()
         except Exception as e:
             self.logger.error(f"Error stopping module: {e}")
             return False
+
+
+def stream_latency_line(recorder, samples_returned: int) -> str | None:
+    """One `LAT` sidecar line: PipeWire's own age of the next sample it hasn't
+    handed over, for a candidate per-recording audio anchor
+    (plans/audio-video-sync-residual-validation.md, "Proposed anchor").
+
+    `LAT <index> <t_before> <t_after> <latency_us>`: sample `<index>` (counted
+    from the stream's first sample) was captured `latency_us` before the
+    query, which ran between the two wall times. `<index>` adds the samples
+    soundcard has fetched but is still holding for the next record() call
+    (`_pending_chunk`), since PipeWire counts those as read. Five fields, so
+    parse_mic_sidecar and the other sidecar readers skip the line. None if
+    the backend has no latency (not PulseAudio) or the query fails."""
+    try:
+        pending = getattr(recorder, "_pending_chunk", None)
+        channels = int(getattr(recorder, "channels", 1) or 1)
+        held = int(pending.shape[0] // channels) if pending is not None else 0
+        t0 = time.time()
+        latency_s = recorder.latency
+        t1 = time.time()
+    except Exception:
+        return None
+    return f"LAT {samples_returned + held} {t0:.6f} {t1:.6f} {latency_s * 1e6:.0f}\n"
 
 
 def main():

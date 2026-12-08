@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import shutil
 import threading
 import time
@@ -19,7 +20,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 
-from src.controller import framesync_check, recording_plans
+from src.controller import framesync_check, framesync_live, recording_plans
+from src.controller.rig_check import describe_item, shortfalls
+from src.controller.ttl_lines import wiring_warnings
+from src.shared import timestamps, ttl_application
 from src.shared.data_rate import estimate_recording_bytes_per_s
 from src.shared.supervised import supervise
 
@@ -140,7 +144,7 @@ class RecordingSession:
     # session_events.log.
     self_stopped_modules:      dict = field(default_factory=dict)
     # Machine-readable record of when (part of) the session had no data and
-    # why -- roadmap A1, plans/metadata-gap-record.md. Each entry:
+    # why -- roadmap A1; write-up in docs/CHANGELOG.md. Each entry:
     # {id, modules, start_ns, end_ns (None while open), cause, severity,
     #  detail, recovered, source}. Mirrored to <session>/session_gaps.json.
     gaps:                      list = field(default_factory=list)
@@ -179,6 +183,34 @@ class RecordingSession:
     # Empty list means every day.
     scheduled_days:            list = field(default_factory=list)
     researcher:                str | None = None
+    # Session protocol (src/shared/session_protocol.py format): a copy of the
+    # library protocol picked at creation, so editing or deleting it in the
+    # library later never changes a session. Sent with every start_recording
+    # (protocol_start_at = recording_start_at, so a re-armed module resumes on
+    # the session's clock). None = no protocol.
+    protocol:                  dict | None = None
+    # Rig check (rig_check.py) when the session was created: which expected
+    # hardware was missing or faulty, so the record sits next to the data.
+    rig_check:                 dict | None = None
+    # The session records ephys (or neurologger) data alongside SAVIOUR: an
+    # ephys sync module becomes required (rig items with when="ephys") and
+    # the sync wiring is recorded. plans/ttl-applications-ephys-sync.md
+    ephys:                     bool = False
+    # What it records alongside: "ephys" (Open Ephys) or "neurologger"
+    # (ttl_applications.json "external_sync"); None = nothing. `ephys` above
+    # is true whenever this is set (kept for older readers).
+    external_sync:             str | None = None
+    # Snapshot of the sync modules' lines and whether each was confirmed on
+    # the acquisition system, when the session was created / each run began
+    # (ttl_lines.sync_wiring). None for a non-ephys session.
+    ephys_wiring:              list | None = None
+    # The last Quick setup run (quick_setup.py) when the session was created
+    # / started, so a dataset says whether and when the rig was walked
+    # through and which modules' previews were confirmed. None = never run.
+    quick_setup:               dict | None = None
+    # When the session's ephys data was uploaded (Post-Process); an ephys
+    # session without it is flagged in the session list.
+    ephys_uploaded_at:         float | None = None
     # Long-term / unattended posture (weeks-long habitat runs). When True the
     # session self-heals instead of parking terminally in ERROR: a module
     # dropping its recording state stays ACTIVE while _monitor_sessions keeps
@@ -241,6 +273,8 @@ class Recording:
         self._ptp_degraded: dict[str, set] = {}  # session_name → set of currently-degraded module IDs
         # session_name → set of (module_id, source) currently self-reporting unhealthy
         self._recording_health_degraded: dict[str, set] = {}
+        # Live FrameSync lock per sync client while recording (framesync_live).
+        self.framesync_live = framesync_live.FrameSyncLiveTracker()
         self._last_export_success: dict[str, float] = {}   # module_id → epoch of last successful export
         self._export_failure_streak: dict[str, int] = {}   # module_id → consecutive export failures
         self._daily_run_export_start: dict[str, tuple] = {} # session_name → (complete, failed) at day-start
@@ -523,7 +557,10 @@ class Recording:
                        duration_minutes: float | None = None,
                        researcher: str | None = None,
                        raw_name: bool = False,
-                       unattended: bool = False) -> dict:
+                       unattended: bool = False,
+                       protocol_name: str | None = None,
+                       ephys: bool = False,
+                       external_sync: str | None = None) -> dict:
         """Create a session in PENDING state -- modules assigned, nothing
         recording yet. Call start_pending_session() (via the unified
         force_start_session()) to actually begin recording.
@@ -533,6 +570,9 @@ class Recording:
 
         Returns a result dict so the caller can surface errors to the frontend.
         """
+        sync_kind, sync_err = self._sync_kind(external_sync, ephys)
+        if sync_err:
+            return {"success": False, "error": sync_err}
         if not session_name or not session_name.strip():
             self.logger.warning("create_session: empty session_name")
             return {"success": False, "error": "Session name cannot be empty"}
@@ -552,6 +592,12 @@ class Recording:
             self.logger.warning(f"create_session blocked by PTP check: {ptp['error']}")
             return {"success": False, "error": ptp["error"]}
 
+        protocol, protocol_warnings, err = self._resolve_session_protocol(
+            protocol_name, target, duration_minutes)
+        if err:
+            self.logger.warning(f"create_session: {err}")
+            return {"success": False, "error": err}
+
         session_name = self._format_session_name(session_name, target) if not raw_name else \
             "".join(c for c in session_name if c.isalnum() or c in ("-", "_"))
 
@@ -563,6 +609,9 @@ class Recording:
             duration_minutes=duration_minutes,
             researcher=researcher or None,
             unattended=bool(unattended),
+            protocol=protocol,
+            ephys=sync_kind is not None,
+            external_sync=sync_kind,
         )
 
         with self._lock:
@@ -572,6 +621,7 @@ class Recording:
                 return {"success": False, "error": f"Already recording: {', '.join(sorted(overlap))}"}
             self.sessions[session_name] = session
 
+        self._stamp_hardware(session)
         self.facade.update_sessions(self.sessions)
         self._save_sessions()
 
@@ -580,7 +630,131 @@ class Recording:
         )
         self._log_session_event(session_name, "INFO",
             f"Session created — modules: {', '.join(modules)}")
-        return {"success": True, "session_name": session_name}
+        self._log_protocol(session_name, protocol, protocol_warnings)
+        return {"success": True, "session_name": session_name,
+                "rig_warnings": self._log_rig_check(session)}
+
+    def _log_rig_check(self, session: RecordingSession) -> list[str]:
+        """Write the session's rig-check shortfalls (and, for an ephys
+        session, unconfirmed sync lines) to its event log and return them as
+        lines ("Required — Shock/motor: 0 of 1 ...")."""
+        lines = [f"{i['severity'].capitalize()} — {describe_item(i)}"
+                 for i in shortfalls(session.rig_check)]
+        lines += [f"Sync — {w}" for w in wiring_warnings(session.ephys_wiring or [])]
+        for line in lines:
+            self._log_session_event(session.session_name, "WARNING",
+                                    f"Rig check: {line}")
+        return lines
+
+    def mark_ephys_uploaded(self, session_name: str) -> bool:
+        """An upload into the session's ``_ephys/`` folder landed."""
+        with self._lock:
+            session = self.sessions.get(session_name)
+            if session is None:
+                return False
+            session.ephys_uploaded_at = time.time()
+        self.facade.update_sessions(self.sessions)
+        self._save_sessions()
+        return True
+
+    def _stamp_hardware(self, session: RecordingSession) -> None:
+        """Record the rig check (judged for this session's conditions) and,
+        for an externally synced session, its sync wiring, on the session."""
+        kind = session.external_sync or ("ephys" if session.ephys else None)
+        session.rig_check = self._rig_check({kind} if kind else ())
+        session.ephys_wiring = (self._sync_wiring(ttl_application.sync_application(kind))
+                                if kind else None)
+        session.quick_setup = self._quick_setup()
+
+    def _quick_setup(self) -> dict | None:
+        """The last Quick setup run, or None (never blocks a session)."""
+        try:
+            run = self.facade.get_quick_setup()
+        except Exception as e:
+            self.logger.warning(f"quick setup record unavailable: {e}")
+            return None
+        return run if isinstance(run, dict) else None
+
+    @staticmethod
+    def _sync_kind(external_sync, ephys) -> tuple[str | None, str | None]:
+        """(kind, error) for a create call's external_sync / legacy ephys."""
+        try:
+            return ttl_application.external_sync_kind(external_sync, bool(ephys)), None
+        except ValueError as e:
+            return None, str(e)
+
+    def _sync_wiring(self, application: str | None = None) -> list | None:
+        try:
+            wiring = self.facade.get_sync_wiring(application)
+        except Exception as e:
+            self.logger.warning(f"sync wiring unavailable: {e}")
+            return None
+        return wiring if isinstance(wiring, list) else None
+
+    def _rig_check(self, conditions=()) -> dict | None:
+        """The rig check now (for a session with these conditions), or None
+        if it can't be had (never blocks a session)."""
+        try:
+            rig = self.facade.get_rig_check(conditions)
+        except Exception as e:
+            self.logger.warning(f"rig check unavailable: {e}")
+            return None
+        return rig if isinstance(rig, dict) else None
+
+    def _resolve_session_protocol(self, protocol_name: str | None, target: str,
+                                  duration_minutes: float | None,
+                                  ) -> tuple[dict | None, list[str], str | None]:
+        """(protocol copy, warnings, error) for a session about to be created
+        with the library protocol *protocol_name* (None = no protocol). The
+        error says which module would refuse it and why."""
+        if not protocol_name:
+            return None, [], None
+        protocol = self.facade.get_protocol(protocol_name)
+        if protocol is None:
+            return None, [], f"No protocol called “{protocol_name}” in the library"
+        modules = self.facade.get_modules_by_target(target)
+        configs = {mid: (c or {}).get("true_config") or {}
+                   for mid, c in (self.facade.get_module_configs() or {}).items()}
+        from src.controller.protocol_library import check_for_session
+        # "New random times each session": the session's copy gets its own
+        # seed, drawn now, so every module draws the same times and the
+        # session record keeps the seed that was used. The check runs on
+        # that copy (a draw could, rarely, make trials overlap).
+        per_session = protocol.get("seed_mode") == "per_session"
+        for _attempt in range(5 if per_session else 1):
+            if per_session:
+                protocol = {**protocol, "seed": secrets.randbelow(1_000_000)}
+            errors, warnings = check_for_session(
+                protocol, modules, configs, duration_minutes)
+            if not errors:
+                break
+        if errors:
+            more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
+            return None, [], (f"Protocol “{protocol_name}” can't run on this session: "
+                              + "; ".join(errors[:3]) + more)
+        return protocol, warnings, None
+
+    def _log_protocol(self, session_name: str, protocol: dict | None,
+                      warnings: list[str]) -> None:
+        if not protocol:
+            return
+        steps = len(protocol.get("steps") or [])
+        self._log_session_event(session_name, "INFO",
+            f"Protocol “{protocol.get('name')}” ({steps} step{'s' if steps != 1 else ''})")
+        for w in warnings:
+            self._log_session_event(session_name, "WARNING", f"Protocol: {w}")
+
+    @staticmethod
+    def _with_protocol(session: RecordingSession, params: dict) -> dict:
+        """*params* for a start_recording, plus the session's protocol and its
+        t = 0 when it has one. Every start_recording goes through this --
+        first start, re-arms, back-online, scheduled runs -- so a module
+        never records a protocol session without its protocol."""
+        if session.protocol:
+            params = {**params, "protocol": session.protocol}
+            if session.recording_start_at:
+                params["protocol_start_at"] = session.recording_start_at
+        return params
 
 
     def update_pending_session(self, session_name: str, new_session_name: str | None,
@@ -674,13 +848,14 @@ class Recording:
         with self._lock:
             session.modules = modules
             session.state = SessionState.ACTIVE
-            session.start_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+            session.start_time = timestamps.stamp()
             session.module_stop_states = {m: "recording" for m in modules}
             session.module_export_states = {m: "idle" for m in modules}
             session.recording_start_at = start_at
             session.timed_stop_at = timed_stop_at
 
-        params = {"duration": 0, "session_name": session_name, "start_at": start_at}
+        params = self._with_protocol(
+            session, {"duration": 0, "session_name": session_name, "start_at": start_at})
         for module_id in modules:
             self.facade.send_command(module_id, "start_recording", params)
             # Immediate first read rather than waiting on the next 5-min
@@ -726,11 +901,17 @@ class Recording:
                                   start_time: str, end_time: str,
                                   days: list | None = None,
                                   researcher: str | None = None,
-                                  raw_name: bool = False) -> dict:
+                                  raw_name: bool = False,
+                                  protocol_name: str | None = None,
+                                  ephys: bool = False,
+                       external_sync: str | None = None) -> dict:
         """Create a session that records on specified days between start_time and end_time (HH:MM).
 
         days is a list of weekday ints (0=Mon…6=Sun). Empty / None means every day.
         """
+        sync_kind, sync_err = self._sync_kind(external_sync, ephys)
+        if sync_err:
+            return {"success": False, "error": sync_err}
         if not session_name or not session_name.strip():
             return {"success": False, "error": "Session name cannot be empty"}
         if not start_time or not end_time:
@@ -745,6 +926,11 @@ class Recording:
                 f"session will pick them up when it starts"
             )
 
+        protocol, protocol_warnings, err = self._resolve_session_protocol(
+            protocol_name, target, None)
+        if err:
+            return {"success": False, "error": err}
+
         session_name = self._format_session_name(session_name, target) if not raw_name else \
             "".join(c for c in session_name if c.isalnum() or c in ("-", "_"))
 
@@ -752,6 +938,7 @@ class Recording:
             session_name=session_name,
             target=target,
             state=SessionState.SCHEDULED,
+            protocol=protocol,
             modules=modules,
             scheduled=True,
             scheduled_start_time=start_time,
@@ -760,6 +947,8 @@ class Recording:
             module_stop_states={m: "recording" for m in modules},
             module_export_states={m: "idle" for m in modules},
             researcher=researcher or None,
+            ephys=sync_kind is not None,
+            external_sync=sync_kind,
         )
 
         with self._lock:
@@ -787,6 +976,7 @@ class Recording:
             f"{start_time}–{end_time}, {days_desc}, modules: {modules_desc}"
             + (f", researcher: {researcher}" if researcher else "")
         )
+        self._log_protocol(session_name, protocol, protocol_warnings)
         return {"success": True, "session_name": session_name}
 
 
@@ -842,6 +1032,25 @@ class Recording:
         self._save_sessions()
         self.logger.info(f"Session '{session_name}' deleted (delete_files={delete_files})")
         return {"success": True}
+
+    def delete_sessions(self, names: list, delete_files: bool = True,
+                        force: bool = False) -> dict:
+        """Delete several sessions in one call (the session list's select
+        mode). Each goes through delete_session(), so the same guards apply:
+        running/scheduled sessions are refused, and ones with unresolved or
+        failed exports are skipped unless `force`. One request instead of a
+        burst of single deletes, which returned spurious "Unknown session"
+        404s (see plans/backlog.md)."""
+        deleted, skipped, errors = [], [], []
+        for name in dict.fromkeys(names or []):   # de-dup, keep order
+            result = self.delete_session(name, delete_files=delete_files, force=force)
+            if result.get("success"):
+                deleted.append(name)
+            elif result.get("export_warning"):
+                skipped.append(name)
+            else:
+                errors.append({"name": name, "error": result.get("error", "")})
+        return {"deleted": deleted, "skipped_sessions": skipped, "errors": errors}
 
     def clear_ended_sessions(self, delete_files: bool = False, force: bool = False) -> dict:
         """Remove all stopped/error sessions. Files are not deleted by default.
@@ -915,10 +1124,15 @@ class Recording:
 
     def create_habitat_session(self, session_name: str, plans_raw: list,
                                researcher: str | None = None,
-                               duration_minutes: float | None = None) -> dict:
+                               duration_minutes: float | None = None,
+                               ephys: bool = False,
+                       external_sync: str | None = None) -> dict:
         """Create a PENDING Habitat Session: one session whose modules are
         split into plans, each recording continuously or in nightly
         windows (see recording_plans). Always unattended-posture."""
+        sync_kind, sync_err = self._sync_kind(external_sync, ephys)
+        if sync_err:
+            return {"success": False, "error": sync_err}
         if not session_name or not session_name.strip():
             return {"success": False, "error": "Session name cannot be empty"}
         share_err = self._check_share_writable()
@@ -957,7 +1171,11 @@ class Recording:
                 duration_minutes=duration_minutes,
                 unattended=True,
                 plans=plans,
+                ephys=sync_kind is not None,
+            external_sync=sync_kind,
             )
+            session = self.sessions[session_name]
+        self._stamp_hardware(session)
         self.facade.update_sessions(self.sessions)
         self._save_sessions()
         self._log_session_event(
@@ -967,7 +1185,8 @@ class Recording:
                 f"{p.label} ({p.strategy}, {len(p.modules)} mod)" for p in plans
             ),
         )
-        return {"success": True, "session_name": session_name}
+        return {"success": True, "session_name": session_name,
+                "rig_warnings": self._log_rig_check(session)}
 
     def _start_habitat_session(self, session_name: str) -> dict:
         """PENDING -> ACTIVE for a plan-driven session: nothing records
@@ -976,7 +1195,7 @@ class Recording:
         start_at = time.time() + LEAD_SECS
         with self._lock:
             session.state = SessionState.ACTIVE
-            session.start_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+            session.start_time = timestamps.stamp()
             session.recording_start_at = start_at
             session.module_stop_states = {m: "stopped" for m in session.modules}
             session.module_export_states = {m: "idle" for m in session.modules}
@@ -1192,9 +1411,9 @@ class Recording:
             if now_ts - self._health_probe_times.get(m, 0) < 60:
                 continue
             self._health_probe_times[m] = now_ts
-            self.facade.send_command(m, "start_recording", {
+            self.facade.send_command(m, "start_recording", self._with_protocol(session, {
                 "duration": 0, "session_name": session.session_name,
-            })
+            }))
             self._record_unattended_fault(session.session_name, [m])
             self._log_session_event(
                 session.session_name, "FAULT",
@@ -1431,7 +1650,8 @@ class Recording:
         if not failed_modules:
             return {"result": "error", "error": "No failed exports to retry"}
 
-        date = (session.start_time or "")[:8]
+        # The modules' date folder is the UTC date (their file names are UTC).
+        date = timestamps.utc_date(session.start_time) or (session.start_time or "")[:8]
         for module_id in failed_modules:
             export_path = f"{session_name}/{date}/{module_id}"
             self.facade.enqueue_export(module_id, export_path)
@@ -1443,6 +1663,52 @@ class Recording:
         )
         self.logger.info(f"Manually retried export for session '{session_name}': {failed_modules}")
         return {"result": "success"}
+
+
+    def resolve_pending_exports(self, session_name: str) -> dict:
+        """Operator clears a stopped session's unconfirmed-export count.
+
+        `pending_exports` can stay above zero after every file has landed:
+        an export lost with a module reboot before its complete arrived (the
+        case fixed in c3e56bb9, but sessions from before it keep the count),
+        or a module that has since left the fleet. Nothing then clears it,
+        and the session shows as still exporting indefinitely. Refused while
+        anything is actually exporting or queued for the session (the count
+        will settle by itself); logged as a session event so the record
+        shows it was cleared by hand rather than confirmed."""
+        session = self.sessions.get(session_name)
+        if session is None:
+            return {"result": "error", "error": "Session not found"}
+        if session.state != SessionState.STOPPED:
+            return {"result": "error", "error": "Only a stopped session's exports can be resolved"}
+        count = session.pending_exports or 0
+        if count <= 0:
+            return {"result": "error", "error": "No unconfirmed exports to resolve"}
+        try:
+            snapshot = self.facade.get_export_queue() or {}
+        except Exception:  # noqa: BLE001 -- no queue view: don't block the operator
+            snapshot = {}
+        moving = [
+            e.get("module_id") for e in
+            (snapshot.get("active") or []) + (snapshot.get("queued") or [])
+            + (snapshot.get("rerun") or [])
+            if e.get("session") == session_name
+        ]
+        if moving:
+            return {"result": "error",
+                    "error": f"Still exporting for this session ({', '.join(moving)}); "
+                             "the count will settle when that finishes"}
+        with self._lock:
+            session.pending_exports = 0
+            session.export_stall_alerted = False
+        self.facade.update_sessions(self.sessions)
+        self._save_sessions()
+        self._log_session_event(
+            session_name, "INFO",
+            f"{count} unconfirmed export(s) marked resolved by the operator "
+            f"(nothing was exporting for this session)")
+        self.logger.info(f"Resolved {count} pending export(s) for '{session_name}' by hand")
+        return {"result": "success", "resolved": count}
 
 
     def clear_fault(self, session_name: str) -> dict:
@@ -1773,7 +2039,7 @@ class Recording:
             session.module_stop_states[module_id] = "recording"
             session.module_export_states[module_id] = "idle"
 
-        params = {"duration": 0, "session_name": session_name}
+        params = self._with_protocol(session, {"duration": 0, "session_name": session_name})
         self.facade.send_command(module_id, "start_recording", params)
         self.facade.send_command(
             module_id, "report_recording_state", {"session_name": session_name}
@@ -1828,7 +2094,7 @@ class Recording:
 
             session.error_message = f"{module_id} is offline"
             if session.state != SessionState.ERROR:
-                session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                session.error_time = timestamps.stamp()
             # Unattended sessions self-heal rather than parking in ERROR — see
             # report_module_fault / _check_session_recording_liveness.
             if not session.unattended:
@@ -1894,7 +2160,7 @@ class Recording:
 
         session.error_message = f"{module_id}: {message}"
         if session.state != SessionState.ERROR:
-            session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+            session.error_time = timestamps.stamp()
         # An unattended (long-term) session never parks terminally in ERROR --
         # it stays ACTIVE / PAUSED so the monitor loop's self-heal keeps
         # running. The fault is still recorded (badge + event log) and the
@@ -1947,7 +2213,7 @@ class Recording:
             session.self_stopped_modules[module_id] = {
                 "reason": reason,
                 "detail": detail,
-                "at": datetime.now().strftime("%Y%m%d-%H%M%S"),
+                "at": timestamps.stamp(),
                 "resume_free_pct": data.get("resume_free_pct"),
             }
         self._not_recording_strikes.pop((session_name, module_id), None)
@@ -2133,7 +2399,7 @@ class Recording:
             # discrepancy between stop_state and module.status in the window between
             # sending start_recording and receiving the ack (or "Already recording").
             self.facade.notify_module_recording(module_id)
-            params = {"duration": 0, "session_name": session_name}
+            params = self._with_protocol(session, {"duration": 0, "session_name": session_name})
             self.facade.send_command(module_id, "start_recording", params)
             self.facade.send_command(
                 module_id, "report_recording_state", {"session_name": session_name}
@@ -2201,7 +2467,7 @@ class Recording:
     # -----------------------------------------------------------------------
 
     def _format_session_name(self, session_name: str, target: str = "all") -> str:
-        timestamp = datetime.now().strftime("%H%M%S")
+        timestamp = timestamps.utc_now().strftime("%H%M%SZ")
         safe = "".join(c for c in session_name if c.isalnum() or c in (' ', '-', '_')).rstrip()
         safe = safe.replace(' ', '_')
         if target and target != "all":
@@ -2236,7 +2502,7 @@ class Recording:
                 new_state = SessionState.SCHEDULED
             else:
                 session.state = SessionState.STOPPED
-                session.end_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                session.end_time = timestamps.stamp()
                 session.stopped_epoch = time.time()
                 new_state = SessionState.STOPPED
 
@@ -2352,18 +2618,26 @@ class Recording:
                     severity="warning",
                 )
 
-        # ── Expected module count ─────────────────────────────────────────────
-        expected_counts: dict = rec_cfg.get("expected_module_counts", {})
-        expected = expected_counts.get(session.target, 0)
-        if expected > 0 and len(available) < expected:
+        # ── Expected hardware (rig profile, rig_check.py) ────────────────────
+        with self._lock:
+            self._stamp_hardware(session)
+        rig = session.rig_check
+        missing = shortfalls(rig)
+        for w in wiring_warnings(session.ephys_wiring or []):
+            self._log_session_event(session_name, "WARNING", f"Rig check: Sync — {w}")
+        if missing:
+            self._log_session_event(session_name, "WARNING",
+                "Rig check: " + "; ".join(describe_item(i) for i in missing))
             if self._notify_enabled("notify_session_faults"):
                 self.facade.send_alert(
                     key=f"module_count_{session_name}_{today}",
-                    title=f"Low module count — {session_name}",
+                    title=f"Rig missing hardware — {session_name}",
                     message=(
-                        f"Session **{session_name}** ({today}): expected {expected} "
-                        f"'{session.target}' module(s) but only {len(available)} are online.\n\n"
-                        f"Online: {', '.join(available)}"
+                        f"Session **{session_name}** ({today}) is starting without "
+                        f"all of this rig's expected hardware:\n\n"
+                        + "\n".join(f"- {i['severity']}: {describe_item(i)}"
+                                    for i in missing)
+                        + "\n\nRecording will proceed."
                     ),
                     severity="warning",
                 )
@@ -2407,7 +2681,7 @@ class Recording:
             with self._lock:
                 session.state = SessionState.ERROR
                 session.error_message = err
-                session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                session.error_time = timestamps.stamp()
                 session.scheduled_last_start_date = today
             self.facade.update_sessions(self.sessions)
             self._save_sessions()
@@ -2458,7 +2732,7 @@ class Recording:
             with self._lock:
                 session.state = SessionState.ERROR
                 session.error_message = ptp["error"]
-                session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                session.error_time = timestamps.stamp()
                 session.scheduled_last_start_date = today
             self.facade.update_sessions(self.sessions)
             self._save_sessions()
@@ -2487,12 +2761,13 @@ class Recording:
         with self._lock:
             session.state = SessionState.ACTIVE
             session.scheduled_last_start_date = today
-            session.start_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+            session.start_time = timestamps.stamp()
             session.module_stop_states = {m: "recording" for m in session.modules}
             session.module_export_states = {m: "idle" for m in session.modules}
             session.recording_start_at = start_at
 
-        params = {"duration": 0, "session_name": session_name, "start_at": start_at}
+        params = self._with_protocol(
+            session, {"duration": 0, "session_name": session_name, "start_at": start_at})
         for module_id in session.modules:
             self.facade.send_command(module_id, "start_recording", params)
             self.facade.send_command(
@@ -2526,7 +2801,7 @@ class Recording:
         with self._lock:
             for module_id in session.modules:
                 session.module_stop_states[module_id] = "stopping"
-            session.end_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+            session.end_time = timestamps.stamp()
             # Mark as SCHEDULED_STOPPING so _check_all_stopped knows to
             # return to SCHEDULED rather than STOPPED.
             session.scheduled_stopping = True
@@ -2538,6 +2813,44 @@ class Recording:
         self._save_sessions()
         self.logger.info(f"Scheduled session '{session_name}' stop commands sent")
 
+
+    def _check_framesync_live(self, session_name: str, session: RecordingSession) -> None:
+        """Live FrameSync lock: compare each recording sync client's frame
+        phase with its server's from their heartbeats' frame clocks
+        (framesync_live.py). A client drifting off its server, or locking
+        again at a different phase, becomes a recording-health warning /
+        recovery (source "framesync"), which logs a session event and alerts.
+        A camera that stops recording is forgotten, so a re-armed one gets a
+        fresh baseline."""
+        config = self.facade.get_config()
+        thr = framesync_live.thresholds(config.get("recording", {}))
+        now = time.time()
+        settle_until = (session.recording_start_at or 0) + thr["framesync_live_settle_secs"]
+        clocks: dict[str, dict] = {}
+        hb_ts: dict[str, float] = {}
+        recording = {m for m in session.modules
+                     if session.module_stop_states.get(m) == "recording"}
+        for module_id in self.framesync_live.forget(session_name, recording):
+            self.handle_recording_health_status(
+                module_id, "recovered", None, source="framesync")
+        for module_id in recording:
+            health = self.facade.get_module_health(module_id)
+            if not health or health.get("status") == "offline":
+                continue
+            ts = float(health.get("timestamp") or health.get("last_heartbeat") or 0)
+            if now - ts > 90.0 or ts < settle_until:
+                continue
+            fc = health.get("frame_clock")
+            if isinstance(fc, dict) and fc.get("sync_mode") in ("server", "client"):
+                clocks[module_id] = fc
+                hb_ts[module_id] = ts
+        for ev in self.framesync_live.update(session_name, clocks, hb_ts, thr, now=now):
+            self.handle_recording_health_status(
+                ev.module_id,
+                "unhealthy" if ev.kind == "drifted" else "recovered",
+                ev.message, source="framesync")
+            if ev.kind == "relocked":
+                self._log_session_event(session_name, "WARNING", ev.message)
 
     def _check_ptp_mid_recording(self, session_name: str, session: RecordingSession) -> None:
         """Warn when PTP offset exceeds threshold on any actively-recording module.
@@ -3047,6 +3360,7 @@ class Recording:
             for session_name, session in list(self.sessions.items()):
                 try:
                     if session.state == SessionState.STOPPED:
+                        self.framesync_live.reset(session_name)
                         continue
 
                     # A gap still open 10 min / 1 h in escalates (roadmap A1):
@@ -3098,6 +3412,7 @@ class Recording:
                             self._evaluate_plans(session_name, session)
                             if session.state == SessionState.ACTIVE:
                                 self._check_ptp_mid_recording(session_name, session)
+                                self._check_framesync_live(session_name, session)
                             continue
 
                         # Probe any modules whose state is unknown (e.g. after black start).
@@ -3125,6 +3440,7 @@ class Recording:
 
                         if session.state == SessionState.ACTIVE:
                             self._check_ptp_mid_recording(session_name, session)
+                            self._check_framesync_live(session_name, session)
 
                 except Exception as e:
                     self.logger.exception(f"Error monitoring session '{session_name}': {e}")
@@ -3208,7 +3524,7 @@ class Recording:
             if faulted_now:
                 session.error_message = msg
                 if not session.error_time:
-                    session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    session.error_time = timestamps.stamp()
                 if wants_error_state:
                     session.state = SessionState.ERROR
                 self.facade.update_sessions(self.sessions)
@@ -3302,7 +3618,7 @@ class Recording:
                         if s == "failed"
                     ]
                 if session.state == SessionState.ACTIVE:
-                    session.error_time = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    session.error_time = timestamps.stamp()
                     session.error_message = "Controller restarted during active session"
                     if session.plans:
                         # Reconcile each plan against the clock: an in-window
@@ -3355,7 +3671,7 @@ class Recording:
         except AttributeError:
             return _SHARE_ROOT_DEFAULT
 
-    # ----- Session gap record (roadmap A1, plans/metadata-gap-record.md) -----
+    # ----- Session gap record (roadmap A1) -----
     #
     # Gaps ride along with detection that already exists (offline, not
     # recording, liveness warning, self-stop, pause, controller restart); they
@@ -3523,7 +3839,7 @@ class Recording:
         affect session operation or propagate exceptions to the caller.
         """
         log_path = os.path.join(self._get_share_root(), session_name, "session_events.log")
-        line = f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} [{level:<8}] {message}\n"
+        line = f"{timestamps.iso()} [{level:<8}] {message}\n"
         try:
             session_dir = os.path.dirname(log_path)
             os.makedirs(session_dir, exist_ok=True)
@@ -3563,7 +3879,7 @@ class Recording:
             return {"success": False, "error": "Marker label cannot be empty"}
 
         recv_ns = time.time_ns()
-        recv_iso = datetime.now().isoformat(timespec="microseconds")
+        recv_iso = datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
         path = os.path.join(self._get_share_root(), session_name, "markers.csv")
         row = [recv_ns, recv_iso, label, source or "",
                client_wall_ns if client_wall_ns else ""]

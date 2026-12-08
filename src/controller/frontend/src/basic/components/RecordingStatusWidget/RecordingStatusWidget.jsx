@@ -9,13 +9,10 @@ import useHealth from "/src/hooks/useHealth";
 // habitat, so the bar renders as unstyled, unspaced text.
 import "/src/habitat/components/HabitatRecordingControl/HabitatRecordingControl.css";
 import "./RecordingStatusWidget.css";
+import StartCountdownModal from "/src/basic/components/StartCountdownModal/StartCountdownModal";
+import { formatUtcTime, parseStamp } from "/src/basic/utils/time";
 
-function parseTimestamp(str) {
-  if (!str) return null;
-  const m = str.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
-  if (!m) return null;
-  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
-}
+const parseTimestamp = parseStamp;
 
 function formatElapsed(totalSeconds) {
   const h = Math.floor(totalSeconds / 3600);
@@ -28,7 +25,7 @@ function formatElapsed(totalSeconds) {
 
 function formatTime(date) {
   if (!date) return "-";
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return formatUtcTime(date, { utc: true });
 }
 
 // Below this many seconds remaining, the countdown switches to its "soon"
@@ -60,12 +57,19 @@ function Countdown({ timedStopAt }) {
 
 function SessionEntry({ session, modules, moduleHealth }) {
   const [elapsed, setElapsed] = useState(0);
+  const [leadIn, setLeadIn] = useState(false);
   const isError = session.state === "error";
   const hasPastFault = !isError && !!session.error_time;
 
   useEffect(() => {
-    const startDate = parseTimestamp(session.start_time);
-    const tick = () => setElapsed(!startDate ? 0 : Math.max(0, Math.floor((Date.now() - startDate.getTime()) / 1000)));
+    // recording_start_at is when modules actually begin recording;
+    // start_time is when Start was pressed (LEAD_SECS earlier).
+    const startDate = parseTimestamp(session.recording_start_at ?? session.start_time);
+    const tick = () => {
+      const secs = !startDate ? 0 : (Date.now() - startDate.getTime()) / 1000;
+      setLeadIn(secs < 0);
+      setElapsed(Math.max(0, Math.floor(secs)));
+    };
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
@@ -94,7 +98,7 @@ function SessionEntry({ session, modules, moduleHealth }) {
         <span className="rsw-fault-label">Fault at {formatTime(faultDate)}</span>
       ) : (
         <span className="rsw-elapsed" title={hasPastFault ? `Fault at ${formatTime(faultDate)}` : undefined}>
-          {hasPastFault ? "Recording" : "Without issue"}: {formatElapsed(elapsed)}
+          {leadIn ? "Starting…" : <>{hasPastFault ? "Recording" : "Without issue"}: {formatElapsed(elapsed)}</>}
           {hasPastFault && <span className="rsw-past-fault"> · fault at {formatTime(faultDate)}</span>}
           {session.timed_stop_at && <Countdown timedStopAt={session.timed_stop_at} />}
         </span>
@@ -168,6 +172,8 @@ export default function RecordingStatusWidget() {
   }, [moduleList, hasActive]);
 
   return (
+    <>
+    <StartCountdownModal />
     <div
       className={`recording-status-widget card hrc ${stateClass}`}
       onClick={() => navigate("/recording")}
@@ -200,5 +206,6 @@ export default function RecordingStatusWidget() {
         ))}
       </div>
     </div>
+    </>
   );
 }

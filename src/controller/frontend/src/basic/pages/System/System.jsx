@@ -2,12 +2,27 @@ import { useMemo, useEffect, useState } from "react";
 import useHealth from "/src/hooks/useHealth";
 import useModules from "/src/hooks/useModules";
 import socket from "/src/socket";
+import { confirmIfOtherAdmins, CONTROLLER_ACTIONS } from "/src/clients";
 import ClockModal from "../../components/ClockModal/ClockModal";
 import ModuleActionsMenu from "../../components/ModuleActionsMenu/ModuleActionsMenu";
 import UpdateProgressModal from "../../components/UpdateProgressModal/UpdateProgressModal";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import { triggerDownload } from "../Recording/sessionFormat";
+import usePersistedState from "/src/hooks/usePersistedState";
+import SyncPanel from "./SyncPanel";
+import NetworkPanel from "./NetworkPanel";
+import useRigCheck from "/src/hooks/useRigCheck";
+import { RigCheckSummary } from "../../components/RigCheck/RigCheckList";
 import "./System.css";
+import { moduleKindLabel } from "/src/basic/utils/ttlApplications";
+import QuickSetupButton from "/src/basic/components/QuickSetup/QuickSetupButton";
+import { formatUtc } from "/src/basic/utils/time";
+
+const TABS = [
+  ["system", "Devices"],
+  ["sync", "Sync"],
+  ["network", "Network"],
+];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -141,9 +156,11 @@ function activityCell(status) {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function System() {
+  const [tab, setTab] = usePersistedState("system.tab", "system");
   const loggedIn = useIsLoggedIn();
   const { moduleHealth, controllerHealth, refresh } = useHealth();
   const { modules, moduleList } = useModules();
+  const rig = useRigCheck();
 
   // Auto-refresh every 30 seconds
   useEffect(() => {
@@ -219,6 +236,7 @@ export default function System() {
 
   const handleControllerActionConfirm = () => {
     if (!controllerActionTarget) return;
+    if (!confirmIfOtherAdmins(CONTROLLER_ACTIONS[controllerActionTarget] ?? "Continue")) return;
     if (controllerActionTarget === "restart_service") {
       socket.emit("restart_saviour_controller_service");
       setDeviceStatuses({ controller: "restarting" });
@@ -231,12 +249,6 @@ export default function System() {
       socket.emit("revert_controller_update");
     }
     setControllerActionTarget(null);
-  };
-
-  const handleUpdateController = () => {
-    setDeviceStatuses(prev => ({ ...prev, controller: "updating" }));
-    setShowControllerActions(false);
-    socket.emit("deploy_update_to_controller");
   };
 
   // ── Set controller time ───────────────────────────────────────────────────
@@ -292,10 +304,9 @@ export default function System() {
     };
     const onDeployStatus = (data) => {
       if (data.stage === "modules_notified") {
-        // Sidebar's "Deploy to All Modules" targets modules only — the
-        // controller is updated via its own deliberate action
-        // (handleUpdateController → deploy_update_to_controller), so it is
-        // not swept into this broadcast and gets no row here.
+        // The update modal's "Deploy to modules" targets modules only — the
+        // controller is updated by its own step ("Update controller"), so it
+        // is not swept into this broadcast and gets no row here.
         setDeviceStatuses(prev => {
           const next = { ...prev };
           moduleList.forEach(m => { if (!next[m.id]) next[m.id] = "updating"; });
@@ -383,7 +394,17 @@ export default function System() {
   return (
     <main className="system-page">
       <div className="system-header">
-        <div className="system-header-actions">
+        <div className="system-tabs" role="tablist">
+          {TABS.map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k}
+                    className={`system-tab ${tab === k ? "system-tab--active" : ""}`}
+                    onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === "system" && <div className="system-header-actions">
+          <QuickSetupButton className="refresh-btn" />
           <button className="refresh-btn" type="button" onClick={() => {
             refresh();
             socket.emit("send_command", { module_id: "all", type: "get_health", params: {} });
@@ -408,10 +429,15 @@ export default function System() {
           >
             {mendAllStatus === "sent" ? "Mend requested" : "Mend All Modules"}
           </button>
-        </div>
+        </div>}
       </div>
 
-      <div className="system-table-wrapper">
+      {tab === "sync" && <SyncPanel />}
+      {tab === "network" && <NetworkPanel />}
+
+      {tab === "system" && <RigCheckSummary rig={rig} />}
+
+      {tab === "system" && <div className="system-table-wrapper">
         <table className="system-table">
           <thead>
             <tr>
@@ -515,6 +541,9 @@ export default function System() {
                   <tr key={row.id} className={!isOnline ? "system-table__offline-row" : ""}>
                     <td>
                       <span className="device-name">{row.name}</span>
+                      {moduleKindLabel(modules[row.id]) && (
+                        <span className="cell--muted" style={{ marginLeft: 6 }}>{moduleKindLabel(modules[row.id])}</span>
+                      )}
                       {isOnline && row.audio_clip_pct != null && row.audio_clip_pct >= 0.5 && (
                         <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
                           title="Audio is clipping on the loudest AudioMoth — lower the gain">
@@ -555,7 +584,7 @@ export default function System() {
             ])}
           </tbody>
         </table>
-      </div>
+      </div>}
       {showUpdateProgress && updateDevices.length > 0 && (
         <UpdateProgressModal
           rows={updateDevices.map(({ id, name }) => ({ id, name, status: deviceStatuses[id] }))}
@@ -633,14 +662,6 @@ export default function System() {
                 <span>Set Time</span>
                 <span className="actions-modal__hint">Manually set the controller clock</span>
               </button>
-              {stagedMeta && (
-                <button type="button" className="actions-modal__item" disabled={!loggedIn}
-                  title={loggedIn ? undefined : "Login required for this action"}
-                  onClick={handleUpdateController}>
-                  <span>Update</span>
-                  <span className="actions-modal__hint">Deploy staged package {stagedMeta.version ?? ""} to the controller only</span>
-                </button>
-              )}
               {controllerBackups.length > 0 && (
                 <button type="button" className="actions-modal__item" disabled={!loggedIn}
                   title={loggedIn ? undefined : "Login required for this action"}
@@ -649,7 +670,7 @@ export default function System() {
                   <span className="actions-modal__hint">
                     Restore snapshot {controllerBackups[0].version ?? ""} taken{" "}
                     {controllerBackups[0].created_at
-                      ? new Date(controllerBackups[0].created_at).toLocaleString()
+                      ? formatUtc(controllerBackups[0].created_at, { year: true })
                       : "before the last update"} and restart
                   </span>
                 </button>
@@ -701,7 +722,7 @@ export default function System() {
               <p className="modal-subtext modal-subtext--warn">
                 Restores the controller code captured before the most recent update
                 ({controllerBackups[0]?.created_at
-                  ? new Date(controllerBackups[0].created_at).toLocaleString()
+                  ? formatUtc(controllerBackups[0].created_at, { year: true })
                   : "last update"}), regenerates its service file, and restarts.
                 Any active recording sessions will be interrupted.
               </p>

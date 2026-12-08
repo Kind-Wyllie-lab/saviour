@@ -1,6 +1,6 @@
 # Audio/video sync residual: validation & root cause
 
-- **Status:** proposed
+- **Status:** in progress (Phase A buzzer runs 2026-11-06; LED/camera check and the latency-anchor probe next)
 - **Created:** 2026-09-07
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "AudioMoth sync calibration" open item (Architectural concerns) +
@@ -8,7 +8,7 @@
 
 ## Background — what's known
 
-- `src/controller/audio_align.py::parse_mic_sidecar` (uncommitted on `staging`)
+- `src/controller/audio_align.py::parse_mic_sidecar` (now committed)
   anchors `sample0_wall_ns` on the recorder's `STARTED` timestamp
   (`microphone_module.py:367-368`, `actual_start = time.time()` right after the
   `soundcard` recorder context manager `__enter__` returns) instead of a
@@ -208,6 +208,228 @@ an open monitoring stream.
 beats hands, and *then* higher camera FPS helps (tightens the video side from
 ±33 ms at 30 fps to ±8 ms at 120 fps). Still one event per take — strictly worse
 than the buzzer.
+
+### Phase A results — first buzzer runs, 2026-11-06 (desk rig, `microphone_4703`)
+
+**Rig:** TDK PS1240 passive piezo straight on the mic Pi's GPIO17 / GND
+(`sync_pulse: {buzzer_pin: 17, drive: "pwm", tone_hz: 4000}`), both AudioMoths
+(A1 `2474750264200FAD`, A2 `24FCBD0864934CA8`) a few cm from it,
+`mic_distance_m` 0 (≈0.3 ms of flight time left in). 192 kHz, `filter_type`
+none, gain 4, `block_size` = `frame_num` = 32768, idle Pi, PTP-locked. 20
+buzzes per run at 1.2 s, edge bracket ≤ 40 µs.
+
+**Result: audio is placed ~21 ms *after* the sound, steady within a recording
+but moving ±5 ms between recordings, independently per AudioMoth.**
+
+| | A1 median (ms) | A2 median (ms) |
+|---|---|---|
+| run 1 | 22.33 | 18.79 |
+| run 2 | 16.59 | 23.99 |
+| run 3 | 18.75 | 25.45 |
+| run 4 (kept) | 20.29 | 27.72 |
+| run 5 (kept) | 17.99 | 26.48 |
+| run 6 (kept) | 23.02 | 20.78 |
+| run 7 (kept) | 12.77 | 30.83 |
+| run 8 (kept) | 17.47 | 21.97 |
+| run 9 (kept) | 11.41 | 18.49 |
+
+- **Within a run:** all 20 offsets sit inside ~1 ms peak-to-peak (e.g. A1 run 1:
+  21.83–22.75). Onset detection, the buzzer and the block-fit rate (residual p95
+  0.33 ms) are not the problem. Every pulse detected on both mics at ~33 dB SNR.
+- **Between runs (the load-bearing number):** 18 recordings, mean 20.8 ms,
+  sd 5.0 ms, range 11.4–30.8 ms. A1 and A2 in the *same* run differ by up to
+  18 ms and swap order, so this is **per recording (per stream open), not per
+  device**. The "fixed per-device constant" assumption (Background, and the
+  `_block_size_note` in `microphone_config.json`) does not hold below ~±5 ms.
+- **Against the decision gate:** well inside the < ±20 ms gate, so a single
+  constant (subtract ~21 ms in `parse_mic_sidecar`) is viable *now* and takes
+  the error from ~21 ms to ~±5–10 ms (2 sd). Getting below that needs a
+  per-recording measurement (below).
+- **Agrees with Phase B**, whose clap test at 32768 found ~+15 ms. The 150–200 ms
+  in Background predates the block-size change.
+- **An earlier run** with only A1 near the buzzer gave 30 ms at ~20 dB SNR: weak
+  onsets are detected late. Keep the buzzer right against the AudioMoths.
+
+**Which timestamp best predicts the true sample-0 time?** Runs 4–9 kept their
+recordings (`sync_selftest` `keep_audio: true`, via `/facade/send_command`;
+the REST route doesn't pass it). For each of the 12 recordings, true sample 0
+= `STARTED` − measured offset, compared against every stamp the sidecar
+already has:
+
+| candidate anchor | minus true sample 0: mean | sd | range |
+|---|---|---|---|
+| `STARTED` (current) | +20.8 ms | 5.75 | 11.4 … 30.8 |
+| `STARTED` − `RECORDER_ENTER_MS` (stream open) | −9.6 ms | 7.77 | −24.3 … 1.0 |
+| robust fit intercept, blocks 1.. (steady state) | +104.1 ms | 4.54 | 95.8 … 109.8 |
+| block 0 return − one block | +102.6 ms | 4.84 | 94.1 … 108.8 |
+| block 1 start − one block | +103.8 ms | 4.79 | 95.3 … 110.0 |
+
+`corr(offset, FIRST_RECORD_MS)` = −0.82, `corr(offset, RECORDER_ENTER_MS)` = 0.49.
+
+None is much better than `STARTED`. The steady-state fit intercept averages
+hundreds of blocks, so Python scheduling can't be what moves it: the ~±5 ms is
+**variation in the audio stack's own capture-to-delivery latency, fixed for a
+stream's life and different each time a stream opens**. It looks quantised:
+intercepts bunch at ≈ 99 and ≈ 106.5 ms (6 of 12 within 106.2–106.7). No
+host-side "better time to stamp" can recover that; the latency itself has to be
+measured, per recording. (Now `tools/audio_anchor_check.py`, which reproduces this table from the kept
+runs.)
+
+**Proposed anchor: the stream's own reported latency.** PipeWire (via its
+PulseAudio API; `soundcard` 0.4.6 exposes it as `recorder.latency`, which calls
+`pa_stream_update_timing_info` + `pa_stream_get_latency`) reports, for a record
+stream, how long ago the next unread sample was captured. So right after a
+`record()` returns at wall time `T` with `S` samples read so far:
+
+```
+sample0_wall ≈ T − latency(T) − S / fs
+```
+
+Taken after every block, that gives one estimate per block (~6/s), so the
+per-recording latency is measured, not assumed, and Python jitter at any one
+stamp averages out. It needs no new hardware and no raw ALSA (Phase C's
+`htstamp` spike stays the fallback if PipeWire's figure doesn't track the
+truth). The quantum here is the default (`clock.quantum` 1024, min 32, max
+2048).
+
+Probe first, change the anchor second:
+1. **Built 2026-11-06:** after each `record()` the recorder appends
+   `LAT <index> <t_before> <t_after> <latency_us>` to the sidecar
+   (`microphone.latency_probe`, default on; `stream_latency_line` in
+   `microphone_module.py`). `<index>` is samples returned plus the ones
+   soundcard still holds in `_pending_chunk`, because PipeWire counts those as
+   read. Five fields, so `parse_mic_sidecar` and the other sidecar readers skip
+   it (tested). One `update_timing_info` round trip per block; the line's
+   `t_after − t_before` shows that cost, check it adds no stalls under the
+   Phase B stress run.
+2. Re-run the 6 kept-audio self-tests and compare with
+   `tools/audio_anchor_check.py run_dirs...` (numpy only; how to fetch the
+   root-owned scratch dirs is in its docstring). Accept the new anchor if
+   `median(t − latency − index/fs)` per recording tracks true sample 0 with
+   sd ≲ 1 ms (vs 5.75 for `STARTED`).
+3. Then `parse_mic_sidecar` prefers the latency anchor when `LAT` lines exist,
+   falling back to `STARTED` (old recordings, and the 131072-block habitat audio).
+   Any fixed remainder (buzzer start-up, USB transport the stream latency doesn't
+   see) is then a genuine per-rig constant, from the same self-test.
+
+**Latency anchor validated (2026-11-06, same desk rig, 6 kept self-tests ×
+2 AudioMoths, `tools/audio_anchor_check.py`).** Candidate − true sample 0:
+
+| | A1 | A2 |
+|---|---|---|
+| `STARTED` (current) | +17.3 ms, sd 2.78 (range 6.9) | +21.0 ms, sd 4.48 (range 12.2) |
+| **stream latency** | **−6.27 ms, sd 0.11 (range 0.30)** | **−3.43 ms, sd 0.11 (range 0.29)** |
+
+- Per AudioMoth, `median(t − latency − index/fs)` is steady to 0.11 ms across
+  recordings, 25–40× tighter than `STARTED`. The pass mark (sd ≲ 1 ms) is met.
+- What's left is a **fixed per-AudioMoth constant** (−6.3 / −3.4 ms: the anchor
+  puts sample 0 slightly early, i.e. PipeWire's figure includes a few ms that
+  aren't capture-to-delivery for that device). That's what the self-test
+  measures, so per-device calibration finally makes sense *on this anchor*.
+- Within a recording the per-block estimates agree to a MAD of 0.02–0.7 ms;
+  the reported latency itself sits near 112 ms. The query costs ~1.2 ms
+  (p95) per block, no stalls seen at idle. The Phase B stress run is still owed.
+- Not yet checked: the constants across a reboot and on another day, and
+  under load.
+
+**Reboot, load and a real session (2026-11-06 afternoon).** Stream-latency
+anchor − true sample 0, per AudioMoth (STARTED sd in brackets):
+
+| condition | runs | A1 | A2 | STARTED sd |
+|---|---|---|---|---|
+| idle (above) | 6 | −6.27, sd 0.11 | −3.43, sd 0.11 | 4.06 |
+| right after a mic-Pi reboot | 4 | −6.18, sd 0.02 | −3.45, sd 0.08 | 4.58 |
+| `stress-ng` cpu×4 90 % + hdd + vm, load avg 5–8 | 4 | −5.95, sd 0.11 | −2.91, sd 0.32 | 5.27 |
+
+- The constants survive a reboot (within 0.1 ms). Heavy load shifts them by
+  +0.3 / +0.5 ms and widens the per-block spread inside a recording (MAD up
+  to 2.6 ms on A2; the LAT query p95 rises from 1.2 to 1.8–3.1 ms), but the
+  per-recording median stays within ~0.5 ms. Not yet checked: another day.
+- **In a real recording** (`avsync_av1-135947`, camera + mic recording,
+  39 buzzer/LED pulses), with the idle constants (A1 −6.23, A2 −3.44 ms)
+  applied to the session's own sidecar `LAT` lines:
+
+  | | `STARTED` anchor | latency anchor |
+  |---|---|---|
+  | audio onset − GPIO edge, A1 / A2 | +19.58 / +19.54 ms, sd 0.30 | **+0.08 / +0.00 ms**, sd 0.29 |
+  | audio − video (compose) | +15.7 ms, sd 9.1 | **−3.8 ms**, sd 9.1 |
+
+  The remaining −3.8 ms is the camera's own placement (first lit frame
+  +3.9 ms after the edge; frame timestamps mark exposure start). The sd 9 is
+  one 33 ms frame period.
+- Videos (camera + LED zoom + scrolling spectrogram, both AudioMoths muxed,
+  real time and 10× slow motion, one per anchor) are in that session's date
+  dir: `avsync_av1_{started,latency}_{realtime,slow10x}.mkv`. Rendered with
+  a one-row-one-frame mapping, see the compose remap item in the backlog.
+
+**Step 3 built (2026-11-06):** `parse_mic_sidecar` uses the latency anchor
+when `LAT` lines exist, minus the AudioMoth's offset from its sidecar
+(`LATENCY_OFFSET_MS`, copied from the module's `audiomoth_sync_offsets_ms`,
+which a clean `sync_selftest` writes), or −4.8 ms uncalibrated; else
+`STARTED`. See CHANGELOG 2026-11-06 and `docs/AV_SYNC_TEST.md`.
+
+**Calibrated on the rig (2026-11-06):** first run (default −4.8 ms) read
+−1.4 / +1.5 ms, stored −6.21 / −3.35; the next runs read −0.12 / −0.18 and
+−0.07 / +0.10 ms. Switched to a 25 kHz buzz (PIO PWM): 20/20 pulses at
+38-39 dB, runs read within ±0.25 ms, offsets now ~−6.5 / −3.6 ms.
+
+**Next (anchor):** repeat on another day, and calibrate the habitat AudioMoths on
+the bench before they go in.
+
+**How far to trust the GPIO edge times.** The self-test's truth is the
+Python stamp around the gpiozero write (bracket ≤ 40 µs), on the same Pi and
+the same `CLOCK_REALTIME` as the audio stamps, so PTP error can't enter it.
+Not yet measured: (a) with `drive: "pwm"` the 4 kHz tone comes from gpiozero's
+lgpio *software* PWM, whose first transition after the write is unmeasured
+(expected well under 1 ms, but nobody has looked); (b) the piezo's acoustic
+ring-up, a few 4 kHz cycles (~0.5–1 ms). Both are fixed delays that land in
+the mean, not the per-recording spread, so they don't affect today's ±5 ms
+finding. They matter once an anchor aims at ~1 ms. To bound (a): jumper GPIO17
+to a spare input (e.g. GPIO22, header pin 15) and log that input's kernel edge
+timestamps (libgpiod edge events, realtime clock) beside each pulse's Python
+stamp. (b) can't be separated from the audio path by the camera run (audio −
+video still contains it); bound it from the kept FLACs by how many cycles the
+onset detector needs before it fires, or compare against a bare piezo disc.
+
+**Camera check, first run (2026-11-06, session `avsync_led4-132647`).** LED on
+GPIO27 (330 Ω, red) about 70% down `habitat_camera_0fcc`'s frame (imx477,
+1920×1080 at 30 fps, AE at its 33 ms ceiling, `habitat_motion.always_record`
+on), 30 pulses of 50 ms at 2 s, `tools/av_sync_check.py`:
+
+| | mean | sd |
+|---|---|---|
+| audio onset − edge, A1 / A2 | +29.7 / +28.9 ms | 3.6 (one +48 ms pulse) |
+| first lit frame timestamp − edge | +4.3 ms | 9.1 |
+| **audio − video (what compose shows)** | **+25.5 / +24.7 ms** | 9.3 |
+
+- The video sd is the frame quantisation (a uniform phase in a 33 ms
+  frame gives 9.6 ms). Lit-fraction fit: intercept −20.7 ms, slope 25.5 ms
+  against a 33 ms exposure. That's consistent with timestamps at the start
+  of exposure plus rolling-shutter delay for an LED 70% down the frame
+  (≈ 12 ms if readout is ≈ 17 ms); moving the LED to the top would test it.
+- The clip has 5 more CSV rows than frames. They can't be at the start (a 5-frame
+  shift would move the video figure by ≈ 167 ms), so they're trailing rows.
+- So in a composite, sound currently lands ~25 ms after the picture, almost
+  all of it the audio anchor (+29 ms this recording); the camera's own
+  placement is ≈ +4 ms on average.
+- Getting this run needed four fixes found along the way: `sync_pulses`
+  refused mid-session (Module.is_recording), habitat clips wrote no CSV rows
+  and the clip open at stop missed its export, the camera needed
+  `always_record`, and `av_sync.led_trace` picked blown-out pixels when the
+  CSV had more rows than decoded frames. See CHANGELOG 2026-11-06.
+
+**Next (camera):** repeat with the LED at the top of the frame and with manual
+exposure (e.g. 5 ms), for a cleaner camera timestamp offset. Then combine
+with the latency anchor once that's validated.
+
+**Corroborate with a camera (LED).** Wire an LED on the same mic Pi
+(GPIO27, header pin 13, 330 Ω to GND; `sync_pulse.led_pin: 27`) in view of
+`habitat_camera_0fcc`, near the top of its frame, and run the session check in
+`docs/AV_SYNC_TEST.md` (`sync_pulses` during a recording, then
+`tools/av_sync_check.py`). Buzzer and LED fire from one GPIO write on one
+clock, so that run gives audio − edge, frame − edge and audio − video for the
+same instants: whether ~21 ms is what compose actually shows, and how the
+camera's own timestamp offset compares.
 
 ## Phase B — mechanism confirmation: `block_size` / `sample_rate` sweep
 

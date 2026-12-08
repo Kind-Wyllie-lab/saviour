@@ -169,15 +169,20 @@ class Modules:
             # Known module re-announcing (avahi refresh, or the first mDNS
             # sighting of one auto-registered with ip=""). Replacing it with
             # this mostly-default Module would undo module_rediscovered()'s
-            # preserved RECORDING status, so refresh only the network
-            # identity, which mDNS is the sole source of.
+            # preserved RECORDING status, so refresh only what the announcement
+            # is the source of: the network identity, and the version (a
+            # module auto-registered from its config reply before mDNS
+            # arrived -- the usual order right after a fleet deploy -- has
+            # version "" until this).
             existing = self._modules[module.id]
-            identity = (existing.ip, existing.port, existing.zeroconf_name)
-            new_identity = (module.ip, module.port, module.zeroconf_name)
+            version = module.version or existing.version
+            identity = (existing.ip, existing.port, existing.zeroconf_name, existing.version)
+            new_identity = (module.ip, module.port, module.zeroconf_name, version)
             if identity != new_identity:
                 existing.ip = module.ip
                 existing.port = module.port
                 existing.zeroconf_name = module.zeroconf_name
+                existing.version = version
                 self.logger.info(
                     f"{module.id} re-announced via mDNS — refreshed network identity "
                     f"({identity} -> {new_identity})"
@@ -437,11 +442,25 @@ class Modules:
                 self._modules[module_id].config = config
         self.broadcast_updated_modules()
 
+    # Sections a module writes itself to report what it found (hardware,
+    # opened strips, learned values): applying a change can change them, so
+    # they're never part of the target. Adding a TTL LED strip showed as
+    # FAILED on led_strip_status.strips.* (ttl_2904, 2026-12-07).
+    _MODULE_REPORTED_SECTIONS = frozenset(
+        {"led_strip_status", "sound_hardware", "motor_learned_output"})
+
     def _resolve_sync_status(self, module_id: str, state) -> None:
         """Compare true vs target config and set SYNCED / FAILED. Caller
         holds _config_lock."""
         public_true = self._filter_private_keys(state.true_config or {})
-        diffs = self._diff_dicts(public_true, state.target_config)
+        target = state.target_config or {}
+        for sec in self._MODULE_REPORTED_SECTIONS:
+            if sec in public_true:
+                target[sec] = public_true[sec]
+            else:
+                target.pop(sec, None)
+        state.target_config = target
+        diffs = self._diff_dicts(public_true, target)
         state.diffs = diffs
         if diffs:
             self.logger.warning(f"Config mismatch for {module_id} after update: {diffs}")
@@ -471,6 +490,16 @@ class Modules:
             export.update({k: v for k, v in creds.items()
                            if k in known and v not in (None, "")})
             state.true_config = {**state.true_config, "export": export}
+            # The controller sent these credentials, so they are the target
+            # too. Without this, a target captured from an earlier get_config
+            # (e.g. before the export share changed: basic->habitat switch,
+            # 2026-11-05) kept the old share and the module read FAILED for
+            # good although it held exactly what the controller pushed.
+            if state.target_config:
+                target_export = dict(state.target_config.get("export") or {})
+                target_export.update({k: v for k, v in creds.items()
+                                      if k in target_export and v not in (None, "")})
+                state.target_config = {**state.target_config, "export": target_export}
             if module_id in self._modules:
                 self._modules[module_id].config = state.true_config
             if state.target_config and state.status != ConfigSyncStatus.PENDING:
@@ -772,6 +801,12 @@ class Modules:
                         timed_out.append(module_id)
             if timed_out:
                 self.broadcast_updated_modules()
+                # A timed-out FrameSync transmitter no longer holds its
+                # clients back (they pin to what it last confirmed).
+                if self.facade and any(
+                        "camera" in getattr(self._modules.get(m), "type", "")
+                        for m in timed_out):
+                    self.facade.reconcile_framesync()
             time.sleep(5)
 
 

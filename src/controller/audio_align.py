@@ -43,6 +43,8 @@ import math
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 
@@ -57,6 +59,24 @@ DEFAULT_STRIP_HEIGHT = 240
 # ffmpeg for a 200k-px PNG.
 PLAYHEAD_PPS = 120
 _MAX_STRIP_PX = 48000
+
+# Audio sample-0 anchor (plans/audio-video-sync-residual-validation.md).
+# When the sidecar has `LAT <index> <t_before> <t_after> <latency_us>` lines
+# (the recorder's microphone.latency_probe), sample 0 is placed from
+# PipeWire's own reported stream latency: per block,
+#     (t_before + t_after)/2 - latency - index/rate,
+# median over the recording, minus a fixed per-AudioMoth offset. That offset
+# is what the buzzer self-test measures (`sync_selftest` stores it per
+# serial; the recorder writes it to the sidecar as LATENCY_OFFSET_MS). An
+# uncalibrated AudioMoth gets the default below: the mean of the two desk-rig
+# AudioMoths (-6.2 / -3.4 ms, 2026-11-06), so expect +-2 ms until calibrated.
+# Without LAT lines (older recordings) the anchor stays `STARTED`, which
+# places audio ~20 ms late, +-5 ms per recording.
+DEFAULT_LATENCY_OFFSET_MS = -4.8
+_MIN_LAT_LINES = 3
+# A latency anchor further than this from STARTED is a broken probe, not a
+# measurement: keep STARTED.
+_MAX_LAT_ANCHOR_SHIFT_S = 1.0
 
 # ffmpeg showspectrum(pic) enum values we let the caller pick from.
 SPEC_COLORS = (
@@ -182,6 +202,12 @@ class SidecarFit:
     residual_p95_ms: float
     n_outliers: int
     started_wall_ns: int
+    # Which stamp placed sample 0: "latency" (LAT lines), "started", or
+    # "intercept" (no STARTED line either); and, for "latency", the
+    # per-AudioMoth offset applied and whether it came from a calibration.
+    anchor: str = "started"
+    latency_offset_ms: float | None = None
+    latency_offset_calibrated: bool = False
 
     @property
     def n_samples(self) -> int:
@@ -209,6 +235,9 @@ class SidecarFit:
             "residual_p95_ms": _round_or_none(self.residual_p95_ms, 3),
             "n_outliers": self.n_outliers,
             "recording_duration_s": round(self.duration_s, 3),
+            "anchor": self.anchor,
+            "latency_offset_ms": self.latency_offset_ms,
+            "latency_offset_calibrated": self.latency_offset_calibrated,
         }
 
 
@@ -293,6 +322,11 @@ def _probe_audio(audio_path: str) -> tuple[int, int]:
     )
     stream = json.loads(out.stdout)["streams"][0]
     sample_rate = int(stream["sample_rate"])
+    if sample_rate <= 0:
+        # Newer ffprobe (7.x) exits 0 on an unreadable / truncated file and
+        # reports sample_rate "0" instead of failing. A zero rate would make
+        # every later duration divide by zero, so treat it as unreadable.
+        raise ValueError(f"no audio stream in {audio_path}")
     probe_samples = int(stream.get("nb_samples") or stream.get("duration_ts") or 0)
     return probe_samples, sample_rate
 
@@ -309,9 +343,13 @@ def parse_mic_sidecar(
 
     `frame_num` defaults to what the sidecar itself records
     (`FIRST_RECORD_SAMPLES`) -- pass an explicit value only to override.
+
+    Sample 0 is anchored on the stream latency when the sidecar has `LAT`
+    lines, else on `STARTED` (see DEFAULT_LATENCY_OFFSET_MS).
     """
     block_times: list[float] = []
     trailer: dict[str, float] = {}
+    lat_lines: list[tuple[int, float, float, float]] = []
     started_wall_ns = 0
     with open(sidecar_path) as f:
         for raw in f:
@@ -326,6 +364,10 @@ def parse_mic_sidecar(
                 parts = line.split()
                 if len(parts) == 2 and _is_float(parts[1]):
                     trailer[parts[0]] = float(parts[1])
+                elif (len(parts) == 5 and parts[0] == "LAT"
+                      and all(_is_float(p) for p in parts[1:])):
+                    lat_lines.append((int(float(parts[1])), float(parts[2]),
+                                      float(parts[3]), float(parts[4])))
                 continue
             block_times.append(float(line))
 
@@ -376,12 +418,31 @@ def parse_mic_sidecar(
         )
 
     # Anchor sample-0 on the real post-open timestamp, not the fit's
-    # intercept -- see the comment above the fit call.
+    # intercept -- see the comment above the fit call -- unless the stream's
+    # own reported latency is there to do better.
     sample0_wall_ns = started_wall_ns or int(round(intercept * 1e9))
+    anchor = "started" if started_wall_ns else "intercept"
+    rate_hz = frame_num / slope
+    lat_offset_ms: float | None = None
+    calibrated = "LATENCY_OFFSET_MS" in trailer
+    if len(lat_lines) >= _MIN_LAT_LINES:
+        est = np.array([(t0 + t1) / 2 - lat_us / 1e6 - idx / rate_hz
+                        for idx, t0, t1, lat_us in lat_lines])
+        lat_offset_ms = trailer.get("LATENCY_OFFSET_MS", DEFAULT_LATENCY_OFFSET_MS)
+        lat_s0 = float(np.median(est)) - lat_offset_ms / 1e3
+        if abs(lat_s0 * 1e9 - sample0_wall_ns) <= _MAX_LAT_ANCHOR_SHIFT_S * 1e9:
+            sample0_wall_ns = int(round(lat_s0 * 1e9))
+            anchor = "latency"
+        else:
+            logger.warning(
+                "%s: latency anchor %.1f ms from %s -- ignoring LAT lines",
+                os.path.basename(sidecar_path),
+                (lat_s0 * 1e9 - sample0_wall_ns) / 1e6, anchor)
+            lat_offset_ms = None
 
     return SidecarFit(
         sample0_wall_ns=sample0_wall_ns,
-        measured_rate_hz=frame_num / slope,
+        measured_rate_hz=rate_hz,
         nominal_rate_hz=nominal_rate,
         frame_num=frame_num,
         n_blocks=n_blocks,
@@ -389,7 +450,10 @@ def parse_mic_sidecar(
         residual_p50_ms=float(np.percentile(resid_ms[keep], 50)),
         residual_p95_ms=float(np.percentile(resid_ms[keep], 95)),
         n_outliers=int(np.count_nonzero(~keep)),
-        started_wall_ns=sample0_wall_ns,
+        started_wall_ns=started_wall_ns or sample0_wall_ns,
+        anchor=anchor,
+        latency_offset_ms=lat_offset_ms,
+        latency_offset_calibrated=calibrated and lat_offset_ms is not None,
     )
 
 
@@ -590,9 +654,28 @@ def build_align_filter(fit: SidecarFit, t_start_ns: int, out_rate: int) -> str:
     return ",".join(stages)
 
 
+# Renders share the controller with its real-time jobs (PTP grandmaster,
+# the module bus, the web UI), and an H.264 encode takes every core it's
+# offered: ffmpeg runs at low CPU and IO priority, and encodes are capped.
+RENDER_THREADS = 3
+
+
+def _low_priority(cmd: list[str]) -> list[str]:
+    """`cmd` prefixed with `nice` (and `ionice`, best-effort class, lowest
+    level) where they exist, so a render never starves the controller."""
+    if not sys.platform.startswith("linux"):
+        return cmd
+    prefix = []
+    if shutil.which("nice"):
+        prefix += ["nice", "-n", "10"]
+    if shutil.which("ionice"):
+        prefix += ["ionice", "-c2", "-n7"]
+    return prefix + cmd
+
+
 def _run(cmd: list[str], timeout: float | None = None) -> None:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
+        proc = subprocess.run(_low_priority(cmd), capture_output=True, text=True,
                               timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"{cmd[0]} timed out after {timeout:g} s") from exc
@@ -608,9 +691,15 @@ def _run_progress(cmd: list[str], total_s: float | None, on_frac) -> None:
     if not total_s or total_s <= 0 or on_frac is None:
         _run(cmd)
         return
-    full = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    full = [cmd[0], "-nostdin", "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    # stderr goes to a temp file, not a pipe: only stdout is read while
+    # ffmpeg runs, so once its log filled a stderr pipe's buffer ffmpeg
+    # blocked writing it and the render hung (seen on Windows, whose pipe
+    # buffer is small; a long, warning-heavy render could do it anywhere).
+    errf = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        _low_priority(full), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=errf, text=True,
     )
     try:
         for raw in proc.stdout:
@@ -631,8 +720,11 @@ def _run_progress(cmd: list[str], total_s: float | None, on_frac) -> None:
         proc.wait()
         if proc.poll() is None:
             proc.kill()
+    errf.seek(0)
+    err = errf.read()
+    errf.close()
     if proc.returncode != 0:
-        tail = "\n".join((proc.stderr.read() or "").strip().splitlines()[-8:])
+        tail = "\n".join(err.strip().splitlines()[-8:])
         raise RuntimeError(f"{cmd[0]} failed ({proc.returncode}):\n{tail}")
 
 
@@ -673,6 +765,37 @@ def render_aligned_audio(
     return out_path
 
 
+def render_aligned_audio_segments(
+    parts: list[tuple[AudioStream, SidecarFit]],
+    t_start_ns: int, duration_s: float, out_path: str, out_rate: int,
+    progress=None,
+) -> str:
+    """`render_aligned_audio` across a recording's segments: each is aligned
+    on its own sidecar fit (same filter, so each lands at its own wall-clock
+    offset from `t_start_ns`), then they're summed into one track. Segments
+    don't overlap, so the sum is a join, with silence across any gap."""
+    if len(parts) == 1:
+        stream, fit = parts[0]
+        return render_aligned_audio(stream, fit, t_start_ns, duration_s,
+                                    out_path, out_rate, progress)
+    cmd = ["ffmpeg", "-y"]
+    for stream, _fit in parts:
+        cmd += ["-i", stream.audio_path]
+    chains = [
+        f"[{i}:a]{build_align_filter(fit, t_start_ns, out_rate)}[a{i}]"
+        for i, (_stream, fit) in enumerate(parts)
+    ]
+    labels = "".join(f"[a{i}]" for i in range(len(parts)))
+    chains.append(
+        f"{labels}amix=inputs={len(parts)}:normalize=0:duration=longest,"
+        f"aformat=sample_fmts=s16,apad[out]"
+    )
+    cmd += ["-filter_complex", ";".join(chains), "-map", "[out]",
+            "-t", f"{duration_s:.6f}", "-c:a", "flac", out_path]
+    _run_progress(cmd, duration_s, progress)
+    return out_path
+
+
 def render_spectrogram_png(
     aligned_path: str, out_path: str,
     size: tuple[int, int] = DEFAULT_SPECTROGRAM_SIZE,
@@ -691,19 +814,96 @@ def render_source_spectrogram_png(
     size: tuple[int, int] = DEFAULT_SPECTROGRAM_SIZE,
     spec: SpectrogramOpts | None = None,
     start_s: float = 0.0, dur_s: float = 20.0,
-    timeout: float | None = None,
+    timeout: float | None = None, legend: bool = True,
 ) -> str:
     """A static spectrogram PNG straight from a source recording, with no
     PTP alignment -- for the compose preview, where only the look (colour
     map, band, scales) matters, not sample-accurate timing. `start_s` /
-    `dur_s` bound how much audio is decoded so this stays fast on a Pi."""
+    `dur_s` bound how much audio is decoded so this stays fast on a Pi.
+    `legend=False` leaves off the axes, as a render's spectrogram tile."""
     spec = spec or SpectrogramOpts()
+    lavfi = (spec.pic_filter(size[0], size[1]) if legend
+             else spec.pic_filter_nolegend(size[0], size[1]))
     _run([
         "ffmpeg", "-y",
         "-ss", f"{max(0.0, start_s):.3f}", "-t", f"{max(0.1, dur_s):.3f}",
-        "-i", audio_path,
-        "-lavfi", spec.pic_filter(size[0], size[1]), out_path,
+        "-i", audio_path, "-lavfi", lavfi, out_path,
     ], timeout=timeout)
+    return out_path
+
+
+def window_inputs(parts: list[tuple[AudioStream, SidecarFit]], t0_ns: int,
+                  dur_s: float) -> tuple[list[str], list[str]]:
+    """ffmpeg inputs + per-input filter chains putting `dur_s` of aligned
+    audio from wall-clock `t0_ns` at time 0, decoding only that stretch of
+    each segment (`-ss` input seek), for a short window anywhere in a long
+    recording. The file's own clock runs at the nominal rate, so a wall-
+    clock offset becomes a file offset scaled by measured/nominal. Accurate
+    to well under a millisecond for a window of seconds; the full render
+    still uses `render_aligned_audio_segments`."""
+    inputs: list[str] = []
+    chains: list[str] = []
+    for stream, fit in parts:
+        n0 = (t0_ns - fit.sample0_wall_ns) / 1e9 * fit.measured_rate_hz
+        if n0 >= fit.n_samples:
+            continue                     # the window starts after this segment
+        delay_s = 0.0 if n0 >= 0 else -n0 / fit.measured_rate_hz
+        seek_s = max(0.0, n0) / fit.nominal_rate_hz
+        take_s = (dur_s - delay_s) * fit.measured_rate_hz / fit.nominal_rate_hz + 0.05
+        if take_s <= 0:
+            continue
+        inputs += ["-ss", f"{seek_s:.6f}", "-t", f"{take_s:.6f}", "-i", stream.audio_path]
+        stages = [f"asetrate={fit.measured_rate_hz:.6f}",
+                  f"aresample={fit.nominal_rate_hz}", "aformat=sample_fmts=s16"]
+        if delay_s * 1e3 >= 0.5:
+            stages.append(f"adelay={round(delay_s * 1e3)}:all=1")
+        chains.append(f"[{len(chains)}:a]{','.join(stages)}[w{len(chains)}]")
+    return inputs, chains
+
+
+def render_window_spectrogram_png(
+    parts: list[tuple[AudioStream, SidecarFit]], t0_ns: int, dur_s: float,
+    out_png: str, size: tuple[int, int], spec: SpectrogramOpts | None = None,
+    timeout: float | None = None,
+) -> str:
+    """A chrome-free spectrogram of `dur_s` of aligned audio from wall-clock
+    `t0_ns`, `size` px, silence where no segment covers it: the compose
+    preview's spectrogram tile at the previewed time. Raises ValueError if
+    no segment overlaps the window."""
+    spec = spec or SpectrogramOpts()
+    inputs, chains = window_inputs(parts, t0_ns, dur_s)
+    if not chains:
+        raise ValueError("no audio in this window")
+    labels = "".join(f"[w{i}]" for i in range(len(chains)))
+    mix = (f"{labels}amix=inputs={len(chains)}:normalize=0:duration=longest,"
+           if len(chains) > 1 else f"{labels}")
+    graph = ";".join(chains + [
+        f"{mix}apad,atrim=0:{dur_s:.6f},"
+        f"{spec.pic_filter_nolegend(size[0], size[1])}[out]"
+    ])
+    _run(["ffmpeg", "-y", *inputs, "-filter_complex", graph, "-map", "[out]",
+          "-frames:v", "1", out_png], timeout=timeout)
+    return out_png
+
+
+def atempo_chain(speed: float) -> str:
+    """ffmpeg `atempo` stages for `speed` (each stage takes 0.5-2)."""
+    stages = []
+    while speed > 2.0:
+        stages.append(2.0)
+        speed /= 2.0
+    while speed < 0.5:
+        stages.append(0.5)
+        speed /= 0.5
+    stages.append(speed)
+    return ",".join(f"atempo={v:.6f}" for v in stages)
+
+
+def render_tempo(in_path: str, out_path: str, speed: float) -> str:
+    """An aligned track played at `speed` (pitch kept), for a render that
+    isn't 1x."""
+    _run(["ffmpeg", "-y", "-i", in_path, "-af", atempo_chain(speed),
+          "-c:a", "flac", out_path])
     return out_path
 
 
@@ -742,6 +942,7 @@ def render_overlay(
     composite_path: str, aligned_paths: list[str], out_path: str,
     strip_height: int, fps: int, spec: SpectrogramOpts | None = None,
     stacked: bool = False, progress=None, total_s: float | None = None,
+    panel_count: int = 1, labels: list[str] | None = None,
 ) -> str:
     """A `video_compose.py` composite + a spectrogram of the first aligned
     track that scrolls with a **centred** 'now' marker (a dashed vertical
@@ -758,55 +959,128 @@ def render_overlay(
         )
     strip_w, pps = _strip_pixels_per_second(total_s or 1.0)
 
+    # One panel per track when stacked (several AudioMoths), each labelled;
+    # a strip overlaid on the video only ever shows the first.
+    n = max(1, min(panel_count if stacked else 1, len(aligned_paths)))
     tmp_dir = os.path.dirname(out_path) or "."
-    wide_png = os.path.join(tmp_dir, f".strip_{uuid.uuid4().hex[:8]}.png")
+    wide_pngs = [os.path.join(tmp_dir, f".strip_{uuid.uuid4().hex[:8]}.png")
+                 for _ in range(n)]
     try:
-        # 1. the whole recording's spectrogram as one wide, chrome-free PNG.
-        _run([
-            "ffmpeg", "-y", "-i", aligned_paths[0],
-            "-lavfi", spec.pic_filter_nolegend(strip_w, strip_height), wide_png,
-        ])
+        # 1. each recording's spectrogram as one wide, chrome-free PNG.
+        for path, png in zip(aligned_paths, wide_pngs, strict=False):
+            _run([
+                "ffmpeg", "-y", "-i", path,
+                "-lavfi", spec.pic_filter_nolegend(strip_w, strip_height), png,
+            ])
 
-        # 2. pan that PNG so the column for output time `t` sits at mid-width,
-        #    over a dark backing, with a dashed centre line.
+        # 2. pan each PNG so the column for output time `t` sits at mid-width,
+        #    over a dark backing, with a dashed centre line (+ its label).
         dashes = _dashed_line_filters(f"({width}-3)/2", strip_height)
-        strip_chain = (
-            f"color=c=0x101014:s={width}x{strip_height}:r={fps}[bg];"
-            f"[bg][1:v]overlay=x='{width}/2-{pps:.4f}*t':y=0:"
-            f"eof_action=pass:shortest=1[scan];"
-            f"[scan]{dashes}[strip]"
-        )
+        chains = []
+        for i in range(n):
+            label = _drawtext_label((labels or [None] * n)[i]) if n > 1 else ""
+            chains.append(
+                f"color=c=0x101014:s={width}x{strip_height}:r={fps}[bg{i}];"
+                f"[bg{i}][{i + 1}:v]overlay=x='{width}/2-{pps:.4f}*t':y=0:"
+                f"eof_action=pass:shortest=1[scan{i}];"
+                f"[scan{i}]{dashes}{label}[strip{i}]"
+            )
+        strips = "".join(f"[strip{i}]" for i in range(n))
         if stacked:
-            graph = f"{strip_chain};[0:v][strip]vstack=inputs=2:shortest=1[v]"
+            graph = ";".join(chains) + f";[0:v]{strips}vstack=inputs={n + 1}:shortest=1[v]"
         else:
-            graph = f"{strip_chain};[0:v][strip]overlay=0:H-h:shortest=1[v]"
+            graph = chains[0] + ";[0:v][strip0]overlay=0:H-h:shortest=1[v]"
 
-        cmd = ["ffmpeg", "-y", "-i", composite_path, "-loop", "1", "-i", wide_png]
+        cmd = ["ffmpeg", "-y", "-i", composite_path]
+        for png in wide_pngs:
+            cmd += ["-loop", "1", "-i", png]
         for path in aligned_paths:
             cmd += ["-i", path]
         cmd += ["-filter_complex", graph, "-map", "[v]"]
         for i in range(len(aligned_paths)):
-            cmd += ["-map", f"{i + 2}:a"]     # 0=composite, 1=wide PNG
+            cmd += ["-map", f"{i + 1 + n}:a"]     # 0=composite, 1..n=wide PNGs
+        cmd += _audio_titles(labels, len(aligned_paths))
         cmd += ["-shortest", "-c:v", "libx264", "-crf", "20",
+                "-threads", str(RENDER_THREADS),
                 "-c:a", "flac", out_path]
         _run_progress(cmd, total_s, progress)
     finally:
-        try:
-            os.remove(wide_png)
-        except OSError:
-            pass
+        for png in wide_pngs:
+            try:
+                os.remove(png)
+            except OSError:
+                pass
+    return out_path
+
+
+def _drawtext_label(text: str | None) -> str:
+    """`,drawtext=...` naming a stacked panel (top-left), or "" without one.
+    Characters drawtext treats specially are dropped rather than escaped."""
+    if not text:
+        return ""
+    safe = "".join(c for c in text if c.isalnum() or c in " ._-·")
+    return (f",drawtext=text='{safe}':x=8:y=6:fontsize=16:fontcolor=white:"
+            f"box=1:boxcolor=black@0.6:boxborderw=4")
+
+
+def _audio_titles(labels: list[str] | None, n: int) -> list[str]:
+    """`-metadata:s:a:i title=...` per audio track, so a player names them."""
+    out = []
+    for i, label in enumerate((labels or [])[:n]):
+        if label:
+            out += [f"-metadata:s:a:{i}", f"title={label}"]
+    return out
+
+
+def render_strip_png(aligned_path: str, out_png: str, width: int, height: int,
+                     spec: SpectrogramOpts | None = None) -> str:
+    """One aligned track's whole spectrogram as a wide, chrome-free PNG, for
+    the compositor to scroll (video_compose `audio_panels`)."""
+    spec = spec or SpectrogramOpts()
+    _run(["ffmpeg", "-y", "-i", aligned_path,
+          "-lavfi", spec.pic_filter_nolegend(width, height), out_png])
+    return out_png
+
+
+def render_with_audio(composite_path: str, aligned_paths: list[str], out_path: str,
+                      labels: list[str] | None = None, progress=None,
+                      total_s: float | None = None) -> str:
+    """The composite (spectrogram panels already drawn in by the compositor)
+    re-encoded to H.264 with every aligned track muxed in. Lean encoder
+    settings: at 1920x1620 x264's defaults alone took ~800 MB; with a short
+    lookahead and RENDER_THREADS it's ~450 MB, leaving the controller room."""
+    cmd = ["ffmpeg", "-y", "-i", composite_path]
+    for path in aligned_paths:
+        cmd += ["-i", path]
+    cmd += ["-map", "0:v"]
+    for i in range(len(aligned_paths)):
+        cmd += ["-map", f"{i + 1}:a"]
+    cmd += _audio_titles(labels, len(aligned_paths))
+    cmd += ["-c:v", "libx264", "-crf", "20", "-preset", "veryfast",
+            "-x264-params", "rc-lookahead=10", "-threads", str(RENDER_THREADS),
+            "-pix_fmt", "yuv420p", "-c:a", "flac", out_path]
+    _run_progress(cmd, total_s, progress)
     return out_path
 
 
 def render_muxed_track(
-    composite_path: str, aligned_path: str, out_path: str,
+    composite_path: str, aligned_path, out_path: str,
+    labels: list[str] | None = None,
 ) -> str:
-    """The composite, unchanged, with one aligned audio track muxed in."""
-    _run([
-        "ffmpeg", "-y", "-i", composite_path, "-i", aligned_path,
-        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
-        "-b:a", "192k", "-movflags", "+faststart", out_path,
-    ])
+    """The composite, unchanged, with the aligned audio muxed in: one track
+    per path (several AudioMoths -> several tracks a player can switch
+    between), titled with `labels`."""
+    paths = [aligned_path] if isinstance(aligned_path, str) else list(aligned_path)
+    cmd = ["ffmpeg", "-y", "-i", composite_path]
+    for path in paths:
+        cmd += ["-i", path]
+    cmd += ["-map", "0:v"]
+    for i in range(len(paths)):
+        cmd += ["-map", f"{i + 1}:a"]
+    cmd += _audio_titles(labels, len(paths))
+    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", out_path]
+    _run(cmd)
     return out_path
 
 
@@ -884,6 +1158,7 @@ def render_ethogram(
         "-filter_complex", graph, "-map", "[v]", "-map", "1:a",
         "-r", str(fps), "-shortest",
         "-c:v", "libx264", "-crf", "28", "-preset", "veryfast",
+        "-threads", str(RENDER_THREADS),
         "-pix_fmt", "yuv420p", "-g", str(fps * 3), "-c:a", "aac", "-b:a", "96k",
         "-movflags", "+faststart", out_path,
     ])

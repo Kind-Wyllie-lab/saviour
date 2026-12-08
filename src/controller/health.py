@@ -24,6 +24,7 @@ from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
+from src.shared import timestamps
 from src.shared.health import ModuleHealthSnapshot, decode_throttled
 from src.shared.supervised import REGISTRY, crash_looping, supervise
 
@@ -103,6 +104,11 @@ class Health:
         # (source, thread name) pairs currently alerted as crash-looping;
         # source is "controller" or a module_id.
         self._crash_looping_alerted: set[tuple[str, str]] = set()
+        # module_id -> "warning" | "error": the RFID DB backlog level already
+        # alerted, so a persisting backlog alerts once per level, not per cycle.
+        self._rfid_db_alerted: dict[str, str] = {}
+        # module_id -> the lighting problem already alerted (see _check_lighting)
+        self._lighting_alerted: dict[str, str] = {}
 
         # Modules explicitly force-offlined (e.g. mDNS goodbye). These must not
         # be re-marked online by stale ZMQ messages or the heartbeat monitor loop;
@@ -469,6 +475,8 @@ class Health:
             if cycle_count % 2 == 0:
                 self._check_ptp_health()
                 self._check_supervised_threads()
+                self._check_rfid_db_sync()
+                self._check_lighting()
 
             stop_event.wait(self.monitor_interval)
 
@@ -517,7 +525,7 @@ class Health:
         health['last_probe_time'] = None
 
         last_hb = health.get('last_heartbeat', 0)
-        last_hb_str = time.strftime('%H:%M:%S', time.localtime(last_hb)) if last_hb else 'never'
+        last_hb_str = timestamps.clock(timestamps.from_epoch(last_hb)) if last_hb else 'never'
 
         cpu  = health.get('cpu_usage')
         temp = health.get('cpu_temp')
@@ -631,7 +639,7 @@ class Health:
         probe_count = health.get('probe_count', 0)
 
         last_hb = health.get('last_heartbeat', 0)
-        last_hb_str = time.strftime('%H:%M:%S', time.localtime(last_hb)) if last_hb else 'never'
+        last_hb_str = timestamps.clock(timestamps.from_epoch(last_hb)) if last_hb else 'never'
 
         cpu  = health.get('cpu_usage')
         temp = health.get('cpu_temp')
@@ -873,6 +881,115 @@ class Health:
             self.logger.info(f"Supervised thread '{name}' on {source} is stable again")
         self._crash_looping_alerted = looping
 
+
+    # Oldest unsynced RFID read older than this -> warning / error. Normal
+    # lag is one sync interval (~5 s), so 5 min means the sync is failing.
+    RFID_DB_WARN_S = 5 * 60
+    RFID_DB_ERROR_S = 60 * 60
+
+    def _check_rfid_db_sync(self) -> None:
+        """Alert when an RFID module's reads stop reaching the long-term
+        database. Reads are safe in the module's local store meanwhile, so
+        this never blocks recording; it says the server, network or
+        credentials need attention."""
+        seen = set()
+        for module_id, h in list(self.module_health.items()):
+            db = h.get("rfid_db")
+            if h.get("status") != "online" or not isinstance(db, dict):
+                continue
+            seen.add(module_id)
+            age = db.get("oldest_unsynced_age_s")
+            state = db.get("state")
+            if state == "not_configured" or age is None:
+                level = None
+            elif age >= self.RFID_DB_ERROR_S:
+                level = "error"
+            elif age >= self.RFID_DB_WARN_S:
+                level = "warning"
+            else:
+                level = None
+            if state == "store_error":
+                level = "error"
+
+            previous = self._rfid_db_alerted.get(module_id)
+            if level is None:
+                if previous:
+                    self.logger.info(f"RFID DB sync on {module_id} caught up")
+                    del self._rfid_db_alerted[module_id]
+                continue
+            if previous == level or (previous == "error" and level == "warning"):
+                continue
+            self._rfid_db_alerted[module_id] = level
+            if state == "store_error":
+                message = (f"The local RFID store on {module_id} could not be "
+                           f"opened ({db.get('last_error')}); reads are not "
+                           "being logged to the database.")
+            else:
+                message = (
+                    f"{db.get('backlog')} RFID read(s) on {module_id} are "
+                    f"waiting to reach {db.get('host')}/{db.get('database')}; "
+                    f"the oldest is {age / 60:.0f} min old. They are kept on "
+                    f"the module. Last error: {db.get('last_error') or 'none'}")
+            self.logger.warning(f"RFID DB sync: {message}")
+            self.facade.send_alert(
+                key=f"rfid_db_sync_{module_id}_{level}",
+                title=f"RFID database sync behind — {module_id}",
+                message=message,
+                severity=level,
+            )
+        for module_id in set(self._rfid_db_alerted) - seen:
+            del self._rfid_db_alerted[module_id]
+
+    # A lighting module still waiting for a trusted clock after this long is
+    # worth a warning: its lights are on the decoders' DMX-loss behaviour.
+    LIGHTING_CLOCK_WARN_S = 10 * 60
+
+    def _check_lighting(self) -> None:
+        """Alert on a DMX lighting module whose lights are not under
+        control: widget missing/failed, a config it refused to apply, or no
+        trusted clock yet. An animal-welfare problem, not a recording one."""
+        seen = set()
+        for module_id, h in list(self.module_health.items()):
+            lt = h.get("lighting")
+            if h.get("status") != "online" or not isinstance(lt, dict):
+                continue
+            seen.add(module_id)
+            clock = lt.get("clock") or {}
+            problem = None
+            if lt.get("config_error"):
+                problem = ("config", "error",
+                           f"Lighting config on {module_id} was not applied: "
+                           f"{lt['config_error']}. The previous schedule keeps running.")
+            elif lt.get("fault"):
+                problem = ("fault", "error",
+                           f"{lt['fault']}. The lights on {module_id} are not "
+                           "being driven: the DMX decoders do their own signal-"
+                           "loss behaviour (hold or dark) until it is back.")
+            elif (not clock.get("trusted")
+                  and (clock.get("waiting_s") or 0) >= self.LIGHTING_CLOCK_WARN_S):
+                problem = ("clock", "warning",
+                           f"{module_id} has waited {clock['waiting_s'] / 60:.0f} min "
+                           "for a trusted clock (PTP or NTP) and is not driving the "
+                           "lights yet.")
+            previous = self._lighting_alerted.get(module_id)
+            if problem is None:
+                if previous:
+                    self.logger.info(f"Lighting on {module_id} back under control")
+                    del self._lighting_alerted[module_id]
+                continue
+            kind, severity, message = problem
+            if previous == kind:
+                continue
+            self._lighting_alerted[module_id] = kind
+            self.logger.warning(f"Lighting: {message}")
+            self.facade.send_alert(
+                key=f"lighting_{module_id}_{kind}",
+                title=f"Habitat lighting not under control — {module_id}",
+                message=message,
+                severity=severity,
+            )
+        for module_id in set(self._lighting_alerted) - seen:
+            del self._lighting_alerted[module_id]
 
     def start_monitoring(self):
         """Start the health monitoring thread"""

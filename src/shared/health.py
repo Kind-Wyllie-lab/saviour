@@ -72,6 +72,12 @@ class ModuleHealthSnapshot:
     # black (whichever is worse), from the capture thread. A coarse
     # "exposure/gain is wrong" data-quality indicator; None for non-camera.
     frame_clip_pct:  float | None = None
+    # Camera only: frame clock fitted over the last ~10 s
+    # (src/shared/frame_clock.fit_frame_clock: t_ns, period_ns,
+    # jitter_p95_us, n, span_s) plus the camera's sync_mode. The controller
+    # compares each FrameSync client's phase with its server's from these
+    # (controller/framesync_live.py). None for non-cameras / no frames.
+    frame_clock:     dict | None = None
     # Set by a module whose expected sensor/peripheral hardware wasn't found
     # or failed to initialise (e.g. no camera sensor on the CSI bus, no
     # AudioMoth enumerated) -- a human-readable reason, or None when the
@@ -92,6 +98,19 @@ class ModuleHealthSnapshot:
     # {name: {state, restarts, restarts_last_hour, last_crash, last_error}}.
     # The controller alerts on any that are crash-looping.
     supervised_threads: dict | None = None
+    # RFID only: local read store + MariaDB sync state (RFIDModule.
+    # rfid_db_status): state, backlog, oldest_unsynced_age_s, last_error, ...
+    # The controller alerts when the oldest unsynced read gets old.
+    rfid_db: dict | None = None
+    # DMX lighting only (DmxLightingModule.lighting_status): mode, schedule
+    # phase and next change, per-box levels, overrides, widget, clock. The
+    # controller alerts on a widget fault, a config error or a clock it
+    # can't trust.
+    lighting: dict | None = None
+    # eth0 link (src/shared/netlink.py LinkStats.sample): mac, speed_mbps,
+    # duplex, carrier_changes, rx/tx errors/dropped/bytes, each also as a
+    # *_1h growth figure. For the System -> Network tab.
+    link: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

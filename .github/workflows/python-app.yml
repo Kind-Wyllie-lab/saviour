@@ -24,7 +24,7 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update -q
-        sudo apt-get install -y libsndfile1 pulseaudio
+        sudo apt-get install -y libsndfile1 pulseaudio ffmpeg
 
     - name: Install Python dependencies
       run: |

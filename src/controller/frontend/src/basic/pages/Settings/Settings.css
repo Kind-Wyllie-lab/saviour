@@ -8,7 +8,6 @@
   min-height: 0;
   overflow-y: auto;
 
-  font-family: Arial, sans-serif;
   background-color: var(--bg-color);
   color: var(--text-color);
   display: flex;
@@ -73,6 +72,9 @@
 /* Right: the reboot/update/… actions menu. */
 .settings-card-titlebar-actions {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .settings-device-select {

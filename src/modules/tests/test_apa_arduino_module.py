@@ -217,6 +217,55 @@ class TestShockLease:
         assert s.arduino.send_command.call_args.args == (shock.MSG_WRITE_PIN_HIGH, shock.TRIGGER_OUT)
 
 
+class TestShockDeliveryEvents:
+    """shock_being_delivered drives the dashboard's red banner."""
+
+    def _shocker(self):
+        import shock
+        config = MagicMock()
+        config.get.return_value = 50
+        with patch.object(shock.Shocker, "configure_shocker"):
+            s = shock.Shocker(MagicMock(), config)
+        s.on_shock_started_being_attempted = MagicMock()
+        s.on_shock_stopped_being_attempted = MagicMock()
+        s.on_shock_started_being_delivered = MagicMock()
+        s.on_shock_stopped_being_delivered = MagicMock()
+        s.last_trigger_out, s.last_self_test_in = 1, 0
+        return s
+
+    def _step(self, s, trigger_out, self_test_in):
+        s.trigger_out, s.self_test_in = trigger_out, self_test_in
+        s.check_shock_events()
+        s.last_trigger_out, s.last_self_test_in = trigger_out, self_test_in
+
+    def test_delivery_clears_when_deactivated_mid_shock(self):
+        s = self._shocker()
+        s.shock_activated = True
+        self._step(s, 0, 1)
+        assert s.shock_being_delivered and s.shock_being_attempted
+        s.shock_activated = False  # deactivate_shock() before the trigger goes high
+        self._step(s, 0, 1)
+        self._step(s, 1, 0)
+        assert not s.shock_being_delivered
+        assert not s.shock_being_attempted
+        s.on_shock_stopped_being_delivered.assert_called_once()
+        s.on_shock_stopped_being_attempted.assert_called_once()
+
+    def test_delivery_clears_when_animal_leaves_grid(self):
+        s = self._shocker()
+        s.shock_activated = True
+        self._step(s, 0, 1)
+        self._step(s, 0, 0)
+        assert not s.shock_being_delivered
+        assert s.shock_being_attempted
+
+    def test_no_start_while_inactive(self):
+        s = self._shocker()
+        self._step(s, 0, 1)
+        assert not s.shock_being_delivered
+        s.on_shock_started_being_delivered.assert_not_called()
+
+
 class TestProtocolKeepalive:
     def _protocol(self):
         from protocol import Protocol
@@ -246,6 +295,31 @@ class TestProtocolKeepalive:
         assert p.keepalive_thread is first
         assert not first.is_alive()
         assert b"<K:>" in [c.args[0] for c in p.conn.write.call_args_list]
+
+    def test_packets_parsed_byte_by_byte(self):
+        p = self._protocol()
+        p._parse_message = MagicMock()
+        buf = ""
+        for ch in "<D:1,0,>\r\n<D:2,0,>\r\n":
+            buf = p._consume_packets(buf + ch)
+        assert [c.args[0] for c in p._parse_message.call_args_list] == ["D:1,0,", "D:2,0,"]
+        assert buf == ""
+
+    def test_resyncs_after_starting_mid_packet(self):
+        # Reading from the middle of a packet left '...>\r\n<D:' in the buffer;
+        # the old loop raised on it and dropped every packet thereafter.
+        p = self._protocol()
+        p._parse_message = MagicMock()
+        buf = ""
+        for ch in "1,1,1,500,>\r\n<D:0,1,>\r\n<D:1,1,>\r\n":
+            buf = p._consume_packets(buf + ch)
+        assert [c.args[0] for c in p._parse_message.call_args_list] == ["D:0,1,", "D:1,1,"]
+
+    def test_partial_packet_kept_for_next_read(self):
+        p = self._protocol()
+        p._parse_message = MagicMock()
+        assert p._consume_packets("junk>\r\n<D:1,") == "<D:1,"
+        p._parse_message.assert_not_called()
 
     def test_repeated_firmware_error_logged_once(self):
         p = self._protocol()
@@ -386,7 +460,7 @@ class TestArduinoStateMessage:
 
     def _state(self, shock):
         m = _make_apa(shock=shock, motor=MagicMock(speed_from_arduino=2.0, rotating=True,
-                                                   speed_error=None))
+                                                   speed=3, speed_error=None))
         m.send_controller_arduino_state()
         return m.communication.send_status.call_args.args[0]["state"]
 
@@ -398,6 +472,11 @@ class TestArduinoStateMessage:
         assert state["max_shocks"] == 50
         assert state["shock_being_delivered"] is True
 
+    def test_reports_measured_and_target_rpm(self):
+        state = self._state(self._shock())
+        assert state["rpm"] == 2.0
+        assert state["target_rpm"] == 3
+
     def test_unset_times_are_none(self):
         state = self._state(self._shock(current_from_arduino=None,
                                         time_on_from_arduino=-1.0,
@@ -405,3 +484,75 @@ class TestArduinoStateMessage:
         assert state["current_ma"] is None
         assert state["time_on_s"] is None
         assert state["time_off_s"] is None
+
+
+class _DictConfig:
+    """Just enough of Config for Motor: dotted get, and set() of a whole
+    (sidecar) section."""
+
+    def __init__(self, **values):
+        self.values = dict(values)
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value, persist=True):
+        self.values[key] = value
+        return True
+
+
+class TestMotorFeedforward:
+    def _motor(self, **config):
+        from motor import Motor
+        cfg = _DictConfig(**{
+            "arduino.motor.motor_speed_rpm": 2,
+            "arduino.motor._manual_motor_speed_for_2rpm": 95,
+            "arduino.motor._pid_gains": [25.0, 2.0, 0.0],
+            "arduino.motor._learn_after_stable_s": 30,
+            **config,
+        })
+        return Motor(MagicMock(), cfg), cfg
+
+    def test_configure_sends_setpoint_gains_and_default_feedforward(self):
+        motor, _ = self._motor()
+        send = motor.arduino.send_command
+        send.assert_any_call("S", 2)
+        send.assert_any_call("SET_PID", "25.0,2.0,0.0")
+        send.assert_any_call("F", 95.0)
+
+    def test_learned_value_wins_and_scales_to_other_setpoints(self):
+        motor, _ = self._motor(motor_learned_output={"2": 100.0})
+        assert motor.feedforward_for(2) == 100.0
+        assert motor.feedforward_for(3) == 150.0
+
+    def test_learns_after_holding_target_then_saves_once(self):
+        motor, cfg = self._motor()
+        motor.start_motor()
+        with patch("motor.time.time", return_value=1000.0):
+            motor.interpret_state("2.01,10.0,2.00,96.0,")
+        with patch("motor.time.time", return_value=1031.0):
+            motor.interpret_state("1.99,20.0,2.00,98.0,")
+            motor.interpret_state("2.00,30.0,2.00,99.0,")
+        assert cfg.values["motor_learned_output"] == {"2": 97.0}
+        motor.arduino.send_command.assert_called_with("F", 97.0)
+
+    def test_out_of_tolerance_restarts_the_stable_run(self):
+        motor, cfg = self._motor()
+        motor.start_motor()
+        with patch("motor.time.time", return_value=1000.0):
+            motor.interpret_state("2.00,10.0,2.00,96.0,")
+        with patch("motor.time.time", return_value=1020.0):
+            motor.interpret_state("1.50,10.0,2.00,130.0,")  # 25% under
+        with patch("motor.time.time", return_value=1031.0):
+            motor.interpret_state("2.00,10.0,2.00,96.0,")
+        assert "motor_learned_output" not in cfg.values
+
+    def test_old_firmware_state_without_output_learns_nothing(self):
+        motor, cfg = self._motor()
+        motor.start_motor()
+        with patch("motor.time.time", return_value=1000.0):
+            motor.interpret_state("2.00,10.0,2.00,")
+        with patch("motor.time.time", return_value=1031.0):
+            motor.interpret_state("2.00,10.0,2.00,")
+        assert motor.output_from_arduino is None
+        assert "motor_learned_output" not in cfg.values

@@ -2,6 +2,10 @@ import { useState, useEffect, useRef } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import socket from "/src/socket";
 import { isLoggedIn, onAuthChange, logOut } from "/src/auth";
+import ConnectedClients from "/src/basic/components/ConnectedClients/ConnectedClients";
+import { confirmIfOtherAdmins } from "/src/clients";
+import { setShuttingDown } from "/src/powerState";
+import useModules from "/src/hooks/useModules";
 
 import "./Sidebar.css";
 import UoELogo from "/src/assets/logos/uofe_logo_alpha.png";
@@ -9,27 +13,59 @@ import SIDBLogo from "/src/assets/logos/sidb_logo_alpha.png";
 
 const CHUNK_SIZE = 256 * 1024; // 256 KiB
 
+const SIDEBAR_WIDTH_KEY = "saviour_sidebar_width";
+// The narrowest the sidebar's own CSS clamp allows, up to roughly twice its
+// automatic maximum.
+const SIDEBAR_MIN_W = 112;
+const SIDEBAR_MAX_W = 320;
+// Pages that change how a recording runs: locked while anything records, so
+// nobody edits settings or protocols mid-experiment.
+const LOCKED_WHILE_RECORDING = new Set(["/settings", "/protocols"]);
+
+const clampSidebarWidth = (w) => Math.round(Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, w)));
+
 function Sidebar({ navItems }) {
   const [showPowerModal, setShowPowerModal]   = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [shutdownState, setShutdownState]     = useState(null); // null | "sent" | "acked"
+  // Shut down all: null | "sent" (waiting for the controller) | "modules"
+  // (modules halting, shutdownModules ticks them off) | "controller" (the
+  // controller is halting: count down) | "safe".
+  const [shutdownState, setShutdownState]     = useState(null);
+  const [shutdownModules, setShutdownModules] = useState([]);
+  const [shutdownAllDown, setShutdownAllDown] = useState(true);
+  const [haltLeft, setHaltLeft]               = useState(null);
   const [hostname, setHostname]               = useState(null);
   const [version, setVersion]                 = useState(null);
   const [configDirty, setConfigDirty]         = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const { moduleList } = useModules();
+  const recording = moduleList.some((m) => m.status === "RECORDING");
+  // Already on a locked page (or opened by its URL) when recording starts:
+  // back to the dashboard, unless there are unsaved changes to lose.
+  useEffect(() => {
+    if (recording && LOCKED_WHILE_RECORDING.has(location.pathname) && !configDirty) {
+      navigate("/", { replace: true });
+    }
+  }, [recording, location.pathname, configDirty, navigate]);
 
   // Update modal state
   const [updateInfo, setUpdateInfo]           = useState(null); // { running_version, staged, git }
-  const [updateMode, setUpdateMode]           = useState(null); // null | "zip" | "git" -- null shows the picker
+  // null = the two steps (Update controller / Deploy to modules);
+  // "controller" = pick a source; "zip" | "git" = that source's panel.
+  const [updateMode, setUpdateMode]           = useState(null);
   const [uploadProgress, setUploadProgress]   = useState(null); // { received, total }
   const [uploadError, setUploadError]         = useState(null);
   const [stagedMeta, setStagedMeta]           = useState(null); // completed upload metadata
   const [deployStatus, setDeployStatus]       = useState(null); // null | "deploying" | "done" | "error"
   const [deployError, setDeployError]         = useState(null);
-  const [stagingCurrent, setStagingCurrent]   = useState(false);
+  const [stagingCurrent, setStagingCurrent]   = useState(false); // Deploy to modules: packaging running code
   const [gitPullStatus, setGitPullStatus]     = useState(null); // null | { stage, branch, commit }
-  const [gitDeployModules, setGitDeployModules] = useState(false); // "also push to modules" checkbox
+  const [gitRemote, setGitRemote]             = useState(null); // null (checking) | { reachable, reason }
+  // Controller self-update in flight: null | "installing" | "building" |
+  // "restarting" | "done". "done" is set when the socket reconnects after the
+  // service restart, which is the only signal the new code is running.
+  const [ctrlPhase, setCtrlPhase]             = useState(null);
   const [loggedIn, setLoggedIn]               = useState(() => isLoggedIn());
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const fileInputRef = useRef(null);
@@ -47,6 +83,52 @@ function Sidebar({ navItems }) {
     catch { /* storage unavailable — collapse still works for this session */ }
     return next;
   });
+
+  // Drag-to-resize from the right edge, within SIDEBAR_MIN_W..SIDEBAR_MAX_W.
+  // null = automatic (the CSS clamp on .sidebar); remembered per browser.
+  // Double-click the handle to go back to automatic.
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+      return v ? clampSidebarWidth(v) : null;
+    } catch { return null; }
+  });
+  const sidebarRef = useRef(null);
+  const saveSidebarWidth = (w) => {
+    setSidebarWidth(w);
+    try {
+      if (w == null) localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+      else localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w));
+    } catch { /* storage unavailable — the width still applies this session */ }
+  };
+  const startResize = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarRef.current?.getBoundingClientRect().width ?? SIDEBAR_MIN_W;
+    let latest = startW;
+    const onMove = (ev) => {
+      latest = clampSidebarWidth(startW + ev.clientX - startX);
+      setSidebarWidth(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("sidebar-resizing");
+      saveSidebarWidth(latest);
+    };
+    document.body.classList.add("sidebar-resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+  const resizeByKey = (e) => {
+    const step = e.shiftKey ? 40 : 10;
+    const current = sidebarWidth ?? sidebarRef.current?.getBoundingClientRect().width ?? SIDEBAR_MIN_W;
+    if (e.key === "ArrowLeft") { e.preventDefault(); saveSidebarWidth(clampSidebarWidth(current - step)); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); saveSidebarWidth(clampSidebarWidth(current + step)); }
+    else if (e.key === "Home") { e.preventDefault(); saveSidebarWidth(SIDEBAR_MIN_W); }
+    else if (e.key === "End") { e.preventDefault(); saveSidebarWidth(SIDEBAR_MAX_W); }
+  };
 
   useEffect(() => onAuthChange(() => {
     setLoggedIn(isLoggedIn());
@@ -69,7 +151,6 @@ function Sidebar({ navItems }) {
     window.addEventListener("saviour:open-update-modal", handler);
     return () => window.removeEventListener("saviour:open-update-modal", handler);
     // Subscribe once on mount; openUpdateModal only sets state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The currently-mounted ConfigCard's useConfigForm broadcasts its dirty
@@ -93,19 +174,68 @@ function Sidebar({ navItems }) {
   };
 
   useEffect(() => {
-    const onAck = () => setShutdownState("acked");
+    const onAck = (d) => { setShutdownState("modules"); setShutdownModules(d?.modules ?? []); };
+    const onProgress = (d) => setShutdownModules(d?.modules ?? []);
+    const onController = (d) => {
+      setShutdownAllDown(d?.all_down !== false);
+      setShutdownState("controller");
+      setHaltLeft(Number(d?.halt_s) || 20);
+    };
     socket.on("shutdown_saviour_ack", onAck);
-    return () => socket.off("shutdown_saviour_ack", onAck);
+    socket.on("shutdown_saviour_progress", onProgress);
+    socket.on("shutdown_saviour_controller", onController);
+    return () => {
+      socket.off("shutdown_saviour_ack", onAck);
+      socket.off("shutdown_saviour_progress", onProgress);
+      socket.off("shutdown_saviour_controller", onController);
+    };
   }, []);
+
+  // The controller's own halt: once it has said it's going (or the socket
+  // dropped while modules were halting, e.g. it was already going down),
+  // count down and then say it's safe to cut the power.
+  useEffect(() => {
+    if (shutdownState !== "modules") return;
+    const onDisc = () => { setShutdownState("controller"); setHaltLeft((h) => h ?? 20); };
+    socket.on("disconnect", onDisc);
+    return () => socket.off("disconnect", onDisc);
+  }, [shutdownState]);
+  useEffect(() => {
+    if (shutdownState !== "controller" || haltLeft === null) return;
+    if (haltLeft <= 0) { setShutdownState("safe"); return; }
+    const t = setTimeout(() => setHaltLeft((h) => h - 1), 1000);
+    return () => clearTimeout(t);
+  }, [shutdownState, haltLeft]);
 
   // Fetch version info when modal opens
   useEffect(() => {
     if (!showUpdateModal) return;
     socket.emit("get_update_info");
+    socket.emit("check_git_remote");
     const handler = (data) => setUpdateInfo(data);
+    const onRemote = (data) => setGitRemote(data);
     socket.on("update_info", handler);
-    return () => socket.off("update_info", handler);
+    socket.on("git_remote_status", onRemote);
+    return () => {
+      socket.off("update_info", handler);
+      socket.off("git_remote_status", onRemote);
+    };
   }, [showUpdateModal]);
+
+  // The controller restart drops the socket; reconnecting is the signal the
+  // update landed. Refresh the versions so step 2 shows what modules will get.
+  useEffect(() => {
+    if (!ctrlPhase || ctrlPhase === "done") return;
+    const onConnect = () => {
+      setCtrlPhase("done");
+      setUpdateMode(null);
+      setGitPullStatus(null);
+      setStagedMeta(null);
+      socket.emit("get_update_info");
+    };
+    socket.on("connect", onConnect);
+    return () => socket.off("connect", onConnect);
+  }, [ctrlPhase]);
 
   // Upload socket listeners
   useEffect(() => {
@@ -120,6 +250,8 @@ function Sidebar({ navItems }) {
       setUploadError(error);
       setUploadProgress(null);
       setStagingCurrent(false);
+      setGitPullStatus(null);
+      setCtrlPhase(null);
     };
     socket.on("upload_update_progress", onProgress);
     socket.on("upload_update_complete", onComplete);
@@ -133,7 +265,10 @@ function Sidebar({ navItems }) {
 
   // Git pull socket listener
   useEffect(() => {
-    const onGitStatus = (data) => setGitPullStatus(data);
+    const onGitStatus = (data) => {
+      setGitPullStatus(data);
+      if (data.stage === "applying") setCtrlPhase("building");
+    };
     socket.on("git_pull_status", onGitStatus);
     return () => socket.off("git_pull_status", onGitStatus);
   }, []);
@@ -141,6 +276,7 @@ function Sidebar({ navItems }) {
   // Deploy socket listeners
   useEffect(() => {
     const onStatus = ({ stage }) => {
+      if (stage === "building_frontend") setCtrlPhase("building");
       if (stage === "modules_notified") {
         // The System page takes over from here with a per-module progress
         // modal (deviceStatuses / UpdateProgressModal) as soon as this same
@@ -151,6 +287,8 @@ function Sidebar({ navItems }) {
     const onError = ({ error }) => {
       setDeployStatus("error");
       setDeployError(error);
+      setStagingCurrent(false);
+      setCtrlPhase(null);
     };
     socket.on("deploy_update_status", onStatus);
     socket.on("deploy_update_error",  onError);
@@ -173,27 +311,37 @@ function Sidebar({ navItems }) {
         setStagingCurrent(false);
         setUploadError("Login required — please log in and retry");
       }
-      if (deployStatus !== null && deployStatus !== "error") {
+      if ((deployStatus !== null && deployStatus !== "error")
+          || (ctrlPhase && ctrlPhase !== "done") || gitPullStatus) {
         setDeployStatus("error");
         setDeployError("Login required — please log in and retry");
+        setCtrlPhase(null);
+        setGitPullStatus(null);
       }
     };
     socket.on("auth_required", onAuthRequired);
     return () => socket.off("auth_required", onAuthRequired);
-  }, [uploadProgress, stagingCurrent, deployStatus]);
+  }, [uploadProgress, stagingCurrent, deployStatus, ctrlPhase, gitPullStatus]);
 
   const handleRebootAll = () => {
+    if (!confirmIfOtherAdmins("Reboot all devices")) return;
     socket.emit("reboot_saviour");
     setShowPowerModal(false);
   };
 
   const handleShutdownAll = () => {
+    if (!confirmIfOtherAdmins("Shut down all devices")) return;
     socket.emit("shutdown_saviour");
+    setShuttingDown(true);
     setShutdownState("sent");
   };
 
   const openUpdateModal = () => {
-    if (!loggedIn) {
+    // Read the login live, not the `loggedIn` state: the
+    // "saviour:open-update-modal" listener (System page's Update button)
+    // subscribes once on mount, so its copy of this function would keep the
+    // mount-time value and reopen the login form after a later sign-in.
+    if (!isLoggedIn()) {
       window.dispatchEvent(new Event("saviour:open-login"));
       return;
     }
@@ -205,6 +353,9 @@ function Sidebar({ navItems }) {
     setDeployStatus(null);
     setDeployError(null);
     setGitPullStatus(null);
+    setGitRemote(null);
+    setStagingCurrent(false);
+    setCtrlPhase(null);
     setShowUpdateModal(true);
   };
 
@@ -243,41 +394,60 @@ function Sidebar({ navItems }) {
     handleFileSelect(e.dataTransfer.files[0]);
   };
 
-  const handleDeploy = () => {
-    setDeployStatus("deploying");
-    socket.emit("deploy_update");
-  };
-
-  const handleStageCurrent = (alsoDeployModules = false) => {
-    setStagingCurrent(true);
-    setUploadError(null);
-    setStagedMeta(null);
+  // Step 1 (zip): apply the uploaded package to this controller — snapshot,
+  // rsync over the checkout, pip + frontend rebuild, restart.
+  const handleInstallZip = () => {
+    if (!confirmIfOtherAdmins("Update and restart the controller")) return;
     setDeployStatus(null);
     setDeployError(null);
-    socket.emit(alsoDeployModules ? "stage_and_deploy_modules" : "stage_current_version");
+    setCtrlPhase("installing");
+    socket.emit("deploy_update_to_controller");
   };
 
-  const handleGitPull = (opts = {}) => {
+  // Step 1 (git): fetch + hard-reset to origin/<branch>, then rebuild and
+  // restart. Modules are step 2, so deploy_modules stays off here.
+  const handleGitPull = () => {
+    if (!confirmIfOtherAdmins("Update and restart the controller")) return;
     setGitPullStatus({ stage: "fetching" });
     setUploadError(null);
-    setStagedMeta(null);
     setDeployStatus(null);
     setDeployError(null);
-    socket.emit("git_pull_update", {
-      apply_controller: !!opts.applyController,
-      deploy_modules: gitDeployModules,
-    });
+    socket.emit("git_pull_update", { apply_controller: true, deploy_modules: false });
   };
 
-  const staged = stagedMeta || updateInfo?.staged;
+  // Step 2: package exactly what the controller is running and push it to
+  // every module, so modules always end up matching the controller.
+  const handleDeployModules = () => {
+    if (!confirmIfOtherAdmins("Update and restart every module")) return;
+    setStagingCurrent(true);
+    setUploadError(null);
+    setDeployStatus(null);
+    setDeployError(null);
+    socket.emit("stage_and_deploy_modules");
+  };
+
   const gitInfo = updateInfo?.git;
-  const gitApplying = gitPullStatus?.stage === "applying";
-  const gitPullInProgress = !!gitPullStatus && !uploadError && (!staged || gitApplying);
+  const gitUsable = !!gitInfo?.available && !!gitRemote?.reachable;
+  const gitHint = !gitInfo
+    ? "Checking…"
+    : !gitInfo.available
+      ? (gitInfo.reason || "Not available on this device")
+      : gitRemote === null
+        ? `Checking connection to origin/${gitInfo.branch}…`
+        : gitRemote.reachable
+          ? `Pull the latest origin/${gitInfo.branch}`
+          : `Needs internet access: can't reach origin (${gitRemote.reason || "offline"})`;
+  const ctrlBusy = (!!ctrlPhase && ctrlPhase !== "done") || !!gitPullStatus;
+  const busy = ctrlBusy || stagingCurrent || !!uploadProgress;
   const GIT_STAGE_LABEL = {
     fetching:  "Fetching from origin…",
     resetting: "Resetting to latest commit…",
     staging:   "Packaging update…",
     applying:  "Rebuilding & restarting controller…",
+  };
+  const CTRL_PHASE_LABEL = {
+    installing: "Backing up and installing package…",
+    building:   "Rebuilding & restarting controller…",
   };
 
   return (
@@ -293,7 +463,25 @@ function Sidebar({ navItems }) {
           »
         </button>
       )}
-      <header className={`sidebar${collapsed ? " sidebar--collapsed" : ""}`}>
+      <header
+        ref={sidebarRef}
+        className={`sidebar${collapsed ? " sidebar--collapsed" : ""}`}
+        style={sidebarWidth ? { width: sidebarWidth } : undefined}
+      >
+        <div
+          className="sidebar-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={SIDEBAR_MIN_W}
+          aria-valuemax={SIDEBAR_MAX_W}
+          aria-valuenow={sidebarWidth ? Math.round(sidebarWidth) : undefined}
+          tabIndex={0}
+          title="Drag to resize · double-click for automatic width"
+          onPointerDown={startResize}
+          onDoubleClick={() => saveSidebarWidth(null)}
+          onKeyDown={resizeByKey}
+        />
         <button
           type="button"
           className="sidebar-collapse-btn"
@@ -319,15 +507,52 @@ function Sidebar({ navItems }) {
           <span className="sidebar-wordmark__text">SAVIOUR</span>
           <span className="sidebar-wordmark__bracket" aria-hidden="true">]</span>
         </div>
+        {version && (
+          <button
+            type="button"
+            className="sidebar-version-btn"
+            title="Go to System page to deploy updates"
+            onClick={() => {
+              if ("/system" === location.pathname) return;
+              if (configDirty && !window.confirm(
+                "You have unsaved config changes that will be lost if you leave this page. Continue?"
+              )) {
+                return;
+              }
+              setConfigDirty(false);
+              navigate("/system");
+            }}
+          >
+            {version}
+          </button>
+        )}
         {hostname && <p className="sidebar-hostname">{hostname}</p>}
+        <ConnectedClients />
 
-        {/* Admin/Guest badge — lives here (below the title) rather than in
-            .footer below; class names keep the "footer-" prefix since the
-            styling itself is unchanged, only its position moved. */}
+        <nav className="main-nav">
+          {navItems.map(({ label, path, disabled }) =>
+            disabled || (recording && LOCKED_WHILE_RECORDING.has(path)) ? (
+              <span key={path} className="nav-link disabled"
+                title={disabled ? undefined : "Locked while recording: stop the recording to change settings or protocols"}>
+                {label}{!disabled && <span className="nav-link-lock">locked while recording</span>}
+              </span>
+            ) : (
+              <NavLink key={path} to={path} className="nav-link" onClick={handleNavClick(path)}>{label}</NavLink>
+            )
+          )}
+        </nav>
+      </div>
+
+      <div className="footer">
+        {/* Access mode chip above the power button it gates. Named for what
+            this browser can do, not who the user is: there's one shared
+            password, not per-user accounts. */}
         <div className="footer-role-wrap">
           <button
             className={`footer-role-btn ${loggedIn ? "footer-role-btn--admin" : "footer-role-btn--guest"}`}
-            title={loggedIn ? "Account options" : "Log in as admin"}
+            title={loggedIn
+              ? "Controls enabled: you can change config, record and deploy. Click for options"
+              : "Controls disabled: sign in to change config, record and deploy"}
             onClick={() => {
               if (loggedIn) {
                 setShowAccountMenu(v => !v);
@@ -336,7 +561,10 @@ function Sidebar({ navItems }) {
               }
             }}
           >
-            {loggedIn ? "Admin" : "Guest"}
+            <span className="footer-role-text">
+              {loggedIn ? "Controls enabled" : "Controls disabled"}
+              {!loggedIn && <span className="footer-role-sub">Sign in</span>}
+            </span>
           </button>
           {showAccountMenu && (
             <div className="footer-role-menu">
@@ -347,41 +575,11 @@ function Sidebar({ navItems }) {
                 Change Password
               </button>
               <button onClick={() => { setShowAccountMenu(false); logOut(); }}>
-                Log Out
+                Sign out
               </button>
             </div>
           )}
         </div>
-
-        <nav className="main-nav">
-          {navItems.map(({ label, path, disabled }) =>
-            disabled ? (
-              <span key={path} className="nav-link disabled">{label}</span>
-            ) : (
-              <NavLink key={path} to={path} className="nav-link" onClick={handleNavClick(path)}>{label}</NavLink>
-            )
-          )}
-        </nav>
-      </div>
-
-      <div className="footer">
-        <button
-          className="footer-version-btn"
-          title="Go to System page to deploy updates"
-          onClick={() => {
-            if ("/system" === location.pathname) return;
-            if (configDirty && !window.confirm(
-              "You have unsaved config changes that will be lost if you leave this page. Continue?"
-            )) {
-              return;
-            }
-            setConfigDirty(false);
-            navigate("/system");
-          }}
-        >
-          SAVIOUR {version ? `${version}` : ""}
-        </button>
-
         <div className="footer-actions">
           <button
             className="footer-icon-btn footer-icon-btn--power"
@@ -425,70 +623,75 @@ function Sidebar({ navItems }) {
                 {updateInfo ? updateInfo.running_version : "…"}
               </code>
             </div>
-            {staged && (
-              <div className="update-version-row">
-                <span className="update-version-label">Staged</span>
-                <code className="update-version-value update-version-staged">
-                  {staged.version}
-                </code>
-              </div>
-            )}
 
-            {/* ── Picker: choose how to get the update onto this controller ── */}
-            {updateMode === null && (
+            {/* ── Home: controller first, then modules ── */}
+            {updateMode === null && (<>
+              {ctrlPhase === "done" && (
+                <p className="update-done">
+                  Controller updated. Deploy to modules to bring them onto the same version.
+                </p>
+              )}
               <div className="update-mode-picker">
                 <button
                   type="button"
                   className="update-mode-btn"
-                  onClick={() => { setUploadError(null); setUpdateMode("zip"); }}
+                  disabled={busy}
+                  onClick={() => { setUploadError(null); setUpdateMode("controller"); }}
                 >
-                  <span className="update-mode-btn-title">Zip Upload</span>
+                  <span className="update-mode-btn-title">
+                    <span className="update-step-num">1</span>Update controller
+                  </span>
                   <span className="update-mode-btn-hint">
-                    Upload a package, or stage the code currently running here
+                    Install new code on this controller from a zip file or git, then rebuild and restart
                   </span>
                 </button>
                 <button
                   type="button"
                   className="update-mode-btn"
-                  disabled={!gitInfo?.available}
-                  title={gitInfo?.available ? undefined : (gitInfo?.reason || "Not available on this device")}
+                  disabled={busy}
+                  onClick={handleDeployModules}
+                >
+                  <span className="update-mode-btn-title">
+                    <span className="update-step-num">2</span>
+                    {stagingCurrent ? "Packaging…" : "Deploy to modules"}
+                  </span>
+                  <span className="update-mode-btn-hint">
+                    Push the code this controller is running
+                    {updateInfo ? ` (${updateInfo.running_version})` : ""} to every module
+                  </span>
+                </button>
+              </div>
+            </>)}
+
+            {/* ── Step 1: choose a source ── */}
+            {updateMode === "controller" && (
+              <div className="update-mode-picker">
+                <button
+                  type="button"
+                  className="update-mode-btn"
+                  onClick={() => { setUploadError(null); setStagedMeta(null); setUpdateMode("zip"); }}
+                >
+                  <span className="update-mode-btn-title">Zip upload</span>
+                  <span className="update-mode-btn-hint">
+                    Upload a release package — works on offline rigs
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="update-mode-btn"
+                  disabled={!gitUsable}
+                  title={gitUsable ? undefined : gitHint}
                   onClick={() => { setUploadError(null); setGitPullStatus(null); setUpdateMode("git"); }}
                 >
-                  <span className="update-mode-btn-title">Git Pull</span>
-                  <span className="update-mode-btn-hint">
-                    {gitInfo?.available
-                      ? `Pull latest from origin/${gitInfo.branch} and stage it`
-                      : (gitInfo?.reason || "Not available on this device")}
-                  </span>
+                  <span className="update-mode-btn-title">Git pull</span>
+                  <span className="update-mode-btn-hint">{gitHint}</span>
                 </button>
               </div>
             )}
 
-            {/* ── Zip Upload ── */}
+            {/* ── Step 1: zip ── */}
             {updateMode === "zip" && (<>
-              <div className="update-version-row">
-                <span className="update-version-label">Current</span>
-                <div className="update-stage-btns">
-                  <button
-                    className="update-stage-btn"
-                    onClick={() => handleStageCurrent(false)}
-                    disabled={stagingCurrent || !!uploadProgress}
-                    title="Package the currently-running code as the staged update"
-                  >
-                    {stagingCurrent ? "Staging…" : "Stage running code"}
-                  </button>
-                  <button
-                    className="update-stage-btn"
-                    onClick={() => handleStageCurrent(true)}
-                    disabled={stagingCurrent || !!uploadProgress}
-                    title="Stage the running code and push it to every module in one action"
-                  >
-                    Stage &amp; deploy to modules
-                  </button>
-                </div>
-              </div>
-
-              {!uploadProgress && (
+              {!uploadProgress && !stagedMeta && (
                 <div
                   className="update-dropzone"
                   onDragOver={e => e.preventDefault()}
@@ -530,9 +733,26 @@ function Sidebar({ navItems }) {
                   </span>
                 </div>
               )}
+
+              {stagedMeta && (<>
+                <div className="update-version-row">
+                  <span className="update-version-label">Package</span>
+                  <code className="update-version-value update-version-staged">{stagedMeta.version}</code>
+                </div>
+                <p className="update-git-warning">
+                  Installs this package over the controller's code (a snapshot is
+                  taken first, so it can be reverted from the System page), then
+                  rebuilds the frontend and restarts. This page reconnects on its own.
+                </p>
+                <div className="update-git-pull-row">
+                  <button className="save-button" type="button" onClick={handleInstallZip} disabled={ctrlBusy}>
+                    {ctrlBusy ? (CTRL_PHASE_LABEL[ctrlPhase] || "Installing…") : "Install on controller"}
+                  </button>
+                </div>
+              </>)}
             </>)}
 
-            {/* ── Git Pull ── */}
+            {/* ── Step 1: git ── */}
             {updateMode === "git" && (<>
               <div className="update-version-row">
                 <span className="update-version-label">Branch</span>
@@ -540,47 +760,18 @@ function Sidebar({ navItems }) {
               </div>
               <p className="update-git-warning">
                 Fetches <code>origin/{gitInfo?.branch}</code> and hard-resets this
-                controller's checkout to match it — any local changes on the
-                controller are discarded — then stages the result.
-                <strong> Update controller</strong> also rebuilds the frontend
-                and restarts the service (this page reconnects on its own).
+                controller's checkout to match it (any local changes on the
+                controller are discarded), then rebuilds the frontend and
+                restarts. This page reconnects on its own.
               </p>
-              <label className="update-git-modules-toggle">
-                <input
-                  type="checkbox"
-                  checked={gitDeployModules}
-                  onChange={e => setGitDeployModules(e.target.checked)}
-                  disabled={gitPullInProgress}
-                />
-                also deploy to all modules
-              </label>
               <div className="update-git-pull-row">
-                <button
-                  className="save-button"
-                  type="button"
-                  onClick={() => handleGitPull({ applyController: true })}
-                  disabled={gitPullInProgress}
-                >
-                  {gitPullInProgress
-                    ? (GIT_STAGE_LABEL[gitPullStatus.stage] || "Pulling…")
-                    : (gitDeployModules ? "Pull & update everything" : "Pull & update controller")}
-                </button>
-                <button
-                  className="save-button save-button--secondary"
-                  type="button"
-                  onClick={() => handleGitPull({ applyController: false })}
-                  disabled={gitPullInProgress}
-                  title="Pull and stage only — don't rebuild/restart the controller"
-                >
-                  Stage only
+                <button className="save-button" type="button" onClick={handleGitPull} disabled={ctrlBusy}>
+                  {ctrlBusy
+                    ? (GIT_STAGE_LABEL[gitPullStatus?.stage] || CTRL_PHASE_LABEL[ctrlPhase] || "Pulling…")
+                    : "Pull & update controller"}
                 </button>
               </div>
-              {gitApplying && (
-                <p className="update-git-info">
-                  Controller is rebuilding and will restart — this page reconnects shortly.
-                </p>
-              )}
-              {gitPullStatus?.commit && !gitApplying && (
+              {gitPullStatus?.commit && (
                 <p className="update-git-info">
                   Now at <code>{gitPullStatus.commit}</code> ({gitPullStatus.branch})
                 </p>
@@ -590,23 +781,14 @@ function Sidebar({ navItems }) {
             {uploadError && (
               <p className="update-error">{uploadError}</p>
             )}
-
-            {deployStatus && deployStatus !== "error" && (
-              <p className="update-deploy-status">{deployStatus === "deploying" ? "Deploying…" : deployStatus}</p>
-            )}
             {deployStatus === "error" && (
-              <p className="update-error">{deployError || "Deploy failed."}</p>
+              <p className="update-error">{deployError || "Update failed."}</p>
             )}
 
             <div className="modal-buttons">
-              {staged && !deployStatus && (
-                <button className="save-button" type="button" onClick={handleDeploy}
-                  title="Deploys to every module -- not the controller itself; update the controller from its own Actions menu on the System page">
-                  Deploy to All Modules
-                </button>
-              )}
-              {updateMode !== null && !deployStatus && (
-                <button className="save-button" type="button" onClick={() => setUpdateMode(null)}>
+              {updateMode !== null && !ctrlBusy && (
+                <button className="save-button" type="button"
+                  onClick={() => setUpdateMode(updateMode === "controller" ? null : "controller")}>
                   ← Back
                 </button>
               )}
@@ -615,7 +797,7 @@ function Sidebar({ navItems }) {
                 type="button"
                 onClick={() => setShowUpdateModal(false)}
               >
-                {deployStatus ? "Close" : "Cancel"}
+                {ctrlPhase === "done" ? "Close" : "Cancel"}
               </button>
             </div>
           </div>
@@ -624,24 +806,77 @@ function Sidebar({ navItems }) {
 
       {(showPowerModal || shutdownState) && (
         <div className="modal-overlay" onClick={() => { if (!shutdownState) setShowPowerModal(false); }}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            {shutdownState ? (<>
-              <p>{shutdownState === "acked" ? "Powering off…" : "Shutting down…"}</p>
-              <p className="modal-subtext">
-                {shutdownState === "acked"
-                  ? "Shutdown command acknowledged. All devices are powering off."
-                  : "Sending shutdown command to all devices…"}
-              </p>
-            </>) : (<>
-              <p>Power action for <strong>all modules and controller</strong></p>
-              <p className="modal-subtext">
-                Reboot will restart all devices and reconnect automatically.<br />
-                Shutdown will power off all devices - manual restart required.
-              </p>
+          <div className="modal power-modal" onClick={e => e.stopPropagation()}>
+            {shutdownState ? (
+              <div className="power-status">
+                {shutdownState === "safe" ? (
+                  <svg className="power-status-icon power-status-icon--done" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                    <line x1="12" y1="2" x2="12" y2="12" />
+                  </svg>
+                ) : (
+                  <span className="power-spinner" aria-hidden="true" />
+                )}
+                <h3 className="modal-title">
+                  {shutdownState === "safe" ? "Safe to turn off power"
+                    : shutdownState === "controller" ? "Controller shutting down…"
+                    : "Shutting down…"}
+                </h3>
+                <p className="power-status-text">
+                  {shutdownState === "sent" && "Sending the shutdown command to all devices…"}
+                  {shutdownState === "modules" && "Waiting for each module to power off…"}
+                  {shutdownState === "controller" && `Modules done. Give the controller ${haltLeft ?? ""} s more to finish.`}
+                  {shutdownState === "safe" && (shutdownAllDown
+                    ? "Every device has shut down. You can switch off the power now."
+                    : "The controller has shut down. Some modules didn't confirm (below): check their lights before switching off.")}
+                </p>
+                {shutdownModules.length > 0 && (
+                  <ul className="power-module-list">
+                    {shutdownModules.map((m) => (
+                      <li key={m.id} className={m.down ? "power-module--down" : ""}>
+                        <span className="power-module-mark">{m.down ? "✓" : shutdownState === "safe" ? "?" : "…"}</span>
+                        {m.name}
+                        <span className="power-module-state">{m.down ? "off" : shutdownState === "safe" ? "not confirmed" : "shutting down"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : (<>
+              <div className="power-header">
+                <svg className="power-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                  <line x1="12" y1="2" x2="12" y2="12" />
+                </svg>
+                <div>
+                  <h3 className="modal-title">Power</h3>
+                  <p className="power-scope">Applies to <strong>all modules and the controller</strong></p>
+                </div>
+              </div>
+              <div className="power-options">
+                <button className="power-option" type="button" onClick={handleRebootAll}>
+                  <svg className="power-option-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                  <span className="power-option-text">
+                    <span className="power-option-title">Reboot all</span>
+                    <span className="power-option-hint">Restarts every device. They reconnect automatically.</span>
+                  </span>
+                </button>
+                <button className="power-option power-option--danger" type="button" onClick={handleShutdownAll}>
+                  <svg className="power-option-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                    <line x1="12" y1="2" x2="12" y2="12" />
+                  </svg>
+                  <span className="power-option-text">
+                    <span className="power-option-title">Shut down all</span>
+                    <span className="power-option-hint">Powers every device off. Restarting needs someone on site.</span>
+                  </span>
+                </button>
+              </div>
               <div className="modal-buttons">
-                <button className="save-button" type="button" onClick={handleRebootAll}>Reboot All</button>
-                <button className="reset-button" type="button" onClick={handleShutdownAll}>Shutdown All</button>
-                <button className="save-button" type="button" onClick={() => setShowPowerModal(false)}>Cancel</button>
+                <button className="power-cancel" type="button" onClick={() => setShowPowerModal(false)}>Cancel</button>
               </div>
             </>)}
           </div>

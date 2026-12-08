@@ -5,10 +5,16 @@ import { useHashTab } from "../useHashTab";
 import ConfigFields from "../ConfigFields";
 import FullscreenVideo from "/src/basic/components/FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "/src/basic/components/SnapshotButton/SnapshotButton";
+import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigCardShell from "../ConfigCardShell";
 import { HIDDEN_CONFIG_SECTIONS } from "../configUtils";
+import SyncTab from "./SyncTab";
+import { calibrationStatus } from "./syncCalibration";
+import CallBandsEditor from "/src/basic/components/CallBandsEditor/CallBandsEditor";
+import { PALETTES, paletteByName } from "/src/basic/utils/spectrogramPalettes";
+import { PaletteSwatch } from "/src/basic/components/SpectrogramSwatch/SpectrogramSwatch";
 
 const STALL_MS     = 8000;
 const RECONNECT_MS = 2500;
@@ -76,7 +82,7 @@ function MicrophoneStream({ ip, port }) {
         className="snapshot-hover-parent"
         style={{ position: "relative", display: "block", lineHeight: 0 }}
       >
-        <img
+        <StreamImage
           key={imgKey}
           src={src}
           alt="Microphone monitor stream"
@@ -85,8 +91,12 @@ function MicrophoneStream({ ip, port }) {
           onError={handleError}
           onClick={() => setFullscreen(true)}
         />
-        {ip && <SnapshotButton module={{ ip, name: "microphone" }} port={port} />}
       </div>
+      {ip && (
+        <div className="stream-toolbar">
+          <SnapshotButton module={{ ip, name: "microphone" }} port={port} />
+        </div>
+      )}
       {fullscreen && (
         <FullscreenVideo ip={ip} port={port} onClose={() => setFullscreen(false)} />
       )}
@@ -94,27 +104,10 @@ function MicrophoneStream({ ip, port }) {
   );
 }
 
-const MIC_COLORMAPS = [
-  "inferno", "magma", "plasma", "viridis", "turbo",
-  "jet", "hot", "bone", "ocean", "grayscale",
-];
-
 // Selectable recorder block sizes (powers of two). 32768 is the default
 // (settled 2026-09-07 for A/V-sync latency vs xrun headroom); smaller values
 // cut first-read latency further but risk xruns at 192 kHz on a loaded Pi.
 const MIC_BLOCK_SIZES = [8192, 16384, 32768, 65536, 131072, 262144];
-
-// Committed swatch PNGs, one per colour map (tools/gen_microphone_colormap_swatches.py).
-// { "inferno": "/assets/.../inferno.png", ... }
-const MIC_COLORMAP_SWATCHES = Object.fromEntries(
-  Object.entries(
-    import.meta.glob("/src/assets/mic-colormap-swatches/*.png", {
-      eager: true,
-      query: "?url",
-      import: "default",
-    }),
-  ).map(([path, url]) => [path.split("/").pop().replace(".png", ""), url]),
-);
 
 const TAB_COPY_SECTION = {
   basic:     { key: "module",     label: "Basic"     },
@@ -130,7 +123,7 @@ const MIC_TABS = [
   { key: "recording", label: "Recording" },
   { key: "audiomoth", label: "AudioMoth" },
   { key: "monitor",   label: "Monitor"   },
-  { key: "labels",    label: "Labels"    },
+  { key: "sync",      label: "Sync"      },
   { key: "export",    label: "Export"    },
 ];
 
@@ -138,6 +131,8 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
   const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
   const [activeTab, setActiveTab]               = useHashTab("basic", MIC_TABS.map(t => t.key));
   const [discoveredSerials, setDiscoveredSerials] = useState([]);
+  // serial -> { external, active } from the module's MICROPHONE query.
+  const [mothInputs, setMothInputs] = useState({});
   const [streamEnabled, setStreamEnabled] = useState(true);
 
   const streamPort = module.config?.monitoring?._port ?? 8081;
@@ -170,11 +165,23 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
   const freqLoKhz     = freqLo / 1000;
   const freqHiKhz     = freqHi / 1000;
   const timeWindow    = Number(mon.time_window_s ?? 3.0);
+  // Colour mode: one palette over the whole spectrogram, or call bands (each
+  // band in its own palette, grey elsewhere). Unset = bands if any are on,
+  // matching src/shared/spectrogram_palette.resolve_colouring.
+  const bandsOn       = (mon.call_bands ?? []).some(b => b.enabled !== false);
+  const colourMode    = mon.colour_mode === "palette" || mon.colour_mode === "bands"
+    ? mon.colour_mode
+    : (bandsOn ? "bands" : "palette");
 
   // Stream display prefs — persisted in monitoring config, not local state
   const plotMode     = mon.plot_mode  ?? "spectrogram";
   const freqRange    = mon.freq_range ?? "band";
   const streamLayout = mon.layout     ?? "stacked";
+  // Which settings each plot type uses (microphone_module._render_cell).
+  const isSpectrogram = plotMode === "spectrogram" || plotMode === "spectrogram_compact";
+  const usesRange     = isSpectrogram || plotMode === "spectrum";
+  const usesBand      = (usesRange && freqRange === "band") || plotMode === "band_power";
+  const usesPeakHold  = plotMode === "spectrogram" || plotMode === "spectrum" || plotMode === "peaks";
 
   const setMonitorPref = (key, value) => {
     setFormData(prev => {
@@ -204,6 +211,7 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
     const {
       monitoring: _m, audiomoth: _a, audiomoth_labels: _al,
       module: _mod, export: _exp, recording: _rec, microphone: _mic,
+      sync_pulse: _sp, audiomoth_sync_offsets_ms: _so,
       ...rest
     } = formData;
     for (const k of HIDDEN_CONFIG_SECTIONS) delete rest[k];
@@ -233,6 +241,9 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
   };
 
 
+  const refreshAudiomoths = () =>
+    socket.emit("send_command", { module_id: module.id, type: "list_audiomoths", params: {} });
+
   useEffect(() => {
     socket.emit("get_module_config", { module_id: module.id });
     socket.emit("send_command", { module_id: module.id, type: "list_audiomoths", params: {} });
@@ -240,6 +251,7 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
     const onAudiomothList = (data) => {
       if (data.module_id === module.id) {
         setDiscoveredSerials(Object.keys(data.audiomoths ?? {}));
+        setMothInputs(data.inputs ?? {});
       }
     };
     socket.on("audiomoth_list_response", onAudiomothList);
@@ -293,23 +305,75 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
     });
   };
 
-  // Show discovered serials plus any already-labelled serials (for disconnected devices)
+  // Per-AudioMoth settings (audiomoth_settings: serial -> { gain, input }). The
+  // module-wide audiomoth.gain isn't shown any more: it's only the starting
+  // gain for an AudioMoth that has never been set.
+  const amSettings = formData?.audiomoth_settings ?? {};
+  const handleDeviceGainChange = (serial, value) => {
+    setFormData(prev => {
+      const cloned = structuredClone(prev);
+      const all = { ...(cloned.audiomoth_settings ?? {}) };
+      const entry = { ...(all[serial] ?? {}) };
+      entry.gain = Number(value);
+      if (Object.keys(entry).length) all[serial] = entry;
+      else delete all[serial];
+      cloned.audiomoth_settings = all;
+      return cloned;
+    });
+  };
+  // Microphone input. Nothing stored = external when the unit has one, so
+  // the dropdown shows what's in use until it's changed.
+  const handleDeviceInputChange = (serial, value) => {
+    setFormData(prev => {
+      const cloned = structuredClone(prev);
+      const all = { ...(cloned.audiomoth_settings ?? {}) };
+      all[serial] = { ...(all[serial] ?? {}), input: value };
+      cloned.audiomoth_settings = all;
+      return cloned;
+    });
+  };
+
+  // Show discovered serials plus any already-labelled or overridden serials
+  // (for disconnected devices)
   const allLabelledSerials = Object.keys(formData?.audiomoth_labels ?? {});
-  const allSerials = [...new Set([...discoveredSerials, ...allLabelledSerials])];
+  const allSerials = [...new Set([
+    ...discoveredSerials, ...allLabelledSerials, ...Object.keys(amSettings),
+  ])];
 
-  // Compute tabBadges: warn on monitor tab if there are validation errors
+  // Compute tabBadges: warn on monitor tab if there are validation errors,
+  // and on Sync if a connected AudioMoth's calibration is missing or stale.
   const tabBadges = (freqError || timeWindowError) ? { monitor: "⚠" } : {};
+  const calCurrent = {
+    sampleRate: Number(module.config?.audiomoth?.sample_rate ?? 0) || null,
+    blockSize: Number(module.config?.microphone?.block_size ?? 0) || null,
+  };
+  if (discoveredSerials.some(s => calibrationStatus(
+      module.config?.audiomoth_sync_offsets_ms?.[s], calCurrent).level !== "ok")) {
+    tabBadges.sync = "⚠";
+  }
 
-  // Right side of the card is just the live plot, like every other config
-  // card's MJPEG stream. The stream-display controls (Stream / Plot / Range /
-  // Layout) live only on the Monitor tab — they still drive what renders here.
+  // Right side of the card is the live plot, like every other config card's
+  // MJPEG stream, with a Pause/Resume button for this browser's view only.
+  // The plot settings (Plot / Range / Layout / colouring) live on the
+  // Monitor tab and drive what renders here.
   const sidebar = !monEnabled ? (
-    <div className="monitor-stream-paused">Monitoring disabled</div>
-  ) : streamEnabled ? (
-    <MicrophoneStream ip={module.ip} port={streamPort}
-      plotMode={plotMode} freqRange={freqRange} layout={streamLayout} />
+    <div className="monitor-stream-paused">
+      Live monitor is off on this module (Monitor tab)
+    </div>
   ) : (
-    <div className="monitor-stream-paused">Stream paused</div>
+    <div>
+      {streamEnabled ? (
+        <MicrophoneStream ip={module.ip} port={streamPort}
+          plotMode={plotMode} freqRange={freqRange} layout={streamLayout} />
+      ) : (
+        <div className="monitor-stream-paused">View paused</div>
+      )}
+      <button type="button" className="mic-stream-pause"
+        title="Only stops the picture in this browser tab; the module keeps running the live monitor."
+        onClick={() => setStreamEnabled(v => !v)}>
+        {streamEnabled ? "Pause view" : "Resume view"}
+      </button>
+    </div>
   );
 
   return (
@@ -391,19 +455,81 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
       {activeTab === "audiomoth" && (
         formData?.audiomoth !== undefined ? (
           <>
+            {/* Each AudioMoth: connected?, its name (used everywhere: file
+                names, live monitor, Sync tab, habitat dashboard) and gain. */}
+            <div className="mic-moths">
+              <div className="mic-moths__head">
+                <span className="mic-moths__title">AudioMoths</span>
+                <button type="button" className="mic-moths__refresh" onClick={refreshAudiomoths}
+                  title="Scan the module for connected AudioMoths">Refresh</button>
+              </div>
+              {allSerials.length === 0 ? (
+                <div className="sensor-mode-info sensor-mode-info--muted">
+                  No AudioMoths found. Connect one to the module and press Refresh.
+                </div>
+              ) : (
+                <>
+                  <div className="mic-moths__row mic-moths__row--header">
+                    <span />
+                    <span>Name</span>
+                    <span>Microphone</span>
+                    <span>Gain</span>
+                  </div>
+                  {allSerials.map(serial => {
+                    const connected = discoveredSerials.includes(serial);
+                    const gain = amSettings[serial]?.gain ?? amGain;
+                    const inputs = mothInputs[serial];
+                    const hasExternal = !!inputs?.external;
+                    const chosenInput = amSettings[serial]?.input;
+                    const inputValue = chosenInput
+                      || (inputs ? inputs.active : (connected ? "internal" : "external"));
+                    return (
+                      <div key={serial} className="mic-moths__row">
+                        <span className={`mic-moths__dot${connected ? " mic-moths__dot--on" : ""}`}
+                          title={connected ? "Connected" : "Not connected"} />
+                        <input type="text" maxLength={32} className="mic-moths__name"
+                          value={formData?.audiomoth_labels?.[serial] ?? ""}
+                          placeholder="Name, e.g. A1"
+                          aria-label={`Name for AudioMoth ${serial}`}
+                          onChange={e => handleLabelChange(serial, e.target.value)} />
+                        <select value={inputValue} aria-label={`Microphone for AudioMoth ${serial}`}
+                          title={"Which microphone this AudioMoth records through. "
+                            + "The sync self-test always uses the internal one (next to the buzzer)."}
+                          onChange={e => handleDeviceInputChange(serial, e.target.value)}>
+                          <option value="internal">Internal</option>
+                          <option value="external" disabled={connected && !hasExternal}>
+                            {connected && !hasExternal ? "External (none)" : "External"}
+                          </option>
+                        </select>
+                        <select value={gain} aria-label={`Gain for AudioMoth ${serial}`}
+                          onChange={e => handleDeviceGainChange(serial, e.target.value)}>
+                          {GAIN_LABELS.map((label, i) => (
+                            <option key={i} value={i}>{i} - {label}</option>
+                          ))}
+                        </select>
+                        <span className="mic-moths__serial">
+                          {serial}{connected ? "" : " · not connected"}
+                          {connected && inputs && chosenInput === "external" && !hasExternal
+                            && " · no external mic found, using internal"}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  <div className="sensor-mode-info sensor-mode-info--muted">
+                    Names are used in recording file names, the live monitor, the Sync tab and
+                    the habitat dashboard. Changing a gain or microphone doesn&apos;t interrupt
+                    the live monitor; a microphone change waits until a recording ends. An
+                    external mic is used by default when one is plugged in.
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="mic-moths__title mic-moths__title--section">All AudioMoths</div>
             <div className="form-field">
               <label>Sample rate:</label>
               <select value={amRate} onChange={handleSampleRateChange}>
                 {AM_SAMPLE_RATES.map(r => (
                   <option key={r} value={r}>{(r / 1000).toFixed(0)} kHz</option>
-                ))}
-              </select>
-            </div>
-            <div className="form-field">
-              <label>Gain:</label>
-              <select value={amGain} onChange={e => handleChange(["audiomoth", "gain"], e)}>
-                {GAIN_LABELS.map((label, i) => (
-                  <option key={i} value={i}>{i} - {label}</option>
                 ))}
               </select>
             </div>
@@ -472,154 +598,179 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
       {/* MONITOR tab */}
       {activeTab === "monitor" && (
         <>
-          <div className="form-field">
-            <label title="Runs the server-side monitoring stream — a second recorder kept open on every AudioMoth for the module's lifetime. Turn off for deployments that don't need the live view, or to isolate first-read latency in A/V-sync tests. Separate from the display toggle below (that only pauses this browser's view).">
-              Monitoring stream (server):
-            </label>
-            <input type="checkbox" checked={monEnabled}
-              onChange={e => handleChange(["monitoring", "enabled"], e)} />
-          </div>
-          {!monEnabled && (
+          {/* 1. Module setting: whether the live monitor runs at all. */}
+          <div className="mic-monitor-section">
+            <div className="mic-monitor-section__title">Live monitor</div>
+            <div className="form-field">
+              <label>Run on this module:</label>
+              <input type="checkbox" checked={monEnabled}
+                onChange={e => handleChange(["monitoring", "enabled"], e)} />
+            </div>
             <div className="sensor-mode-info sensor-mode-info--muted">
-              Monitoring is off — no live spectrogram, and the CLIP indicator and
-              rolling clip % are unavailable. Recording is unaffected.
-            </div>
-          )}
-          <div className="config-section-divider" />
-          <div className="form-field">
-            <label>Freq low (kHz):</label>
-            <input type="number" min="0" max={nyquistKhz} step="0.5"
-              value={freqLoKhz}
-              onChange={e => handleKhzChange(["monitoring", "freq_lo_hz"], e.target.value)} />
-          </div>
-          <div className="form-field">
-            <label>Freq high (kHz):</label>
-            <input type="number" min="0" max={nyquistKhz} step="0.5"
-              value={freqHiKhz}
-              onChange={e => handleKhzChange(["monitoring", "freq_hi_hz"], e.target.value)} />
-          </div>
-          {freqError && (
-            <div className="form-field">
-              <label></label>
-              <span className="config-sync-badge config-sync-badge--failed">{freqError}</span>
-            </div>
-          )}
-          <div className="form-field">
-            <label>Time window (s):</label>
-            <input type="number" min="0.5" max="60" step="0.5"
-              value={timeWindow}
-              onChange={e => handleChange(["monitoring", "time_window_s"], e)} />
-          </div>
-          {timeWindowError && (
-            <div className="form-field">
-              <label></label>
-              <span className="config-sync-badge config-sync-badge--failed">{timeWindowError}</span>
-            </div>
-          )}
-          <div className="form-field">
-            <label>Peak hold (s):</label>
-            <input type="number" min="0.1" max="30" step="0.1"
-              value={mon.peak_hold_s ?? 2.0}
-              onChange={e => handleChange(["monitoring", "peak_hold_s"], e)} />
-          </div>
-          <div className="mic-colormap-picker">
-            <span className="mic-colormap-picker__label">
-              Spectrogram colour: <strong>{mon.colormap ?? "inferno"}</strong>
-            </span>
-            <div className="mic-colormap-picker__swatches">
-              {MIC_COLORMAPS.map((c) => (
-                <button
-                  type="button"
-                  key={c}
-                  className={`mic-colormap-picker__swatch${
-                    (mon.colormap ?? "inferno") === c
-                      ? " mic-colormap-picker__swatch--active"
-                      : ""
-                  }`}
-                  title={c}
-                  aria-label={c}
-                  onClick={() => setMonitorPref("colormap", c)}
-                >
-                  {MIC_COLORMAP_SWATCHES[c] ? (
-                    <img src={MIC_COLORMAP_SWATCHES[c]} alt="" />
-                  ) : (
-                    <span className="mic-colormap-picker__swatch-fallback">{c}</span>
-                  )}
-                </button>
-              ))}
+              {monEnabled
+                ? "Keeps a second recorder open on every AudioMoth for the live plot, the CLIP indicator and the dashboard level meters. Recording is unaffected. Turn off to save CPU, or to isolate first-read latency in A/V-sync tests."
+                : "Off: no live plot, CLIP indicator, rolling clip % or dashboard level meters. Recording is unaffected."}
             </div>
           </div>
-          <div className="sensor-mode-info" style={{ marginTop: "8px" }}>
-            Nyquist: {nyquistKhz.toFixed(1)} kHz @ {(sampleRate / 1000).toFixed(0)} kHz sample rate
-          </div>
-          <div className="config-section-divider" />
 
-          {/* Stream display controls — drive the live plot shown on the right
-              of the card. Same select/label style as every other config field;
-              no stream <img> is rendered here, the sidebar owns that. */}
-          <div className="form-field">
-            <label>Stream:</label>
-            <select value={streamEnabled ? "on" : "off"}
-              onChange={e => setStreamEnabled(e.target.value === "on")}>
-              <option value="on">On</option>
-              <option value="off">Off</option>
-            </select>
-          </div>
-          <div className="form-field">
-            <label>Plot:</label>
-            <select value={plotMode}
-              onChange={e => setMonitorPref("plot_mode", e.target.value)}>
-              <option value="spectrogram">Spectrogram</option>
-              <option value="spectrogram_compact">Spectrogram (no meter)</option>
-              <option value="spectrum">Spectrum</option>
-              <option value="peaks">Peaks</option>
-              <option value="waveform">Waveform</option>
-              <option value="history">History</option>
-              <option value="band_power">Band Power</option>
-            </select>
-          </div>
-          {(plotMode === "spectrogram" || plotMode === "spectrogram_compact" || plotMode === "spectrum") && (
-            <div className="form-field">
-              <label>Range:</label>
-              <select value={freqRange}
-                onChange={e => setMonitorPref("freq_range", e.target.value)}>
-                <option value="band">Band</option>
-                <option value="full">Full</option>
-              </select>
-            </div>
-          )}
-          {discoveredSerials.length > 1 && (
-            <div className="form-field">
-              <label>Layout:</label>
-              <select value={streamLayout}
-                onChange={e => setMonitorPref("layout", e.target.value)}>
-                <option value="stacked">Stacked</option>
-                <option value="grid">Grid</option>
-              </select>
-            </div>
+          {monEnabled && (
+            <>
+              {/* 2. What the plot shows. Each setting appears only for the
+                  plot types that use it. */}
+              <div className="mic-monitor-section">
+                <div className="mic-monitor-section__title">Plot</div>
+                <div className="form-field">
+                  <label>Type:</label>
+                  <select value={plotMode}
+                    onChange={e => setMonitorPref("plot_mode", e.target.value)}>
+                    <option value="spectrogram">Spectrogram</option>
+                    <option value="spectrogram_compact">Spectrogram (no meter)</option>
+                    <option value="spectrum">Spectrum</option>
+                    <option value="peaks">Peaks</option>
+                    <option value="waveform">Waveform</option>
+                    <option value="history">History</option>
+                    <option value="band_power">Band Power</option>
+                  </select>
+                </div>
+                {discoveredSerials.length > 1 && (
+                  <div className="form-field">
+                    <label>Layout:</label>
+                    <select value={streamLayout}
+                      onChange={e => setMonitorPref("layout", e.target.value)}>
+                      <option value="stacked">Stacked</option>
+                      <option value="grid">Grid</option>
+                    </select>
+                  </div>
+                )}
+                {usesRange && (
+                  <div className="form-field">
+                    <label>Frequency range:</label>
+                    <select value={freqRange}
+                      onChange={e => setMonitorPref("freq_range", e.target.value)}>
+                      <option value="band">Band (set below)</option>
+                      <option value="full">Full (0–{nyquistKhz.toFixed(0)} kHz)</option>
+                    </select>
+                  </div>
+                )}
+                {usesBand && (
+                  <>
+                    <div className="form-field">
+                      <label>{plotMode === "band_power" ? "Target band low (kHz):" : "Band low (kHz):"}</label>
+                      <input type="number" min="0" max={nyquistKhz} step="0.5"
+                        value={freqLoKhz}
+                        onChange={e => handleKhzChange(["monitoring", "freq_lo_hz"], e.target.value)} />
+                    </div>
+                    <div className="form-field">
+                      <label>{plotMode === "band_power" ? "Target band high (kHz):" : "Band high (kHz):"}</label>
+                      <input type="number" min="0" max={nyquistKhz} step="0.5"
+                        value={freqHiKhz}
+                        onChange={e => handleKhzChange(["monitoring", "freq_hi_hz"], e.target.value)} />
+                    </div>
+                    <div className="sensor-mode-info sensor-mode-info--muted">
+                      Nyquist: {nyquistKhz.toFixed(1)} kHz @ {(sampleRate / 1000).toFixed(0)} kHz sample rate
+                    </div>
+                  </>
+                )}
+                {freqError && (
+                  <div className="form-field">
+                    <label></label>
+                    <span className="config-sync-badge config-sync-badge--failed">{freqError}</span>
+                  </div>
+                )}
+                {isSpectrogram && (
+                  <div className="form-field">
+                    <label>Time window (s):</label>
+                    <input type="number" min="0.5" max="60" step="0.5"
+                      value={timeWindow}
+                      onChange={e => handleChange(["monitoring", "time_window_s"], e)} />
+                  </div>
+                )}
+                {timeWindowError && (
+                  <div className="form-field">
+                    <label></label>
+                    <span className="config-sync-badge config-sync-badge--failed">{timeWindowError}</span>
+                  </div>
+                )}
+                {usesPeakHold && (
+                  <div className="form-field">
+                    <label>Peak hold (s):</label>
+                    <input type="number" min="0.1" max="30" step="0.1"
+                      value={mon.peak_hold_s ?? 2.0}
+                      onChange={e => handleChange(["monitoring", "peak_hold_s"], e)} />
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Spectrogram colouring: only spectrogram plots use it. */}
+              {isSpectrogram && (
+                <div className="mic-monitor-section">
+                  <div className="mic-monitor-section__title">Spectrogram colouring</div>
+                  <div className="mic-colour-mode" role="radiogroup" aria-label="Spectrogram colouring">
+                    {[
+                      ["palette", "One palette", "The whole spectrogram in one colour palette"],
+                      ["bands", "Frequency bands", "Each frequency band in its own colours, grey everywhere else"],
+                    ].map(([value, label, title]) => (
+                      <button type="button" key={value} role="radio" title={title}
+                        aria-checked={colourMode === value}
+                        className={`mic-colour-mode__option${colourMode === value ? " mic-colour-mode__option--active" : ""}`}
+                        onClick={() => setMonitorPref("colour_mode", value)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {colourMode === "palette" ? (
+                    <div className="mic-colormap-picker">
+                      <span className="mic-colormap-picker__label">
+                        Palette: <strong>{paletteByName(mon.colormap).label}</strong>
+                      </span>
+                      <div className="mic-colormap-picker__swatches">
+                        {PALETTES.map((p) => (
+                          <button
+                            type="button"
+                            key={p.name}
+                            className={`mic-colormap-picker__swatch${
+                              paletteByName(mon.colormap).name === p.name
+                                ? " mic-colormap-picker__swatch--active"
+                                : ""
+                            }`}
+                            title={p.label}
+                            aria-label={p.label}
+                            onClick={() => {
+                              setMonitorPref("colormap", p.name);
+                              setMonitorPref("colormap_stops", []);
+                            }}
+                          >
+                            <PaletteSwatch stops={p.stops} width={100} height={28} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <CallBandsEditor
+                      bands={mon.call_bands ?? []}
+                      onChange={(bands) => setMonitorPref("call_bands", bands)}
+                      nyquistHz={nyquist}
+                      plotLoHz={freqRange === "full" ? 0 : freqLo}
+                      plotHiHz={freqRange === "full" ? nyquist : freqHi}
+                    />
+                  )}
+                </div>
+              )}
+            </>
           )}
         </>
       )}
 
-      {/* LABELS tab */}
-      {activeTab === "labels" && (
-        <>
-          {allSerials.length === 0 ? (
-            <div className="sensor-mode-info sensor-mode-info--muted">
-              No AudioMoths discovered - connect devices and refresh
-            </div>
-          ) : allSerials.map(serial => (
-            <div key={serial} className="form-field">
-              <label title={serial}>
-                {discoveredSerials.includes(serial) ? serial : `${serial} (disconnected)`}:
-              </label>
-              <input type="text"
-                value={formData?.audiomoth_labels?.[serial] ?? ""}
-                placeholder={serial}
-                onChange={e => handleLabelChange(serial, e.target.value)} />
-            </div>
-          ))}
-        </>
+      {/* SYNC tab */}
+      {activeTab === "sync" && (
+        <SyncTab
+          module={module}
+          formData={formData}
+          setFormData={setFormData}
+          serials={allSerials}
+          discovered={discoveredSerials}
+          labelFor={serial => formData?.audiomoth_labels?.[serial] || serial}
+        />
       )}
 
       {/* EXPORT */}

@@ -12,6 +12,7 @@ Author: Andrew SG
 Created: 11/11/2025
 """
 
+import contextlib
 import os
 import sys
 
@@ -20,8 +21,10 @@ from dotenv import load_dotenv
 load_dotenv()
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 import logging  # for logging and debugging
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from typing import Any  # for type hinting
 
 # Check if running under systemd
@@ -53,10 +56,33 @@ from src.controller.health import Health
 from src.controller.modules import Modules
 from src.controller.network import Network
 from src.controller.notify import Notifier
+from src.controller.nwb_export import NwbJobs
+from src.controller.nwb_export import register_socket_handlers as register_nwb_handlers
+from src.controller.ping_monitor import PingMonitor
+from src.controller.protocol_library import ProtocolLibrary
+from src.controller.protocol_library import (
+    register_socket_handlers as register_protocol_handlers,
+)
 from src.controller.ptp import PTP, PTPRole
+from src.controller.quick_setup import QuickSetupStore
+from src.controller.quick_setup import (
+    register_socket_handlers as register_quick_setup_handlers,
+)
 from src.controller.recording import Recording
+from src.controller.rig_check import RigMonitor
+from src.controller.sound_library import SoundLibrary
+from src.controller.sound_library import register as register_sound_library
+from src.controller.ttl_lines import TTLLineStore
+from src.controller.ttl_lines import (
+    register_socket_handlers as register_ttl_line_handlers,
+)
 from src.controller.web import Web
 from src.shared import sd_watchdog
+from src.shared.netlink import LinkStats
+
+# Module status messages held while the controller is being built (see
+# Controller.__init__); a fleet's first few seconds of heartbeats fit easily.
+EARLY_STATUS_MAX = 1000
 
 
 def resolve_listen_host(listen_on: str | None, lan_ip: str) -> str:
@@ -116,19 +142,83 @@ class Controller(ABC):
         self.listen_host = resolve_listen_host(
             self.config.get("interface.listen_on", "lan"), self.network.ip)
         self.logger.info(f"Controller services listening on {self.listen_host}")
+        # Before Communication: its constructor starts the listener thread,
+        # and a module reconnecting during the (slow) Web init otherwise hit
+        # handle_status_update with no self.modules yet ("'HabitatController'
+        # object has no attribute 'modules'", basic->habitat switch 2026-11-05).
+        self.modules = Modules()
+        # Communication's listener starts in its constructor, before Web,
+        # Health, the facade and the variant's own state exist, so a status
+        # arriving now ("'BasicController' object has no attribute 'web'",
+        # every restart since 2026-11-16) is held and replayed, in order, at
+        # the top of start(), once the whole controller (variants included)
+        # is built.
+        self._status_gate = threading.Lock()
+        self._status_ready = False
+        self._early_status: deque[tuple[str, str]] = deque(maxlen=EARLY_STATUS_MAX)
+        self._early_status_dropped = 0
         self.communication = Communication(
-            status_callback=self.handle_status_update, bind_host=self.listen_host)
+            status_callback=self._on_status, bind_host=self.listen_host)
+        self.communication.hello_callback = self._on_module_hello
         self.ptp = PTP(role=PTPRole.MASTER, config=self.config)
         self.web = Web(self.config)
         self.web.host = "0.0.0.0" if self.listen_host == "*" else self.listen_host
         self.health = Health(self.config)
-        self.modules = Modules()
         self.recording = Recording()
         self.export_queue = ExportQueue(self.config)
         # module_id -> latest sync_selftest_result (docs/AV_SYNC_TEST.md)
         self.sync_selftest_results: dict = {}
         self.notifier = Notifier(self.config)
         self.facade = ControllerFacade(self)
+        # RTT to every host on the rig network (System -> Network tab).
+        self.ping_monitor = PingMonitor(targets=self.facade.network_ping_targets)
+        self.link_stats = LinkStats("eth0")
+        # Named session protocols (TTL Protocol designer), every variant.
+        self.protocol_library = ProtocolLibrary()
+        register_protocol_handlers(self.web.socketio, self.protocol_library,
+                                   require_auth=self.web._require_auth,
+                                   logger=self.logger)
+        # Sound files for sound modules, analysed on upload and mirrored to
+        # every sound module (plans/sound-library.md).
+        self.sound_library = SoundLibrary()
+        self.push_sound_library = register_sound_library(
+            self.web, self.sound_library, protocols=self.protocol_library,
+            get_modules=self.modules.get_modules,
+            send_command=self.communication.send_command,
+            controller_url=self._own_url, logger=self.logger)
+        # TTL lines confirmed on the acquisition system (Open Ephys etc.) and
+        # the last alignment that proved them (plans/ttl-applications-ephys-sync.md).
+        self.ttl_lines = TTLLineStore()
+        register_ttl_line_handlers(self.web.socketio, self.ttl_lines,
+                                   get_modules=self.modules.get_modules,
+                                   require_auth=self.web._require_auth,
+                                   logger=self.logger)
+        # Last run of the on-demand Quick setup walkthrough (plans/rig-quick-setup.md).
+        self.quick_setup = QuickSetupStore()
+        register_quick_setup_handlers(self.web.socketio, self.quick_setup,
+                                      is_admin=self.web._is_authenticated,
+                                      logger=self.logger)
+        # NWB export from Post-processing (plans/nwb-export.md): install the
+        # NWB venv on demand, run conversions as child processes.
+        self.nwb_jobs = NwbJobs(
+            self.config.get("export.mount_path", "/home/pi/controller_share"),
+            busy_check=self._nwb_busy_reason,
+            on_update=lambda job: self.web.socketio.emit("nwb_job", job),
+            logger=self.logger)
+        register_nwb_handlers(self.web.socketio, self.nwb_jobs,
+                              is_admin=self.web._is_authenticated,
+                              get_session=self._session_record,
+                              logger=self.logger)
+        # Expected hardware for this rig type (plans/rig-expected-hardware.md):
+        # re-evaluated every few seconds, changes pushed as `rig_check`.
+        self.rig_monitor = RigMonitor(
+            get_config=self.config.get_all,
+            get_modules=self.modules.get_modules,
+            get_health=self.health.get_module_health,
+            emit=self.web.socketio.emit,
+            send_alert=lambda **kw: self.facade.send_alert(**kw),
+            logger=logging.getLogger("rig_check"),
+        )
 
         # Register facade/callbacks
         self.network.facade = self.facade
@@ -151,6 +241,9 @@ class Controller(ABC):
 
         # Controller state
         self.start_time = None
+        # Uptime is measured on the monotonic clock: the wall clock can be
+        # stepped by NTP/phc2sys after the service starts.
+        self.start_monotonic = None
 
         # Start health monitoring
         self.logger.info("Starting health monitoring thread")
@@ -189,6 +282,62 @@ class Controller(ABC):
         self.communication.send_command(module_id, "shutdown", {})
 
 
+    def _on_module_hello(self, module_id: str) -> None:
+        """A known module said hello again: its service restarted (or its
+        socket reconnected) faster than the offline timeout, so the cached
+        config may be from its previous run (seen 2026-12-07: ttl_2904 came
+        back from a deploy with status keys the controller never saw). Ask
+        for it afresh (no cached config: the heartbeat trigger asks)."""
+        if self.modules.has_config(module_id):
+            self.logger.info(f"{module_id} reconnected: requesting its config")
+            self.communication.send_command(module_id, "get_config", {})
+
+    def _on_status(self, topic: str, data: str) -> None:
+        """Communication's status callback: held until start() (see __init__)."""
+        with self._status_gate:
+            if not self._status_ready:
+                if len(self._early_status) == self._early_status.maxlen:
+                    self._early_status_dropped += 1
+                self._early_status.append((topic, data))
+                return
+        self.handle_status_update(topic, data)
+
+    def _nwb_busy_reason(self) -> str | None:
+        """Why an NWB export shouldn't start now (a session recording or
+        exporting), as for compose renders."""
+        from src.controller import compose
+        try:
+            return compose.any_session_busy_reason(
+                self.recording.get_recording_sessions(), self.export_queue.snapshot())
+        except Exception:                                   # noqa: BLE001 -- not ready: don't block
+            return None
+
+    def _session_record(self, session_name: str) -> dict | None:
+        """A session's record as a dict (start/end times for the NWB file)."""
+        s = self.recording.get_recording_sessions().get(session_name)
+        if s is None:
+            return None
+        if isinstance(s, dict):
+            return s
+        from dataclasses import asdict, is_dataclass
+        return asdict(s) if is_dataclass(s) else dict(vars(s))
+
+    def _release_early_status(self) -> None:
+        """Replay statuses held during construction, then pass new ones
+        straight through. Replayed under the gate, so a status arriving
+        meanwhile waits and is handled after them, keeping the order."""
+        with self._status_gate:
+            held = list(self._early_status)
+            self._early_status.clear()
+            if held:
+                dropped = (f" ({self._early_status_dropped} oldest dropped)"
+                           if self._early_status_dropped else "")
+                self.logger.info(f"Replaying {len(held)} module status message(s) "
+                                 f"received during startup{dropped}")
+            for topic, data in held:
+                self.handle_status_update(topic, data)
+            self._status_ready = True
+
     def handle_status_update(self, topic: str, data: str):
         """Handle a status update from a module"""
         module_id = topic.split('/')[1] # get module id from topic
@@ -202,7 +351,7 @@ class Controller(ABC):
             # (e.g. APA's arduino_state). Its return value says whether anything
             # there handled the message, so the fallback below doesn't call a
             # handled type "unknown". (A single dispatch table replacing these
-            # two match blocks is in plans/pre-v1-codebase-cleanup.md.)
+            # two match blocks is in plans/backlog.md.)
             web_handled = self.web.handle_module_status(module_id, status_data)
             # Any message from a module proves it is reachable — refresh the
             # heartbeat timer so busy modules (e.g. mid-recording) are not
@@ -247,7 +396,13 @@ class Controller(ABC):
                     export_path = status_data.get('export_path', '')
                     file_count = status_data.get('file_count', 0)
                     self.logger.info(f"{module_id} has {file_count} file(s) ready to export → {export_path}")
-                    self.facade.enqueue_export(module_id, export_path)
+                    self.facade.enqueue_export(
+                        module_id, export_path,
+                        staged_bytes=status_data.get('bytes_total'),
+                        file_count=file_count)
+
+                case 'export_progress':
+                    self.facade.export_progress(module_id, status_data)
 
                 case 'export_complete':
                     export_path = status_data.get('export_path', '')
@@ -275,12 +430,13 @@ class Controller(ABC):
                     # Apply any FrameSync role change deferred while recording.
                     self.facade.reconcile_framesync()
 
-                case 'camera_crop_updated':
-                    # A crop changes camera.width/height on the module itself
-                    # (the output follows the crop's aspect), so take the
-                    # module's config as the new target -- otherwise it reads
-                    # as a FAILED sync and a later config save would push the
-                    # old size back over the crop.
+                case 'camera_crop_updated' | 'module_config_updated':
+                    # The module changed its own config: a crop changes
+                    # camera.width/height (the output follows the crop's
+                    # aspect); sync_selftest stores AudioMoth offsets. Take
+                    # the module's config as the new target -- otherwise it
+                    # reads as a FAILED sync and a later config save would
+                    # push the old values back.
                     config_data = status_data.get('config')
                     if config_data and not status_data.get('error'):
                         self.modules.adopt_module_config(module_id, config_data)
@@ -301,6 +457,8 @@ class Controller(ABC):
                             creds = self.get_export_credentials()
                             if creds:
                                 self.communication.send_command(module_id, "set_export_config", creds)
+                            self.push_rfid_db_settings(module_id)
+                            self.push_sound_library(module_id)
 
                     elif command == 'set_export_config':
                         if result == 'success':
@@ -474,6 +632,8 @@ class Controller(ABC):
             # Stop health monitoring
             self.logger.info("Stopping health monitoring")
             self.health.stop_monitoring()
+            self.ping_monitor.stop()
+            self.rig_monitor.stop()
 
             # Clean up health monitoring
             self.logger.info("Cleaning up module health tracking")
@@ -537,6 +697,8 @@ class Controller(ABC):
         """
         self.logger.info("Starting controller")
         self.start_time = time.time()
+        self.start_monotonic = time.monotonic()
+        self._release_early_status()
 
         # Register controller network for module discovery
         self.logger.info("Registering controller service...")
@@ -559,6 +721,9 @@ class Controller(ABC):
                 self.web.update_modules(self.modules.get_modules())
 
         self._check_firewall()
+
+        self.ping_monitor.start()
+        self.rig_monitor.start()
 
 
         # Start the modules manager
@@ -657,6 +822,43 @@ class Controller(ABC):
         self.logger.info("Sending get_config command to all modules")
         self.communication.send_command("all", "get_config", {})
 
+
+    def get_rfid_db_settings(self) -> dict:
+        """The rfid_db config section (long-term MariaDB for RFID reads),
+        as sent to RFID modules by set_rfid_db_config."""
+        section = self.config.get("rfid_db", {}) or {}
+        try:
+            port = int(section.get("port") or 3306)
+        except (TypeError, ValueError):
+            port = 3306
+        return {
+            "host": str(section.get("host", "") or "").strip(),
+            "port": port,
+            "database": str(section.get("database", "") or "").strip(),
+            "username": str(section.get("username", "") or "").strip(),
+            "password": str(section.get("password", "") or ""),
+        }
+
+    def _own_url(self) -> str:
+        """Where modules reach this controller's web server."""
+        ip = "localhost"
+        with contextlib.suppress(Exception):
+            ip = self.network.ip or ip
+        return f"http://{ip}:5000"
+
+    def push_rfid_db_settings(self, module_id: str) -> bool:
+        """Send the rfid_db settings to one module if it is an RFID module.
+        Sent even when empty, so clearing the host on the controller turns a
+        module's sync off. The module keeps them in a root-only file, so it
+        syncs on its own after a reboot while the controller is down; this
+        push (on every get_config ack, like the export credentials) keeps it
+        current. Returns True if a command was sent."""
+        module = self.modules.get_modules().get(module_id) or {}
+        if module.get("type") != "rfid":
+            return False
+        self.communication.send_command(
+            module_id, "set_rfid_db_config", self.get_rfid_db_settings())
+        return True
 
     def get_export_credentials(self) -> dict:
         """

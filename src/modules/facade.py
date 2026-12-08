@@ -85,14 +85,46 @@ class ModuleFacade:
             return None
         return getattr(self.module, "_monitor_clip_pct", None)
 
+    def get_frame_clock(self) -> dict | None:
+        """Camera only: the fitted frame clock (CameraBase.
+        frame_clock_status) for the live FrameSync check. None for other
+        module types, cameras without it (basler), or no recent frames."""
+        fn = getattr(self.module, "frame_clock_status", None)
+        if fn is None:
+            return None
+        try:
+            return fn()
+        except Exception as e:  # never let it drop a heartbeat
+            self.module.logger.debug(f"frame_clock_status failed: {e}")
+            return None
+
     def get_frame_clip_pct(self) -> float | None:
         """Camera only: rolling % of the frame clipped white / crushed black
         (whichever is worse). None for non-camera modules or before the
         exposure sampler has run (see CameraBase._maybe_sample_exposure)."""
         if not getattr(self.module, "_exposure_sample_history", None):
             return None
-        return max(getattr(self.module, "_exposure_over_pct", 0.0),
-                   getattr(self.module, "_exposure_under_pct", 0.0))
+        # Only a real problem counts: a clipped background with a well-
+        # exposed subject reports 0 (exposure_check).
+        verdict = getattr(self.module, "_exposure_verdict", None)
+        if verdict == "over":
+            return getattr(self.module, "_exposure_over_pct", 0.0)
+        if verdict == "under":
+            return getattr(self.module, "_exposure_under_pct", 0.0)
+        if verdict is None:
+            return max(getattr(self.module, "_exposure_over_pct", 0.0),
+                       getattr(self.module, "_exposure_under_pct", 0.0))
+        return 0.0
+
+    def get_rfid_db_status(self) -> dict | None:
+        """RFID only: local store + DB sync state; None for other types."""
+        fn = getattr(self.module, "rfid_db_status", None)
+        return fn() if callable(fn) else None
+
+    def get_lighting_status(self) -> dict | None:
+        """DMX lighting only: the lighting block; None for other types."""
+        fn = getattr(self.module, "lighting_status", None)
+        return fn() if callable(fn) else None
 
     def get_hardware_fault(self) -> str | None:
         """Human-readable reason a module's expected sensor/peripheral
@@ -230,11 +262,21 @@ class ModuleFacade:
 
     def signal_export_ready(self, export_path: str) -> None:
         """Notify the controller that files are staged and ready to export."""
-        file_count = len(os.listdir(self.module.export.to_export_folder))
+        folder = self.module.export.to_export_folder
+        names = os.listdir(folder)
+        staged_bytes = 0
+        for name in names:
+            try:
+                staged_bytes += os.path.getsize(os.path.join(folder, name))
+            except OSError:
+                pass
         self.send_status({
             "type": "export_ready",
             "export_path": export_path,
-            "file_count": file_count
+            "file_count": len(names),
+            # Lets the controller size a module's export before it starts,
+            # for the session page's overall progress and time estimate.
+            "bytes_total": staged_bytes,
         })
 
 

@@ -1,15 +1,24 @@
 import { useState, useMemo, useEffect } from "react";
 import socket from "/src/socket";
+import { confirmIfOtherAdmins } from "/src/clients";
 import "./NewSessionForm.css";
 
 import useExperimentTitle from "/src/hooks/useExperimentTitle";
 import usePersistedState from "/src/hooks/usePersistedState";
 import SessionName from "../SessionName/SessionName";
 import TimeSelect from "./TimeSelect/TimeSelect";
-import { groupModulesByGroup, resolveTargetModules, isModuleReady } from "../targetModules";
+import { groupModulesByGroup, resolveTargetModules } from "../targetModules";
 import { humanizeMinutes } from "../sessionFormat";
+import SessionProtocolField from "./SessionProtocolField";
+import ExternalSyncField from "../ExternalSyncField";
+import useTTLLines from "/src/hooks/useTTLLines";
+import { syncApplication, syncWarnings } from "/src/basic/utils/ttlApplications";
+import useRigCheck, { confirmRigShortfall } from "/src/hooks/useRigCheck";
+import { compactUtcStamp } from "/src/basic/utils/time";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// Daily time-window sessions are a habitat thing; other rigs don't offer them.
+const SCHEDULED_MODE_AVAILABLE = import.meta.env.VITE_VARIANT === "habitat";
 const ALL_DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
 
 const daysSerialize = (days) => JSON.stringify([...days]);
@@ -17,6 +26,9 @@ const daysDeserialize = (str) => new Set(JSON.parse(str));
 
 function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessionCreated, prefill }) {
   const { experimentName, experimenter } = useExperimentTitle();
+  const rig = useRigCheck();
+  const { lines: ttlLines } = useTTLLines();
+  const [externalSync, setExternalSync] = usePersistedState("saviour_session_form_external_sync", "");
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -25,22 +37,23 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
 
   const sessionNamePreview = useMemo(() => {
     if (!experimentName) return "-";
-    const p = (n) => String(n).padStart(2, "0");
-    const ts = `${now.getFullYear()}${p(now.getMonth()+1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+    // Matches the controller's _format_session_name: UTC time of day + Z.
+    const ts = compactUtcStamp(now).slice(9);
     const safe = experimentName.replace(/[^a-zA-Z0-9 \-_]/g, "").trim().replace(/ /g, "_");
     return target !== "all" ? `${safe}-${target}-${ts}` : `${safe}-${ts}`;
   }, [experimentName, target, now]);
 
-  const [recordingMode, setRecordingMode] = usePersistedState("saviour_session_form_mode", "immediate");
-  const [ptpSyncStatus, setPtpSyncStatus] = useState(null);
+  const [storedMode, setRecordingMode] = usePersistedState("saviour_session_form_mode", "immediate");
+  // A remembered or copied "scheduled" falls back to immediate where the
+  // mode isn't offered.
+  const recordingMode = storedMode === "scheduled" && !SCHEDULED_MODE_AVAILABLE ? "immediate" : storedMode;
+  // Library protocol for the session ("" = none), and whether it will run
+  // on the target (SessionProtocolField's check, the controller's twin).
+  const [protocolName, setProtocolName] = usePersistedState("saviour_session_form_protocol", "");
+  const [protocolOk, setProtocolOk] = useState(true);
   const [submitError, setSubmitError] = useState(null);
   const [dataRate, setDataRate] = useState(null);
 
-  useEffect(() => { setPtpSyncStatus(null); }, [target]);
-  useEffect(() => {
-    socket.on("ptp_sync_status", setPtpSyncStatus);
-    return () => socket.off("ptp_sync_status", setPtpSyncStatus);
-  }, []);
 
   // Pre-flight data-rate estimate for the chosen target — how much this
   // session will generate and how long the share holds at that rate.
@@ -107,6 +120,7 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
   useEffect(() => {
     if (!prefill) return;
     setRecordingMode(prefill.mode);
+    setProtocolName(prefill.protocolName ?? "");
     if (prefill.mode === "timed") {
       // prefill.durationMinutes may carry a fractional/sub-minute part
       // (e.g. 12.25 == 12m15s) -- convert through whole seconds so the
@@ -126,7 +140,7 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
       setScheduledDays(new Set(prefill.scheduledDays?.length ? prefill.scheduledDays : ALL_DAYS));
     }
   }, [
-    prefill, setRecordingMode, setDurationHours, setDurationMinutes, setDurationSeconds,
+    prefill, setRecordingMode, setProtocolName, setDurationHours, setDurationMinutes, setDurationSeconds,
     setStartHour, setStartMinute, setEndHour, setEndMinute, setScheduledDays,
   ]);
 
@@ -140,7 +154,6 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
     [target, modules, groups]
   );
 
-  const allTargetReady     = targetModules.length > 0 && targetModules.every(isModuleReady);
   const anyTargetRecording = targetModules.some((m) => m.status === "RECORDING");
 
   const totalDurationMins = parseInt(durationHours || 0) * 60
@@ -148,9 +161,11 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
     + parseInt(durationSeconds || 0) / 60;
   const timedDurationValid = recordingMode !== "timed" || totalDurationMins > 0;
 
-  const ptpOk = ptpSyncStatus === null || ptpSyncStatus.ok;
-  const canStart = experimentName && allTargetReady && !anyTargetRecording && timedDurationValid && ptpOk;
-  const canSchedule = !!experimentName;
+  // Readiness isn't needed to create (nothing records yet): the session page
+  // checks its modules and gates Start Recording on them.
+  const canStart = experimentName && targetModules.length > 0 && !anyTargetRecording
+    && timedDurationValid && protocolOk;
+  const canSchedule = !!experimentName && protocolOk;
 
   const nameAlreadyUsed = experimentName
     ? Object.values(sessionList).some(s => s.session_name.startsWith(experimentName + "-"))
@@ -192,6 +207,11 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!experimentName) return;
+    if (!confirmIfOtherAdmins(recordingMode === "scheduled"
+      ? "Schedule this session" : "Start this session")) return;
+    if (!confirmRigShortfall(rig, recordingMode === "scheduled"
+      ? "Schedule this session" : "Create this session",
+      { externalSync, syncWarnings: syncWarnings(ttlLines, syncApplication(externalSync)) })) return;
     setSubmitError(null);
 
     if (recordingMode === "scheduled") {
@@ -205,6 +225,8 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
         end_time:   `${endHour}:${endMinute}`,
         days: daysArray,
         researcher: experimenter || null,
+        protocol: protocolName || null,
+        external_sync: externalSync || null,
       });
     } else {
       socket.emit("create_session", {
@@ -212,16 +234,12 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
         session_name: experimentName,
         duration_minutes: recordingMode === "timed" ? totalDurationMins : null,
         researcher: experimenter || null,
+        protocol: protocolName || null,
+        external_sync: externalSync || null,
       });
     }
 
     setTarget("all");
-  };
-
-  const checkReady = (e) => {
-    e.preventDefault();
-    if (!experimentName) return;
-    socket.emit("check_ready", { target });
   };
 
   return (
@@ -265,7 +283,9 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
           >
             <option value="immediate">Immediate - manual stop</option>
             <option value="timed">Timed - auto-stop after duration</option>
-            <option value="scheduled">Scheduled - daily time window</option>
+            {SCHEDULED_MODE_AVAILABLE && (
+              <option value="scheduled">Scheduled - daily time window</option>
+            )}
           </select>
         </div>
 
@@ -326,12 +346,29 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
           </>
         )}
 
+        <SessionProtocolField
+          value={protocolName}
+          onChange={setProtocolName}
+          targetModules={targetModules}
+          durationMinutes={recordingMode === "timed" ? totalDurationMins : null}
+          onCheck={setProtocolOk}
+          onUseDuration={(sec) => {
+            const total = Math.round(sec);
+            setRecordingMode("timed");
+            setDurationHours(String(Math.floor(total / 3600)));
+            setDurationMinutes(String(Math.floor((total % 3600) / 60)));
+            setDurationSeconds(String(total % 60));
+          }}
+        />
+
+        <ExternalSyncField value={externalSync} onChange={setExternalSync} rig={rig} ttlLines={ttlLines} />
+
         <div className="session-description">
           {recordingMode === "immediate" && (
-            <p>Recording starts on {targetLabel} in ~3 seconds.</p>
+            <p>Creates the session on {targetLabel}. Recording starts when you press Start Recording on its page, once its modules are ready.</p>
           )}
           {recordingMode === "timed" && (
-            <p>{targetLabel} will record for {durationLabel}, then stop automatically.</p>
+            <p>Creates the session on {targetLabel}. Once you press Start Recording on its page, it records for {durationLabel}, then stops automatically.</p>
           )}
           {recordingMode === "scheduled" && (
             <p>{targetLabel} will record from {startHour}:{startMinute} to {endHour}:{endMinute}, {daysDescription}.</p>
@@ -350,22 +387,8 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
         {!canStart && anyTargetRecording && (
           <p className="form-warning">One or more target modules are already recording.</p>
         )}
-        {!canStart && !anyTargetRecording && targetModules.length > 0 && !allTargetReady && (
-          <p className="form-warning">Not all target modules are ready.</p>
-        )}
         {!timedDurationValid && (
           <p className="form-warning">Enter a duration greater than 0.</p>
-        )}
-        {ptpSyncStatus !== null && !ptpSyncStatus.ok && (
-          <p className="form-warning">
-            PTP not synchronised -{" "}
-            {ptpSyncStatus.failures?.map((f) => `${f.module_id}: ${f.reason}`).join("; ")}
-          </p>
-        )}
-        {ptpSyncStatus?.ok && (
-          <p className="form-ok">
-            PTP synchronised to within {ptpSyncStatus.max_offset_us}µs
-          </p>
         )}
         {dataRate?.total_mb_per_min > 0 && (
           <p className={`form-hint${
@@ -388,12 +411,6 @@ function NewSessionForm({ modules, sessionList = {}, target, setTarget, onSessio
         )}
 
         <div className="button-row">
-          {/* Useful regardless of mode -- a scheduled session still benefits
-              from confirming modules are ready right now, even though the
-              actual start is deferred to the scheduled window. */}
-          <button type="button" className="secondary-button" onClick={checkReady}>
-            Check Ready
-          </button>
           <button type="submit" className="primary-button" disabled={recordingMode === "scheduled" ? !canSchedule : !canStart}>
             {recordingMode === "scheduled" ? "Schedule Session" : "Create Session"}
           </button>

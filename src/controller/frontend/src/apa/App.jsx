@@ -16,13 +16,16 @@ import ConnectionOverlay from "../basic/components/ConnectionOverlay/ConnectionO
 import RecordingStatusWidget from "../basic/components/RecordingStatusWidget/RecordingStatusWidget";
 import FaultAlertModal from "../basic/components/FaultAlertModal/FaultAlertModal";
 import useFaultAlerts from "/src/hooks/useFaultAlerts";
+import RigCheckBanner from "/src/basic/components/RigCheck/RigCheckBanner";
+import Protocols from "/src/basic/pages/Protocols/Protocols";
 
 document.title = "APA";
 
 const pages = [
   { label: "Dashboard", path: "/" },
-  { label: "Recording", path: "/recording" },
   { label: "Settings", path: "/settings" },
+  { label: "Protocols", path: "/protocols" },
+  { label: "Recording", path: "/recording" },
   { label: "System", path: "/system" },
   { label: "Storage", path: "/storage" },
     { label: "Post-Process", path: "/post-process" },
@@ -37,10 +40,12 @@ function App() {
       <Sidebar navItems={pages} />
       <div className="content">
         <RecordingStatusWidget />
+        <RigCheckBanner />
         <div className="content-scroll">
           <Routes>
             <Route path="/" element={<APADashboard />} />
             <Route path="/recording/*" element={<Recording />} />
+            <Route path="/protocols" element={<Protocols />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/system" element={<System />} />
             <Route path="/storage" element={<Storage />} />

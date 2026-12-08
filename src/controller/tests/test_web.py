@@ -17,9 +17,14 @@ import re
 import tempfile
 import time
 import zipfile
+from collections import deque
 from unittest.mock import MagicMock, call, patch
 
+import pytest
+
+from src.controller import compose
 from src.controller.dashboard_views import DashboardViewStore
+from src.controller.fonts import FontStore
 from src.controller.recording import RecordingSession
 from src.controller.web import (
     Web,
@@ -182,6 +187,23 @@ class TestAdminPassword:
             assert web._check_admin_password("wrong") is False
             # Second call must reuse the persisted password, not generate a new one
             assert web._get_or_create_admin_password() == password
+
+    def test_first_use_writes_the_documented_default(self):
+        from src.controller.web import DEFAULT_ADMIN_PASSWORD
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = _make_web()
+            web._ADMIN_CREDENTIALS_FILE = os.path.join(tmpdir, "admin_credentials")
+
+            assert web._get_or_create_admin_password() == DEFAULT_ADMIN_PASSWORD
+            assert web._admin_password_is_default() is True
+
+    def test_changed_or_older_random_password_is_not_default(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = _make_web()
+            web._ADMIN_CREDENTIALS_FILE = os.path.join(tmpdir, "admin_credentials")
+            web._write_admin_password("0123456789abcdef0123456789abcdef")
+
+            assert web._admin_password_is_default() is False
 
 
 class TestQueueStream:
@@ -519,6 +541,79 @@ class TestConnectHandler:
         assert modules_events[0]["args"][0] == {"cam1": {"type": "camera"}}
 
 
+def _last(received, name):
+    """Payload of the last ``name`` event ({} if it had none), or None."""
+    events = [e for e in received if e["name"] == name]
+    if not events:
+        return None
+    args = events[-1]["args"]
+    return args[0] if args else {}
+
+
+class TestConnectedClients:
+    """clients_update: who else has the UI open, and as guest or admin."""
+
+    def test_connect_sends_self_id_and_client_list(self):
+        web, _ = _make_web_with_facade()
+        client = web.socketio.test_client(web.app)
+        rec = client.get_received()
+        me = _last(rec, "client_self")["id"]
+        clients = _last(rec, "clients_update")["clients"]
+        assert [c["id"] for c in clients] == [me]
+        assert clients[0]["admin"] is False
+        assert clients[0]["via_proxy"] is False
+        assert "client_ip" not in {e["name"] for e in rec}
+
+    def test_self_id_is_not_the_sid(self):
+        web, _ = _make_web_with_facade()
+        client = web.socketio.test_client(web.app)
+        me = _last(client.get_received(), "client_self")["id"]
+        assert me not in web._clients and len(me) == 12
+
+    def test_second_client_and_disconnect_are_broadcast(self):
+        web, _ = _make_web_with_facade()
+        a = _connected_client(web)
+        b = _connected_client(web)
+        assert len(_last(a.get_received(), "clients_update")["clients"]) == 2
+        b.disconnect()
+        assert len(_last(a.get_received(), "clients_update")["clients"]) == 1
+        assert len(web._clients) == 1
+
+    def test_login_and_logout_change_admin_flag(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, _ = _make_web_with_facade()
+            watcher = _connected_client(web)
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            clients = _last(watcher.get_received(), "clients_update")["clients"]
+            assert sum(c["admin"] for c in clients) == 1
+
+            client.emit("logout")
+            assert _last(client.get_received(), "logout_success") is not None
+            clients = _last(watcher.get_received(), "clients_update")["clients"]
+            assert not any(c["admin"] for c in clients)
+            # The connection really lost admin rights, not just the flag.
+            client.emit("remove_module", {"id": "m1"})
+            assert _last(client.get_received(), "auth_required") is not None
+
+    def test_forwarded_for_is_used_behind_a_proxy(self):
+        web, _ = _make_web_with_facade()
+        client = web.socketio.test_client(
+            web.app, headers={"X-Forwarded-For": "100.64.0.9, 10.0.0.1"})
+        clients = _last(client.get_received(), "clients_update")["clients"]
+        assert clients[0]["ip"] == "100.64.0.9"
+        assert clients[0]["via_proxy"] is True
+
+    def test_get_clients_replies_only_to_caller(self):
+        web, _ = _make_web_with_facade()
+        a = _connected_client(web)
+        b = _connected_client(web)
+        a.get_received()
+        b.emit("get_clients")
+        assert len(_last(b.get_received(), "clients_update")["clients"]) == 2
+        assert _last(a.get_received(), "clients_update") is None
+
+
 class TestReadOnlySocketIOHandlers:
     """Handlers that only read facade state -- no auth required."""
 
@@ -543,6 +638,23 @@ class TestReadOnlySocketIOHandlers:
         received = client.get_received()
         assert received[0]["name"] == "modules_update"
         assert received[0]["args"][0] == {"cam1": {"type": "camera"}}
+
+    def test_module_list_logs_never_carry_the_share_password(self):
+        # Both the connect handler and get_modules logged the full module
+        # dicts, config and export.share_password included (seen in the
+        # habitat controller's journal 2026-11-16).
+        web, facade = _make_web_with_facade()
+        facade.get_modules.return_value = {"cam1": {
+            "type": "camera",
+            "config": {"export": {"share_password": "s3cret-pw"}}}}
+        web.logger = MagicMock()
+
+        client = web.socketio.test_client(web.app)
+        client.emit("get_modules")
+
+        logged = " ".join(str(c) for c in web.logger.method_calls)
+        assert "cam1" in logged
+        assert "s3cret-pw" not in logged
 
     def test_get_module_health_emits_health_update(self):
         web, facade = _make_web_with_facade()
@@ -579,11 +691,108 @@ class TestReadOnlySocketIOHandlers:
         received = client.get_received()
         assert received[0]["name"] == "controller_config_response"
         # _controller_config_payload() always injects the on-disk custom
-        # themes list (empty here) alongside the persisted config.
+        # themes and fonts lists (empty here) alongside the persisted config.
         assert received[0]["args"][0]["config"] == {
             "interface": {"web_interface_port": 5000},
-            "frontend": {"custom_themes": []},
+            "frontend": {"custom_themes": [], "custom_fonts": []},
         }
+
+
+class TestFonts:
+    """/api/fonts upload, /fonts/<id>/<file> serving, delete_custom_font."""
+
+    WOFF2 = b"wOF2" + bytes(60)
+
+    def _web(self, tmpdir):
+        web, facade = _make_web_with_facade()
+        facade.get_config.return_value = {}
+        web.font_store = FontStore(os.path.join(tmpdir, "fonts"))
+        return web
+
+    def _upload(self, web, meta, files, token=True):
+        data = {"meta": json.dumps(meta)}
+        for key, blob in files.items():
+            data[key] = (io.BytesIO(blob), f"{key}.woff2")
+        qs = _download_qs(web) if token else ""
+        return web.app.test_client().post(f"/api/fonts{qs}", data=data,
+                                          content_type="multipart/form-data")
+
+    def test_upload_requires_token(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            resp = self._upload(web, {"name": "Inter", "faces": [{"field": "f0"}]},
+                                {"f0": self.WOFF2}, token=False)
+            assert resp.status_code == 401
+            assert web.font_store.list() == []
+
+    def test_upload_saves_and_broadcasts_then_serves_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            client = _connected_client(web)
+            resp = self._upload(web, {"name": "Inter", "faces": [
+                {"field": "f0", "weight": "100 900"}]}, {"f0": self.WOFF2})
+            assert resp.status_code == 200
+            font = resp.get_json()["font"]
+            assert font["id"] == "inter"
+
+            pushed = [m for m in client.get_received()
+                      if m["name"] == "controller_config_response"]
+            assert pushed[-1]["args"][0]["config"]["frontend"]["custom_fonts"][0]["id"] == "inter"
+
+            served = web.app.test_client().get(f"/fonts/inter/{font['faces'][0]['file']}")
+            try:
+                assert served.status_code == 200
+                assert served.data == self.WOFF2
+                assert served.mimetype == "font/woff2"
+                assert "immutable" in served.headers["Cache-Control"]
+            finally:
+                served.close()
+
+    def test_upload_rejects_invalid_font_with_message(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            resp = self._upload(web, {"name": "Inter", "faces": [{"field": "f0"}]},
+                                {"f0": b"<html>nope</html>"})
+            assert resp.status_code == 400
+            assert "Not a font file" in resp.get_json()["error"]
+
+    def test_upload_rejects_malformed_meta(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            resp = web.app.test_client().post(
+                f"/api/fonts{_download_qs(web)}", data={"meta": "{not json"},
+                content_type="multipart/form-data")
+            assert resp.status_code == 400
+
+    def test_serve_unknown_font_404s(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            resp = web.app.test_client().get("/fonts/inter/0123456789abcdef.woff2")
+            assert resp.status_code == 404
+
+    def test_delete_requires_login_then_removes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            web.font_store.save({"name": "Inter", "faces": [{"field": "f0"}]},
+                                {"f0": self.WOFF2})
+            client = _connected_client(web)
+            client.emit("delete_custom_font", {"id": "inter"})
+            assert client.get_received()[0]["name"] == "custom_font_error"
+            assert len(web.font_store.list()) == 1
+
+            _login(web, client, tmpdir)
+            client.emit("delete_custom_font", {"id": "inter"})
+            assert web.font_store.list() == []
+
+    def test_save_controller_config_never_persists_custom_fonts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web = self._web(tmpdir)
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            client.emit("save_controller_config", {"config": {"frontend": {
+                "font_body": "inter", "custom_fonts": [{"id": "x"}]}}})
+            web.facade.set_config.assert_called_once_with(
+                {"frontend": {"font_body": "inter"}})
 
 
 class TestAuthGatedHandlers:
@@ -939,11 +1148,30 @@ class TestCheckReady:
 
             assert mock_sleep.call_args_list == [call(0.75)]
 
+    def test_explicit_module_list_wins_over_target(self):
+        """A pending session's page checks its own modules (which can differ
+        from its target): unknown ids are dropped and PTP is judged on
+        exactly those modules."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            facade.get_modules_by_target.return_value = {"cam1": {}, "cam2": {}, "mic1": {}}
+            facade.check_ptp_sync.return_value = {}
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+
+            with patch.object(web.socketio, "sleep"):
+                client.emit("check_ready", {"modules": ["cam2", "gone"], "target": "all"})
+
+            readiness = [c.args[0] for c in facade.send_command.call_args_list
+                         if c.args[1] == "validate_readiness"]
+            assert readiness == ["cam2"]
+            facade.check_ptp_sync.assert_called_once_with("all", ["cam2"])
+
 
 class TestSaveModuleConfig:
     """save_module_config: blocked while the target module is recording,
-    and propagates the transmitter's fps/sensor_mode_index to its FrameSync
-    clients when saving the currently-elected transmitter's own config."""
+    and sent to the saved module only (FrameSync clients follow via
+    reconcile_framesync)."""
 
     def test_blocked_while_module_is_recording(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -981,14 +1209,16 @@ class TestSaveModuleConfig:
                 "camera_a", "set_config", {"camera": {"framesync_enabled": True}}
             )
 
-    def test_saving_current_transmitter_propagates_fps_to_clients(self):
+    def test_saving_current_transmitter_goes_to_it_alone(self):
+        """Clients follow a transmitter's fps/sensor_mode_index change via
+        reconcile_framesync() after its echo, never straight from the save
+        (that restarted both at once, 2026-10-23)."""
         with tempfile.TemporaryDirectory() as tmpdir:
             web, facade = _make_web_with_facade()
             facade.is_module_recording.return_value = False
             facade.get_module_configs.return_value = {
                 "camera_a": {"true_config": {"camera": {"sync_mode": "server", "fps": 30}}},
                 "camera_b": {"true_config": {"camera": {"sync_mode": "client", "fps": 30}}},
-                "camera_c": {"true_config": {"camera": {"sync_mode": "none", "fps": 30}}},
             }
             client = _connected_client(web)
             _login(web, client, tmpdir)
@@ -997,15 +1227,7 @@ class TestSaveModuleConfig:
                 "id": "camera_a", "config": {"camera": {"fps": 60, "sensor_mode_index": 3}}
             })
 
-            propagate_calls = [
-                c for c in facade.send_command.call_args_list if c.args[0] == "camera_b"
-            ]
-            assert len(propagate_calls) == 1
-            pushed_config = propagate_calls[0].args[2]
-            assert pushed_config["camera"]["fps"] == 60
-            assert pushed_config["camera"]["sensor_mode_index"] == 3
-            # camera_c is not a client -- must not receive a propagated push
-            assert not any(c.args[0] == "camera_c" for c in facade.send_command.call_args_list)
+            assert [c.args[0] for c in facade.send_command.call_args_list] == ["camera_a"]
 
     def test_saving_a_non_transmitter_does_not_propagate(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1150,6 +1372,19 @@ class TestSendCommandDispatch:
 
             facade.send_command.assert_called_once_with("cam1", "get_health", {})
 
+    def test_sync_pulses_are_refused_from_the_web_ui(self):
+        """Buzzer pulses into a running session go through REST only."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            client.get_received()
+            client.emit("send_command", {
+                "type": "sync_pulses", "module_id": "microphone_4703", "params": {}})
+            facade.send_command.assert_not_called()
+            refused = [e for e in client.get_received() if e["name"] == "command_refused"]
+            assert refused and refused[0]["args"][0]["command"] == "sync_pulses"
+
     def test_start_recording_command_appends_timestamp_to_experiment_name(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             web, facade = _make_web_with_facade()
@@ -1162,7 +1397,7 @@ class TestSendCommandDispatch:
             })
 
             _, _, params = facade.send_command.call_args[0]
-            assert re.fullmatch(r"exp-\d{8}_\d{6}", params["experiment_name"])
+            assert re.fullmatch(r"exp-\d{8}-\d{6}Z", params["experiment_name"])
 
 
 class TestTtlEdgeStatus:
@@ -1640,13 +1875,15 @@ class TestDestructiveSystemActions:
     def test_shutdown_saviour_notifies_modules_then_powers_off(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             web, facade = _make_web_with_facade()
-            facade.get_modules.return_value = {"cam1": {}, "cam2": {}}
+            facade.get_modules.return_value = {"cam1": {"ip": "10.0.0.2"}, "cam2": {}}
             client = _connected_client(web)
             _login(web, client, tmpdir)
 
-            with patch("src.controller.web.threading.Thread") as mock_thread, \
+            with patch.object(web.socketio, "start_background_task") as bg, \
                  patch("src.controller.web.subprocess.Popen") as mock_popen, \
-                 patch("src.controller.web.time.sleep"):
+                 patch.object(web.socketio, "sleep"), \
+                 patch("src.controller.web.shutdown_wait.wait_for_modules_down",
+                       return_value={"cam1": True, "cam2": True}) as wait:
                 client.emit("shutdown_saviour")
 
                 sent_ids = {c.args[0] for c in facade.send_command.call_args_list}
@@ -1654,10 +1891,14 @@ class TestDestructiveSystemActions:
                 assert all(
                     c.args[1] == "shutdown" for c in facade.send_command.call_args_list
                 )
-                assert client.get_received()[0]["name"] == "shutdown_saviour_ack"
+                ack = client.get_received()[0]
+                assert ack["name"] == "shutdown_saviour_ack"
+                assert [m["id"] for m in ack["args"][0]["modules"]] == ["cam1", "cam2"]
 
-                target = mock_thread.call_args.kwargs["target"]
-                target()
+                bg.call_args.args[0]()
+                assert wait.call_args.args[0][0]["ip"] == "10.0.0.2"
+                names = [m["name"] for m in client.get_received()]
+                assert "shutdown_saviour_controller" in names
                 mock_popen.assert_called_once_with(["sudo", "shutdown", "now"])
 
     def test_reboot_controller_acks_then_reboots(self):
@@ -1770,12 +2011,27 @@ class TestTeamsWebhookTest:
 # ---------------------------------------------------------------------------
 
 class TestProbeNas:
-    def test_unconfigured_when_no_share_ip(self):
-        web = _make_web(**{"export.share_ip": ""})
+    def test_no_share_ip_measures_the_controller_share(self, tmp_path):
+        web = _make_web(**{"export.share_ip": "", "export.mount_path": str(tmp_path)})
         probe = web._probe_nas()
-        assert probe["configured"] is False
-        assert probe["reachable"] is False
-        assert probe["free_bytes"] is None
+        assert probe["kind"] == "local" and probe["path"] == str(tmp_path)
+        assert probe["configured"] is True and probe["reachable"] is True
+        assert probe["free_bytes"] > 0 and probe["total_bytes"] >= probe["free_bytes"]
+        assert probe["writable"] is True
+        assert not list(tmp_path.iterdir())          # the probe file is removed
+
+    def test_missing_controller_share_reported_not_blocking(self, tmp_path):
+        web = _make_web(**{"export.share_ip": "",
+                           "export.mount_path": str(tmp_path / "nope")})
+        probe = web._probe_nas()
+        assert probe["reachable"] is False and "not found" in probe["error"]
+        assert web._check_nas_free_space(probe) is None
+
+    def test_low_controller_share_blocks_with_its_own_wording(self):
+        web = _make_web(**{"recording.nas_min_free_pct": 5})
+        probe = {"configured": True, "reachable": True, "writable": True,
+                 "free_bytes": 4, "total_bytes": 100, "error": None, "kind": "local"}
+        assert web._check_nas_free_space(probe).startswith("Controller share has only")
 
     def test_check_free_space_reuses_passed_probe(self):
         web = _make_web(**{"recording.nas_min_free_pct": 5})
@@ -1840,6 +2096,19 @@ class TestNasHealthCheck:
             web._run_nas_health_check()
         assert web._nas_health["status"] == "error"
 
+    def test_histories_survive_a_restart(self, tmp_path):
+        hist = tmp_path / "storage_history.json"
+        web = self._web(**{"export.share_ip": "10.0.0.1"})
+        probe = {"configured": True, "reachable": True, "writable": True,
+                 "free_bytes": 30, "total_bytes": 100, "error": None}
+        with patch.object(type(web), "_STORAGE_HISTORY_FILE", str(hist)), \
+             patch.object(web, "_probe_nas", return_value=probe):
+            web._run_nas_health_check()
+            assert hist.exists()
+            web2 = self._web(**{"export.share_ip": "10.0.0.1"})
+        assert [s[1:] for s in web2._nas_history] == [(30, 100)]
+        assert len(web2._data_rate_history) == 1
+
     def test_prune_drops_samples_past_retention(self):
         web = self._web()
         now = 1_000_000_000.0
@@ -1874,6 +2143,24 @@ class TestStorageOverview:
         assert ov["disks"][0]["name"] == "A"
         assert ov["disks"][0]["free_gb"] == 10.0
         assert ov["disks"][1]["name"] == "cam_b"  # falls back to id
+
+    def test_fill_forecast_from_nas_history(self):
+        web, facade = _make_web_with_facade()
+        facade.get_recording_sessions.return_value = {}
+        facade.get_module_health.return_value = {}
+        now = 1_800_000_000.0
+        gib = 1024 ** 3
+        # 2 days of 5-min samples, 10 GB/day, 1000 of 2000 GB free now
+        web._nas_history = deque(
+            (now - i * 300, int(1000 * gib + i * 300 * 10 * gib / 86400), 2000 * gib)
+            for i in range(576, -1, -1))
+        web._nas_health = {"free_gb": 1000.0, "min_free_pct": 5}
+        with patch("src.controller.web.time.time", return_value=now):
+            f = web._storage_overview()["fill_forecast"]
+        assert f["state"] == "filling"
+        assert f["gb_per_day"] == pytest.approx(10, rel=1e-2)
+        assert f["days_to_full"] == pytest.approx(100, abs=0.5)
+        assert f["days_to_min"] == pytest.approx(90, abs=0.5)
 
     def test_survives_facade_errors(self):
         web, facade = _make_web_with_facade()
@@ -2353,6 +2640,12 @@ class TestHabitatSessionHandlers:
 # ---------------------------------------------------------------------------
 
 class TestComposeHandlers:
+    @pytest.fixture(autouse=True)
+    def _own_jobs_file(self, tmp_path, monkeypatch):
+        # The worker loads its saved history from compose.JOBS_FILE; on a
+        # controller that's the real render history, so keep tests off it.
+        monkeypatch.setattr(compose, "JOBS_FILE", str(tmp_path / "compose_jobs.json"))
+
     def test_get_compose_jobs_empty_before_first_use(self):
         web, _ = _make_web_with_facade()
         client = _connected_client(web)
@@ -2427,6 +2720,117 @@ class TestEphysHandlers:
             resp = web.app.test_client().post(
                 "/api/ephys/upload?session=bad%20name", data={})
         assert resp.status_code == 400
+
+    @staticmethod
+    def _upload(share):
+        from src.controller.tests.test_ephys_accel import make_recording
+        ephys = os.path.join(share, "sess", "_ephys")
+        make_recording(ephys, "exp1/recording1", 1_000_000, [(0, 0)] * 3)
+        return ephys
+
+    def test_get_ephys_info_lists_recordings_and_results(self):
+        with tempfile.TemporaryDirectory() as share:
+            ephys = self._upload(share)
+            os.makedirs(os.path.join(ephys, "accel", "A1"))
+            with open(os.path.join(ephys, "accel", "A1", "summary.json"), "w") as f:
+                json.dump({"port": "A1", "aligned": False}, f)
+            web, _ = _make_web_with_facade(**{"export.mount_path": share})
+            client = _connected_client(web)
+            client.emit("get_ephys_info", {"session_name": "sess"})
+            info = _last(client.get_received(), "ephys_info")
+        assert info["uploaded"] is True
+        assert [r["rel"] for r in info["recordings"]] == ["exp1/recording1"]
+        assert info["recordings"][0]["aux_ports"] == ["A1"]
+        # no TTL log in this session, but a single recording is accepted
+        assert info["matched"]["rel"] == "exp1/recording1"
+        assert info["accel"]["A1"]["port"] == "A1"
+        assert info["accel"]["A1"]["processed_at"] > 0      # for the job list
+
+    def test_get_ephys_info_reports_when_the_model_was_fitted(self):
+        with tempfile.TemporaryDirectory() as share:
+            ephys = self._upload(share)
+            with open(os.path.join(ephys, "model.json"), "w") as f:
+                json.dump({"r2": 1.0, "residual_max_ms": 0.2, "edges_used": 40}, f)
+            web, _ = _make_web_with_facade(**{"export.mount_path": share})
+            client = _connected_client(web)
+            client.emit("get_ephys_info", {"session_name": "sess"})
+            info = _last(client.get_received(), "ephys_info")
+        assert info["model"]["residual_max_ms"] == 0.2
+        assert info["model"]["fitted_at"] > 0
+
+    def test_get_ephys_info_without_upload(self):
+        with tempfile.TemporaryDirectory() as share:
+            web, _ = _make_web_with_facade(**{"export.mount_path": share})
+            client = _connected_client(web)
+            client.emit("get_ephys_info", {"session_name": "sess"})
+            info = _last(client.get_received(), "ephys_info")
+        assert info["uploaded"] is False and info["recordings"] == []
+
+    def test_run_ephys_accel_requires_login(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        client.emit("run_ephys_accel", {"session_name": "sess"})
+        assert client.get_received()[0]["name"] == "session_error"
+
+    def _run_accel(self, share, tmpdir, params):
+        """Emit run_ephys_accel with the job thread run inline and the
+        subprocess faked; returns (updates, the command it would run)."""
+        web, _ = _make_web_with_facade(**{"export.mount_path": share})
+        client = _connected_client(web)
+        _login(web, client, tmpdir)
+        done = MagicMock(returncode=0, stderr="",
+                         stdout=json.dumps({"ok": True, "aligned": False,
+                                            "calibration": "auto"}))
+
+        class _Inline:
+            def __init__(self, target, **_kw):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with patch("src.controller.web.subprocess.run", return_value=done) as run, \
+             patch("src.controller.web.threading.Thread", _Inline):
+            client.emit("run_ephys_accel", {"session_name": "sess", **params})
+            rec = client.get_received()
+        updates = [r["args"][0] for r in rec if r["name"] == "ephys_accel_update"]
+        return updates, (run.call_args[0][0] if run.called else None)
+
+    def test_run_ephys_accel_runs_the_module(self):
+        with tempfile.TemporaryDirectory() as share, \
+             tempfile.TemporaryDirectory() as tmpdir:
+            self._upload(share)
+            updates, cmd = self._run_accel(
+                share, tmpdir, {"recording": "exp1/recording1", "port": "A1"})
+        assert cmd[1:3] == ["-m", "src.controller.ephys_accel"]
+        assert cmd[cmd.index("--recording") + 1] == "exp1/recording1"
+        assert cmd[cmd.index("--port") + 1] == "A1"
+        assert [u["state"] for u in updates] == ["running", "done"]
+        assert "ephys time only" in updates[-1]["stage"]
+
+    def test_run_ephys_accel_rejects_unknown_recording_and_bad_port(self):
+        with tempfile.TemporaryDirectory() as share, \
+             tempfile.TemporaryDirectory() as tmpdir:
+            self._upload(share)
+            u1, cmd1 = self._run_accel(share, tmpdir, {"recording": "../etc"})
+            u2, cmd2 = self._run_accel(share, tmpdir, {"port": "A1; rm"})
+        assert cmd1 is None and u1[-1]["error"] == "unknown recording"
+        assert cmd2 is None and u2[-1]["error"] == "invalid port"
+
+    def test_get_ephys_accel_plot(self):
+        with tempfile.TemporaryDirectory() as share:
+            d = os.path.join(share, "sess", "_ephys", "accel", "A1")
+            os.makedirs(d)
+            with open(os.path.join(d, "plot.json"), "w") as f:
+                json.dump({"t_s": [0.0], "series": {}}, f)
+            web, _ = _make_web_with_facade(**{"export.mount_path": share})
+            client = _connected_client(web)
+            client.emit("get_ephys_accel_plot", {"session_name": "sess", "port": "A1"})
+            ok = _last(client.get_received(), "ephys_accel_plot")
+            client.emit("get_ephys_accel_plot", {"session_name": "sess", "port": "../x"})
+            bad = _last(client.get_received(), "ephys_accel_plot")
+        assert ok["plot"]["t_s"] == [0.0]
+        assert bad["error"] == "invalid request"
 
 
 class TestSessionDiagnosticsHandler:
@@ -2582,7 +2986,7 @@ class TestKnownStatusTypesDontReachVariantFallback:
 class TestMultiSessionDownload:
     """GET /api/sessions/zip?names=... and the get_sessions_size event,
     behind the session list's tick-to-download
-    (plans/field-install-feedback-2026-10.md, item 7)."""
+    (docs/CHANGELOG.md, "Session list grouped by day")."""
 
     def _share(self, tmpdir):
         for name, files in {
@@ -2670,6 +3074,30 @@ class TestCropStatusForwarding:
         assert "config" not in payload and "hunter2" not in json.dumps(payload)
         assert payload["width"] == 1088 and payload["module_id"] == "camera_ab12"
 
+    def test_sync_selftest_state_and_result_reach_the_browser(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("microphone_ab12", {
+            "type": "cmd_ack", "command": "sync_selftest", "result": "error",
+            "message": "not while recording -- use sync_pulses"})
+        web.handle_module_status("microphone_ab12", {
+            "type": "sync_selftest_result", "status": "ok",
+            "microphones": {"A1": {"median_ms": 0.1}}})
+        got = {e["name"]: e["args"][0] for e in client.get_received()}
+        assert got["sync_selftest_state"]["result"] == "error"
+        assert got["sync_selftest_state"]["module_id"] == "microphone_ab12"
+        assert got["sync_selftest_result"]["microphones"]["A1"]["median_ms"] == 0.1
+
+    def test_module_config_updated_is_never_forwarded(self):
+        """sync_selftest's stored offsets arrive with the whole config."""
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("microphone_ab12", {
+            "type": "module_config_updated", "reason": "sync_selftest",
+            "config": {"export": {"share_password": "hunter2"}},
+        })
+        assert "hunter2" not in json.dumps(client.get_received())
+
     def test_crop_editing_status_is_forwarded(self):
         web, _ = _make_web_with_facade()
         client = _connected_client(web)
@@ -2677,3 +3105,223 @@ class TestCropStatusForwarding:
             "type": "crop_editing", "enabled": True, "fov": [4056, 3040]})
         events = [e for e in client.get_received() if e["name"] == "module_status"]
         assert events and events[0]["args"][0]["fov"] == [4056, 3040]
+
+
+class TestModuleTypeChange:
+    def test_list_module_types_skips_template(self, tmp_path):
+        from src.controller.web import list_module_types
+        for t, conf in (("rfid", 'NAME="RFID"\nDESCRIPTION="Trovan"\n'),
+                        ("template", 'NAME="T"\n'), ("nodir", None)):
+            (tmp_path / t).mkdir()
+            if conf:
+                (tmp_path / t / "variant.conf").write_text(conf)
+        assert list_module_types(str(tmp_path)) == [
+            {"type": "rfid", "name": "RFID", "description": "Trovan"}]
+
+    def test_get_module_types_answers_the_caller(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        client.emit("get_module_types")
+        events = [e for e in client.get_received() if e["name"] == "module_types"]
+        types = {t["type"] for t in events[0]["args"][0]["types"]}
+        assert "rfid" in types and "camera" in types and "template" not in types
+
+    def test_old_id_forgotten_when_new_one_reports(self):
+        web, facade = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("camera_2904", {
+            "type": "cmd_ack", "command": "change_module_type", "result": "success",
+            "output": "Reconfiguring", "new_type": "rfid", "new_module_id": "rfid_2904"})
+        facade.forget_module.assert_not_called()          # old row stays for now
+        web.handle_module_status("rfid_2904", {"type": "heartbeat"})
+        facade.forget_module.assert_called_once_with("camera_2904")
+        stages = [e["args"][0]["stage"] for e in client.get_received()
+                  if e["name"] == "module_type_change_result"]
+        assert stages == ["success", "done"]
+
+    def test_hardware_scan_is_relayed_once_finished(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("apa_arduino_2904", {
+            "type": "cmd_ack", "command": "scan_hardware", "result": "started"})
+        web.handle_module_status("apa_arduino_2904", {
+            "type": "cmd_ack", "command": "scan_hardware", "result": "success",
+            "items": [{"label": "Arduino/ACM", "value": "ttyACM0", "present": True}],
+            "suggested": ["apa_arduino"], "current_type": "apa_arduino"})
+        scans = [e["args"][0] for e in client.get_received()
+                 if e["name"] == "module_hardware_scan"]
+        assert len(scans) == 1
+        assert scans[0]["ok"] and scans[0]["suggested"] == ["apa_arduino"]
+        assert scans[0]["module_id"] == "apa_arduino_2904"
+
+    def test_failed_change_keeps_the_module(self):
+        web, facade = _make_web_with_facade()
+        web.handle_module_status("camera_2904", {
+            "type": "cmd_ack", "command": "change_module_type", "result": "error",
+            "output": "nothing changed", "new_module_id": "rfid_2904"})
+        web.handle_module_status("rfid_2904", {"type": "heartbeat"})
+        facade.forget_module.assert_not_called()
+
+
+class TestAudioLevels:
+    def test_audio_levels_reach_socketio_not_sse(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        q = web._event_subscribe()
+        assert web.handle_module_status("microphone_ab12", {
+            "type": "audio_levels", "timestamp": 2.0,
+            "levels": [{"serial": "24E1", "label": "B3", "level_db": -52.0,
+                        "peak_db": -40.0, "clip_pct": 0.0, "clipping": False}]})
+        events = [e for e in client.get_received() if e["name"] == "audio_levels"]
+        payload = events[0]["args"][0]
+        assert payload["module_id"] == "microphone_ab12"
+        assert payload["levels"][0]["label"] == "B3"
+        assert q.empty()
+
+
+class TestRfidStatus:
+    """RFID reads/visits fanned out live (Socket.IO + SSE), the rfid_db
+    settings push on save, and the Test connection relay."""
+
+    def test_rfid_read_reaches_socketio_and_sse(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        q = web._event_subscribe()
+        web.handle_module_status("rfid_ab12", {
+            "type": "rfid_read", "unit_address": 45,
+            "transponder_id": "000807DC1F", "transponder_type": "Trovan Unique",
+            "packet_ts": 1.5, "total_reads": 7})
+        events = [e for e in client.get_received() if e["name"] == "rfid_read"]
+        assert events[0]["args"][0]["module_id"] == "rfid_ab12"
+        assert events[0]["args"][0]["transponder_id"] == "000807DC1F"
+        sse = q.get_nowait()
+        assert sse["type"] == "rfid_read" and sse["unit_address"] == 45
+
+    def test_rfid_exit_forwarded(self):
+        web, _ = _make_web_with_facade()
+        q = web._event_subscribe()
+        web.handle_module_status("rfid_ab12", {
+            "type": "rfid_exit", "transponder_id": "AB", "duration_s": 3.2})
+        assert q.get_nowait()["duration_s"] == 3.2
+
+    def test_rfid_db_test_ack_emitted(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("rfid_ab12", {
+            "type": "cmd_ack", "command": "rfid_db_test", "result": "error",
+            "ok": False, "message": "refused"})
+        events = [e for e in client.get_received()
+                  if e["name"] == "rfid_db_test_result"]
+        assert events[0]["args"][0] == {
+            "module_id": "rfid_ab12", "ok": False, "message": "refused",
+            "status": None}
+
+    def test_save_pushes_rfid_db_only_when_changed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            facade.get_config.return_value = {"rfid_db": {"host": "old"}}
+            facade.push_rfid_db_settings_to_all.return_value = {
+                "sent": ["rfid_ab12"], "total": 1}
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+
+            client.emit("save_controller_config",
+                        {"config": {"rfid_db": {"host": "old"}}})
+            facade.push_rfid_db_settings_to_all.assert_not_called()
+
+            client.emit("save_controller_config",
+                        {"config": {"rfid_db": {"host": "new"}}})
+            facade.push_rfid_db_settings_to_all.assert_called_once()
+
+    def test_test_rfid_db_requires_login_and_reports_bad_module(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            client = _connected_client(web)
+            client.emit("test_rfid_db", {"module_id": "rfid_ab12"})
+            facade.test_rfid_db.assert_not_called()
+
+            _login(web, client, tmpdir)
+            facade.test_rfid_db.return_value = False
+            client.emit("test_rfid_db", {"module_id": "cam1"})
+            events = [e for e in client.get_received()
+                      if e["name"] == "rfid_db_test_result"]
+            assert events[0]["args"][0]["ok"] is False
+
+
+class TestReleaseDhcpLease:
+    def test_guest_is_refused_without_calling_facade(self):
+        web, facade = _make_web_with_facade()
+        client = _connected_client(web)
+        client.emit("release_dhcp_lease", {"ip": "10.0.0.160", "mac": "aa:bb:cc:dd:ee:ff"})
+        rec = client.get_received()
+        assert rec[0]["name"] == "release_dhcp_lease_result"
+        assert rec[0]["args"][0]["ok"] is False
+        facade.release_dhcp_lease.assert_not_called()
+
+    def test_admin_refusal_message_reaches_client(self):
+        from src.controller.network_overview import LeaseReleaseError
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            facade.release_dhcp_lease.side_effect = LeaseReleaseError("answers ping")
+            client.emit("release_dhcp_lease", {"ip": "10.0.0.160", "mac": "aa"})
+            rec = client.get_received()
+        result = next(r for r in rec if r["name"] == "release_dhcp_lease_result")["args"][0]
+        assert result == {"ok": False, "ip": "10.0.0.160", "mac": "aa",
+                          "detail": "answers ping"}
+
+
+class TestDmxLighting:
+    """dmx_lighting: config stays editable while it records (the schedule
+    runs the animals' day), and its state reaches the frontend."""
+
+    def test_config_save_allowed_while_lighting_records(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            facade.is_module_recording.return_value = True
+            facade.get_modules.return_value = {
+                "dmx_lighting_ab12": {"type": "dmx_lighting"}}
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            cfg = {"dmx_lighting": {"schedule": {"lights_on": "06:30"}}}
+            client.emit("save_module_config", {"id": "dmx_lighting_ab12", "config": cfg})
+            facade.send_command.assert_called_once_with(
+                "dmx_lighting_ab12", "set_config", cfg)
+
+    def test_other_recording_modules_still_locked(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            facade.is_module_recording.return_value = True
+            facade.get_modules.return_value = {"camera_a": {"type": "camera"}}
+            client = _connected_client(web)
+            _login(web, client, tmpdir)
+            client.emit("save_module_config", {"id": "camera_a", "config": {}})
+            facade.send_command.assert_not_called()
+            assert client.get_received()[-1]["name"] == "module_config_error"
+
+    def test_type_falls_back_to_the_id(self):
+        web, facade = _make_web_with_facade()
+        facade.is_module_recording.return_value = True
+        facade.get_modules.return_value = {}
+        assert web._config_locked_module_ids(
+            ["dmx_lighting_ab12", "camera_cd34"]) == ["camera_cd34"]
+
+    def test_pushed_state_relayed(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("dmx_lighting_ab12", {
+            "type": "lighting_state", "state": {"mode": "sunrise"}})
+        ev = [e for e in client.get_received() if e["name"] == "lighting_state"]
+        assert ev[0]["args"][0] == {"module_id": "dmx_lighting_ab12",
+                                    "state": {"mode": "sunrise"}}
+
+    def test_command_reply_relayed(self):
+        web, _ = _make_web_with_facade()
+        client = _connected_client(web)
+        web.handle_module_status("dmx_lighting_ab12", {
+            "type": "cmd_ack", "command": "set_override", "result": "error",
+            "error": "unknown compartment(s): Z9", "state": {"mode": "day"}})
+        ev = [e for e in client.get_received() if e["name"] == "lighting_state"]
+        assert ev[0]["args"][0]["error"] == "unknown compartment(s): Z9"
+        assert ev[0]["args"][0]["command"] == "set_override"

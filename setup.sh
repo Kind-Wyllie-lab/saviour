@@ -8,7 +8,38 @@ echo " Installing to /usr/local/src/saviour"
 echo "======================================="
 
 set -Eeuo pipefail # If any function throws an error (doesn't return 0), exit immediately.
-trap 'rc=$?; echo "switch_role.sh failed with exit code $rc at line $LINENO"' ERR
+trap 'rc=$?; echo "setup.sh failed with exit code $rc at line $LINENO"' ERR
+
+# setup.sh downloads from all three of these (apt packages, pip packages,
+# the AudioMoth tool's source). Check before changing anything, so an
+# offline Pi gets one clear message instead of an apt error part-way through
+# (issue #77). Any HTTP reply counts as reachable. SAVIOUR_SKIP_NET_CHECK=1
+# skips it (e.g. behind a local apt/pip mirror).
+check_internet() {
+    if [[ "${SAVIOUR_SKIP_NET_CHECK:-0}" == "1" ]]; then
+        echo "[SKIP] Internet check (SAVIOUR_SKIP_NET_CHECK=1)"
+        return 0
+    fi
+    echo "Checking internet access..."
+    local host unreachable=()
+    for host in deb.debian.org pypi.org github.com; do
+        if command -v curl > /dev/null; then
+            curl -sI --max-time 10 -o /dev/null "https://${host}" || unreachable+=("$host")
+        else
+            getent hosts "$host" > /dev/null || unreachable+=("$host")
+        fi
+    done
+    if (( ${#unreachable[@]} > 0 )); then
+        echo ""
+        echo "No internet connection detected (can't reach: ${unreachable[*]})."
+        echo "setup.sh needs internet access to install packages."
+        echo "Please reconnect (e.g. Wi-Fi or a network with internet) and rerun setup.sh."
+        echo "Nothing has been changed."
+        exit 1
+    fi
+    echo "[OK] Internet reachable"
+}
+check_internet
 
 echo "Updating package lists..."
 sudo apt-get update -y
@@ -69,6 +100,8 @@ SYSTEM_PACKAGES=(
     cifs-utils
     # DHCP server dependency
     dnsmasq
+    # dhcp_release: System -> Network tab's "Release lease"
+    dnsmasq-utils
     # mDNS
     avahi-daemon
     iptables-persistent
@@ -354,6 +387,9 @@ install_audiomoth_usb_cmd
 # Install saviour-config as a system-wide command
 sudo ln -sf "$TARGET_DIR/saviour-config" /usr/local/bin/saviour-config
 sudo chmod +x "$TARGET_DIR/saviour-config"
+# ...and saviour-status (read-only overview of the device and its network)
+sudo ln -sf "$TARGET_DIR/saviour-status" /usr/local/bin/saviour-status
+sudo chmod +x "$TARGET_DIR/saviour-status"
 install_provision_service
 
 echo ""

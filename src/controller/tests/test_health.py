@@ -798,3 +798,115 @@ class TestSupervisedThreadAlerts:
             health._check_supervised_threads()
         assert facade.send_alert.call_args.kwargs["key"].startswith(
             "thread_crash_loop_controller_")
+
+
+# ---------------------------------------------------------------------------
+# RFID long-term DB sync backlog
+# ---------------------------------------------------------------------------
+
+class TestRfidDbSyncAlerts:
+    def _with(self, health, status="online", **db):
+        rfid_db = {"state": "error", "backlog": 120, "host": "db",
+                   "database": "habitat_rfid", "last_error": "refused"}
+        rfid_db.update(db)
+        health.module_health["rfid_ab12"] = {"status": status, "rfid_db": rfid_db}
+
+    def test_fresh_backlog_is_quiet(self):
+        health, facade = _make_health()
+        self._with(health, state="ok", oldest_unsynced_age_s=4.0)
+        health._check_rfid_db_sync()
+        facade.send_alert.assert_not_called()
+
+    def test_warns_once_then_escalates_once(self):
+        health, facade = _make_health()
+        self._with(health, oldest_unsynced_age_s=6 * 60)
+        health._check_rfid_db_sync()
+        health._check_rfid_db_sync()
+        assert facade.send_alert.call_count == 1
+        assert facade.send_alert.call_args.kwargs["severity"] == "warning"
+        assert "refused" in facade.send_alert.call_args.kwargs["message"]
+
+        self._with(health, oldest_unsynced_age_s=2 * 3600)
+        health._check_rfid_db_sync()
+        health._check_rfid_db_sync()
+        assert facade.send_alert.call_count == 2
+        assert facade.send_alert.call_args.kwargs["severity"] == "error"
+
+    def test_re_alerts_after_catching_up(self):
+        health, facade = _make_health()
+        self._with(health, oldest_unsynced_age_s=600)
+        health._check_rfid_db_sync()
+        self._with(health, state="ok", oldest_unsynced_age_s=None, backlog=0)
+        health._check_rfid_db_sync()
+        self._with(health, oldest_unsynced_age_s=600)
+        health._check_rfid_db_sync()
+        assert facade.send_alert.call_count == 2
+
+    def test_not_configured_offline_and_non_rfid_are_ignored(self):
+        health, facade = _make_health()
+        self._with(health, state="not_configured", oldest_unsynced_age_s=9999)
+        health._check_rfid_db_sync()
+        self._with(health, status="offline", oldest_unsynced_age_s=9999)
+        health._check_rfid_db_sync()
+        health.module_health["cam1"] = {"status": "online", "rfid_db": None}
+        health._check_rfid_db_sync()
+        facade.send_alert.assert_not_called()
+
+    def test_store_error_is_an_error(self):
+        health, facade = _make_health()
+        self._with(health, state="store_error", oldest_unsynced_age_s=None,
+                   last_error="PermissionError")
+        health._check_rfid_db_sync()
+        kwargs = facade.send_alert.call_args.kwargs
+        assert kwargs["severity"] == "error"
+        assert "PermissionError" in kwargs["message"]
+
+
+# ---------------------------------------------------------------------------
+# DMX lighting: lights not under control
+# ---------------------------------------------------------------------------
+
+class TestLightingAlerts:
+    def _with(self, health, status="online", **lighting):
+        lt = {"mode": "day", "fault": None, "config_error": None,
+              "clock": {"trusted": True, "waiting_s": None}}
+        lt.update(lighting)
+        health.module_health["dmx_lighting_ab12"] = {"status": status, "lighting": lt}
+
+    def test_healthy_is_quiet(self):
+        health, facade = _make_health()
+        self._with(health)
+        health._check_lighting()
+        facade.send_alert.assert_not_called()
+
+    def test_fault_alerts_once_and_again_after_recovery(self):
+        health, facade = _make_health()
+        self._with(health, fault="DMX widget disconnected (write failed)")
+        health._check_lighting()
+        health._check_lighting()
+        assert facade.send_alert.call_count == 1
+        kw = facade.send_alert.call_args.kwargs
+        assert kw["severity"] == "error" and "write failed" in kw["message"]
+        self._with(health)
+        health._check_lighting()
+        self._with(health, fault="No Enttec DMX USB Pro found")
+        health._check_lighting()
+        assert facade.send_alert.call_count == 2
+
+    def test_clock_wait_warns_after_ten_minutes(self):
+        health, facade = _make_health()
+        self._with(health, clock={"trusted": False, "waiting_s": 120})
+        health._check_lighting()
+        facade.send_alert.assert_not_called()
+        self._with(health, clock={"trusted": False, "waiting_s": 700})
+        health._check_lighting()
+        assert facade.send_alert.call_args.kwargs["severity"] == "warning"
+
+    def test_config_error_and_offline(self):
+        health, facade = _make_health()
+        self._with(health, status="offline", fault="x")
+        health._check_lighting()
+        facade.send_alert.assert_not_called()
+        self._with(health, config_error="Channel bits must be 8 or 16")
+        health._check_lighting()
+        assert "not applied" in facade.send_alert.call_args.kwargs["message"]

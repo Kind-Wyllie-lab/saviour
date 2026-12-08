@@ -126,13 +126,23 @@
   background: rgba(128, 128, 128, 0.25);
 }
 
-.mjpeg-stream-video img {
+.mjpeg-stream-video .stream-image {
   width: 100%;
   height: 100%;
   object-fit: contain;
   cursor: pointer;
 }
 
-.mjpeg-stream-video img:hover {
+.mjpeg-stream-video .stream-image:hover {
   opacity: 0.93;
+}
+
+/* "Save frame" sits right-aligned with the other header controls. */
+.mjpeg-stream-header .snapshot-button {
+  margin-left: auto;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.mjpeg-stream-header .snapshot-button + .mjpeg-restart-button {
+  margin-left: 0;
 }

@@ -6,6 +6,7 @@
 // export either components or plain values, not both.
 
 import socket from "/src/socket";
+import { formatUtcTime, parseStamp, utcDateKey } from "/src/basic/utils/time";
 
 export const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -70,20 +71,69 @@ export async function triggerDownload(url, filename) {
 }
 
 export function formatFaultTime(error_time) {
-  if (!error_time) return null;
-  const m = error_time.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
-  return m ? `${m[4]}:${m[5]}` : null;
+  if (!error_time || !parseStamp(error_time)) return null;
+  return formatUtcTime(error_time, { utc: true });
 }
 
 export function formatEpochTime(epochSeconds) {
   if (!epochSeconds) return null;
-  return new Date(epochSeconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return formatUtcTime(epochSeconds, { seconds: true, utc: true });
 }
 
 export function levelClass(line) {
   const m = line.match(/\[(\w+)\s*\]/);
   if (!m) return "";
   return `fault-alert-log-line--${m[1].toLowerCase()}`;
+}
+
+/** "under a minute left", "about 4 min left", "about 1 h 20 min left". */
+export function formatEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  if (seconds < 60) return "under a minute left";
+  const mins = Math.ceil(seconds / 60);
+  if (mins < 90) return `about ${mins} min left`;
+  const h = Math.floor(mins / 60);
+  return `about ${h} h ${mins - h * 60} min left`;
+}
+
+/** Download URL + file name for a finished render (`output_rel` is
+ *  "<session>/<date>/<file>"; the route wants it relative to the session). */
+export function composeJobDownload(job) {
+  const [session, ...rel] = job.output_rel.split("/");
+  return {
+    url: `/api/sessions/${encodeURIComponent(session)}/download/${rel
+      .map(encodeURIComponent).join("/")}`,
+    name: rel[rel.length - 1],
+  };
+}
+
+/** "2 cameras · grid · 15 fps · audio panel" for a render's settings. */
+export function composeJobSummary(job) {
+  const spec = job.spec || {};
+  const doc = spec.layout_doc;
+  if (doc) {
+    const tiles = doc.tiles || [];
+    const cams = new Set(tiles.filter((t) => t.kind === "camera").map((t) => t.source)).size;
+    const specs = tiles.filter((t) => t.kind === "spectrogram").length;
+    const tracks = doc.audio_tracks?.length || 0;
+    return [
+      `${cams} camera${cams !== 1 ? "s" : ""}`,
+      specs ? `${specs} spectrogram${specs !== 1 ? "s" : ""}` : null,
+      tracks ? `${tracks} audio track${tracks !== 1 ? "s" : ""}` : null,
+      doc.canvas ? `${doc.canvas.width}×${doc.canvas.height}` : null,
+      spec.fps ? `${spec.fps} fps` : null,
+      spec.date_dir || null,
+    ].filter(Boolean).join(" · ");
+  }
+  const n = spec.streams?.length;
+  const parts = [
+    n ? `${n} camera${n !== 1 ? "s" : ""}` : "all cameras",
+    spec.layout && spec.layout !== "auto" ? spec.layout : null,
+    spec.fps ? `${spec.fps} fps` : null,
+    spec.audio?.mode && spec.audio.mode !== "none" ? `audio ${spec.audio.mode}` : null,
+    spec.date_dir || null,
+  ];
+  return parts.filter(Boolean).join(" · ");
 }
 
 export function formatBytes(bytes) {
@@ -159,26 +209,24 @@ export function formatRecordingMode(session) {
 export const UPCOMING_GROUP = "upcoming";
 export const UNDATED_GROUP = "undated";
 
+// Sessions are grouped by UTC day, like every time SAVIOUR shows.
 export function localDateKey(date = new Date()) {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+  return utcDateKey(date);
 }
 
 export function sessionDateKey(session) {
   if (session.state === "pending" || session.state === "scheduled") return UPCOMING_GROUP;
-  const m = (session.start_time || "").match(/^(\d{4})(\d{2})(\d{2})/);
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : UNDATED_GROUP;
+  return utcDateKey(session.start_time) || UNDATED_GROUP;
 }
 
 export function dateGroupLabel(key, today = localDateKey()) {
   if (key === UPCOMING_GROUP) return "Upcoming";
   if (key === UNDATED_GROUP) return "Undated";
-  const d = new Date(`${key}T12:00:00`);
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
+  const d = new Date(`${key}T12:00:00Z`);
+  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86400000);
   if (key === today) return `Today · ${key}`;
-  if (key === localDateKey(yesterday)) return `Yesterday · ${key}`;
-  return `${d.toLocaleDateString([], { weekday: "short" })} · ${key}`;
+  if (key === utcDateKey(yesterday)) return `Yesterday · ${key}`;
+  return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()]} · ${key}`;
 }
 
 // [{ key, sessions }] -- Upcoming first, then days newest-first, Undated

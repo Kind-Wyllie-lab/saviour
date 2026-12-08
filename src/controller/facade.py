@@ -9,8 +9,11 @@ Created: 20/01/2026
 """
 
 import logging
+import threading
 import time
 from dataclasses import asdict
+
+from src.controller.modules import ConfigSyncStatus
 
 
 class ControllerFacade:
@@ -18,6 +21,12 @@ class ControllerFacade:
         self.logger = logging.getLogger(__name__)
         self.logger.info("Instantiating ControllerAPI...")
         self.controller = controller
+        # FrameSync transmitter this controller elected (sticky; see
+        # reconcile_framesync), and the clients last logged as waiting on it.
+        self._framesync_transmitter: str | None = None
+        self._framesync_waiting: list[str] = []
+        self._framesync_retry: threading.Timer | None = None
+        self._started_mono = time.monotonic()
 
 
     """Getter Methods"""
@@ -39,6 +48,80 @@ class ControllerFacade:
 
     def get_health_summary(self) -> dict:
         return self.controller.health.get_health_summary()
+
+
+    def get_rig_check(self, conditions=()) -> dict:
+        """Expected-vs-present hardware for this rig (rig_check.py), judged
+        for a session with these conditions (e.g. ``{"ephys"}``)."""
+        monitor = getattr(self.controller, "rig_monitor", None)
+        return monitor.for_session(conditions) if monitor else {
+            "level": "ok", "ok": True, "pending": False, "items": [],
+            "summary": "No expected hardware set"}
+
+    def get_sync_wiring(self, application: str | None = None) -> list[dict]:
+        """Ephys / neurologger sync modules (only those set to `application`
+        when given), their lines and whether each was confirmed on the
+        acquisition system (ttl_lines.py)."""
+        from src.controller.ttl_lines import sync_wiring
+        store = getattr(self.controller, "ttl_lines", None)
+        if store is None:
+            return []
+        wiring = sync_wiring(store.status(self.get_modules()))
+        return [w for w in wiring if application is None or w["application"] == application]
+
+    def record_ttl_alignment(self, module_id: str, session: str,
+                             gpio: int | None, result: dict) -> None:
+        store = getattr(self.controller, "ttl_lines", None)
+        if store is not None:
+            store.record_alignment(module_id, session, gpio, result)
+
+    def broadcast_ttl_lines(self) -> None:
+        store = getattr(self.controller, "ttl_lines", None)
+        if store is None:
+            return
+        from src.shared import ttl_application
+        self.controller.web.socketio.emit("ttl_lines", {
+            "modules": store.status(self.get_modules()),
+            "confirm_max_age_days": ttl_application.CONFIRM_MAX_AGE_DAYS})
+
+    def restart_rig_grace(self) -> None:
+        """Every module is about to restart (fleet update): read the rig
+        check as pending, not short, while they come back."""
+        monitor = getattr(self.controller, "rig_monitor", None)
+        if monitor:
+            monitor.restart_grace()
+
+    def refresh_rig_check(self) -> dict | None:
+        """Re-evaluate the rig check now (pushing `rig_check` if it changed),
+        e.g. straight after `rig.expected` was edited."""
+        monitor = getattr(self.controller, "rig_monitor", None)
+        return monitor.tick() if monitor else None
+
+    def add_rig_expected_item(self, item: object) -> dict:
+        """Append one item to ``rig.expected`` (Quick setup's "Add expected
+        item"). Validated by rig_check.normalise_entry (RigProfileError on a
+        bad one). With no ``rig.expected`` set yet, the list the rig check is
+        using now (legacy counts) is kept and the item added to it."""
+        from src.controller.rig_check import load_profile, normalise_entry
+        entry = normalise_entry(item)
+        config = self.get_config() or {}
+        rig = config.get("rig") if isinstance(config.get("rig"), dict) else {}
+        current = rig.get("expected")
+        if not isinstance(current, list):
+            current = load_profile(config)["expected"]
+        self.set_config({"rig": {"expected": [*current, entry]}})
+        self.refresh_rig_check()
+        return entry
+
+    def get_quick_setup(self) -> dict | None:
+        """The last Quick setup run (quick_setup.py), or None."""
+        store = getattr(self.controller, "quick_setup", None)
+        return store.last_run() if store is not None else None
+
+    def get_rig_defaults(self) -> dict:
+        """The variant's shipped ``rig`` section (for "reset to defaults")."""
+        return dict(getattr(self.controller.config, "variant_defaults", {})
+                    .get("rig") or {})
 
 
     def get_module_config(self, module_id: str) -> dict:
@@ -65,7 +148,10 @@ class ControllerFacade:
 
 
     def get_uptime(self) -> int:
-        return round(time.time() - self.controller.start_time, 0)
+        # Monotonic, not time.time(): a clock step (NTP at boot, phc2sys)
+        # would inflate uptime or make it drop, and deploy_staging.sh reads
+        # a drop in uptime_s as "the controller restarted".
+        return round(time.monotonic() - self.controller.start_monotonic, 0)
 
 
     def get_ptp_sync(self) -> int:
@@ -75,6 +161,134 @@ class ControllerFacade:
 
     def export_ptp_history_csv(self, hours: float | None = 24.0):
         return self.controller.health.export_ptp_history_csv(hours)
+
+    def _share_info(self) -> dict:
+        """Where exports go: a separate NAS (export.share_ip) or this controller."""
+        cfg = self.controller.config
+        nas_ip = cfg.get("export.share_ip", "")
+        if nas_ip:
+            return {"kind": "nas", "ip": nas_ip,
+                    "path": cfg.get("export.share_path", "")}
+        return {"kind": "controller", "ip": self.controller.network.ip,
+                "path": cfg.get("samba.share_name", "controller_share")}
+
+    def network_ping_targets(self) -> set:
+        """PingMonitor's target list, re-read every round: every leased, ARP-
+        visible or registered address on the rig network, plus the NAS."""
+        from src.controller import network_overview as no
+
+        system = no.read_system()
+        controller_ip, network = no.rig_network(
+            system["interfaces"], system["rig_iface"])
+        share = self._share_info()
+        return no.ping_targets(
+            system["leases"], system["neigh"],
+            (m.ip for m in list(self.controller.modules._modules.values())),
+            share["ip"] if share["kind"] == "nas" else None,
+            controller_ip, network)
+
+    def release_dhcp_lease(self, ip: str, mac: str) -> dict:
+        """Drop a stale DHCP lease (System -> Network tab). Refuses for a
+        registered module, the export share, or a host that still answers;
+        see network_overview.release_lease. Raises LeaseReleaseError."""
+        from src.controller import network_overview as no
+        from src.controller.ping_monitor import ping_once
+
+        share = self._share_info()
+        protected = {m.ip for m in list(self.controller.modules._modules.values())
+                     if m.ip}
+        if share.get("ip"):
+            protected.add(share["ip"])
+        result = no.release_lease(
+            ip, mac, system=no.read_system(), protected_ips=protected,
+            pinger=ping_once, reread=no.read_system)
+        self.logger.info(
+            f"DHCP lease release {ip} {result['mac']} ({result['hostname']}): "
+            f"{result['detail']}")
+        return result
+
+    def get_network_overview(self) -> dict:
+        """Read-only rig network snapshot for the System -> Network tab: every
+        DHCP lease / ARP neighbour / module / NAS on eth0, classified, with
+        ping RTT and module link counters. See network_overview.py."""
+        from src.controller import network_overview as no
+        from src.controller.firewall_status import firewall_status
+
+        controller = self.controller
+        modules = {
+            mid: {"name": m.name, "type": m.type, "ip": m.ip, "online": m.online,
+                  "status": str(getattr(m.status, "value", m.status)),
+                  "version": m.version}
+            # Module objects, not get_modules()' serialised dicts.
+            for mid, m in list(controller.modules._modules.items())
+        }
+        health = controller.health
+        try:
+            controller_link = controller.link_stats.sample()
+        except Exception:
+            controller_link = None
+        try:
+            firewall = firewall_status()
+        except Exception:
+            firewall = None
+        ping_monitor = getattr(controller, "ping_monitor", None)
+        return no.build_overview(
+            system=no.read_system(),
+            modules=modules,
+            module_health=health.get_module_health(),
+            module_history={mid: list(h) for mid, h
+                            in list(health.module_health_history.items())},
+            pings=ping_monitor.snapshot() if ping_monitor else {},
+            share={**self._share_info(),
+                   "health": getattr(controller.web, "_nas_health", None)},
+            controller_link=controller_link,
+            firewall=firewall,
+        )
+
+    def get_sync_overview(self, window_s=None) -> dict:
+        """Read-only fleet timing snapshot for the System -> Sync tab: module +
+        controller PTP (with downsampled history), camera FrameSync roles,
+        recent framesync verdicts. See sync_overview.py."""
+        from src.controller import sync_overview
+
+        controller = self.controller
+        modules = controller.modules
+        cameras = {}
+        for mid, state in self._camera_config_states().items():
+            module = modules._modules.get(mid)
+            cameras[mid] = {
+                "online": bool(module and module.online),
+                "recording": self.is_module_recording(mid),
+                "config_status": str(state.status),
+                "camera": (state.true_config or {}).get("camera", {}),
+                "target_camera": (state.target_config or {}).get("camera", {}),
+            }
+        health = controller.health
+        try:
+            controller_ptp = controller.ptp.get_status()
+            controller_buffer = controller.ptp.get_ptp_buffer()
+        except Exception as e:  # never let the PTP probe sink the whole view
+            self.logger.warning(f"get_sync_overview: controller PTP status failed: {e}")
+            controller_ptp, controller_buffer = None, []
+        rec_cfg = controller.config.get("recording", {}) or {}
+        return sync_overview.build_overview(
+            module_history={mid: list(h) for mid, h
+                            in list(health.module_health_history.items())},
+            module_health=health.get_module_health(),
+            controller_ptp=controller_ptp,
+            controller_buffer=controller_buffer,
+            cameras=cameras,
+            transmitter=self._framesync_transmitter,
+            waiting=self._framesync_waiting,
+            sessions=dict(controller.recording.get_recording_sessions()),
+            thresholds={
+                "ptp_start_gate_us": float(rec_cfg.get("ptp_start_gate_us", 50.0)),
+                "ptp_threshold_us": float(rec_cfg.get("ptp_threshold_us", 1000.0)),
+            },
+            live_lock=controller.recording.framesync_live.snapshot(),
+            window_s=window_s if window_s is not None
+            else sync_overview.DEFAULT_WINDOW_S,
+        )
 
 
     def get_recording_status(self) -> bool:
@@ -120,6 +334,14 @@ class ControllerFacade:
     def remove_module(self, module_id: str):
         self.controller._remove_module(module_id)
 
+    def forget_module(self, module_id: str) -> None:
+        """Drop a module from the list without telling it to shut down --
+        for an id that's gone for good (the module is reprovisioning as
+        another type). If it does come back under that id, discovery
+        re-adds it."""
+        self.controller.modules.remove_module(module_id)
+        self.controller.health.remove_module(module_id)
+
 
     def send_command(self, module_id: str, command: str, params: dict) -> None:
         self.controller.communication.send_command(module_id, command, params)
@@ -151,20 +373,51 @@ class ControllerFacade:
             # No managed session — send command directly as a fallback
             self.controller.communication.send_command(target, "stop_recording", {})
 
-    def check_ptp_sync(self, target: str) -> dict:
-        modules = list(self.get_modules_by_target(target).keys())
+    def check_ptp_sync(self, target: str, modules: list[str] | None = None) -> dict:
+        """PTP start gate for a target, or for an explicit module list."""
+        if modules is None:
+            modules = list(self.get_modules_by_target(target).keys())
         if not modules:
             return {"ok": True}
         return self.controller.recording._check_ptp_sync(modules)
 
-    def create_session(self, session_name: str, target: str, duration_minutes=None, researcher=None, raw_name=False, unattended=False) -> dict:
-        return self.controller.recording.create_session(session_name, target, duration_minutes, researcher, raw_name, unattended)
+    def create_session(self, session_name: str, target: str, duration_minutes=None, researcher=None, raw_name=False, unattended=False, protocol_name=None, ephys=False, external_sync=None) -> dict:
+        return self.controller.recording.create_session(session_name, target, duration_minutes, researcher, raw_name, unattended, protocol_name=protocol_name, ephys=ephys, external_sync=external_sync)
 
     def update_pending_session(self, session_name: str, new_session_name=None, duration_minutes=None) -> dict:
         return self.controller.recording.update_pending_session(session_name, new_session_name, duration_minutes)
 
-    def create_scheduled_session(self, session_name: str, target: str, start_time: str, end_time: str, days=None, researcher=None, raw_name=False) -> dict:
-        return self.controller.recording.create_scheduled_session(session_name, target, start_time, end_time, days, researcher, raw_name)
+    def create_scheduled_session(self, session_name: str, target: str, start_time: str, end_time: str, days=None, researcher=None, raw_name=False, protocol_name=None, ephys=False, external_sync=None) -> dict:
+        return self.controller.recording.create_scheduled_session(session_name, target, start_time, end_time, days, researcher, raw_name, protocol_name=protocol_name, ephys=ephys, external_sync=external_sync)
+
+    def get_protocol(self, name: str) -> dict | None:
+        """A library protocol by name (a copy), or None."""
+        library = getattr(self.controller, "protocol_library", None)
+        return library.get(name) if library is not None and name else None
+
+    def get_session_protocol(self, session_name: str) -> dict | None:
+        session = self.controller.recording.sessions.get(session_name)
+        return session.protocol if session is not None else None
+
+    def get_session_ephys(self, session_name: str) -> dict | None:
+        """``{"ephys": bool, "wiring": [...]}`` for session_metadata.json, or
+        None for an unknown session."""
+        session = self.controller.recording.sessions.get(session_name)
+        if session is None:
+            return None
+        return {"ephys": bool(session.ephys), "external_sync": session.external_sync,
+                "wiring": session.ephys_wiring}
+
+    def get_session_quick_setup(self, session_name: str) -> dict | None:
+        session = self.controller.recording.sessions.get(session_name)
+        return session.quick_setup if session is not None else None
+
+    def mark_ephys_uploaded(self, session_name: str) -> bool:
+        return self.controller.recording.mark_ephys_uploaded(session_name)
+
+    def get_session_rig_check(self, session_name: str) -> dict | None:
+        session = self.controller.recording.sessions.get(session_name)
+        return session.rig_check if session is not None else None
 
     def stop_session(self, session_name: str) -> None:
         return self.controller.recording.stop_session(session_name)
@@ -180,9 +433,11 @@ class ControllerFacade:
             session_name, since_ns, limit)
 
     def create_habitat_session(self, session_name: str, plans: list,
-                               researcher=None, duration_minutes=None) -> dict:
+                               researcher=None, duration_minutes=None,
+                               ephys=False, external_sync=None) -> dict:
         return self.controller.recording.create_habitat_session(
-            session_name, plans, researcher, duration_minutes
+            session_name, plans, researcher, duration_minutes, ephys=ephys,
+            external_sync=external_sync
         )
 
     def pause_session(self, session_name: str) -> dict:
@@ -221,11 +476,18 @@ class ControllerFacade:
     def clear_ended_sessions(self, delete_files: bool = False, force: bool = False) -> dict:
         return self.controller.recording.clear_ended_sessions(delete_files, force)
 
+    def delete_sessions(self, names: list, delete_files: bool = True,
+                        force: bool = False) -> dict:
+        return self.controller.recording.delete_sessions(names, delete_files, force)
+
     def request_recording_state_refresh(self, session_name: str) -> dict:
         return self.controller.recording.request_recording_state_refresh(session_name)
 
     def retry_failed_exports(self, session_name: str) -> dict:
         return self.controller.recording.retry_failed_exports(session_name)
+
+    def resolve_pending_exports(self, session_name: str) -> dict:
+        return self.controller.recording.resolve_pending_exports(session_name)
 
     def clear_fault(self, session_name: str) -> dict:
         return self.controller.recording.clear_fault(session_name)
@@ -308,28 +570,45 @@ class ControllerFacade:
             if (module := modules._modules.get(mid)) and "camera" in module.type
         }
 
+    # Before this long after start, reconcile waits for every online camera's
+    # first config: they arrive one by one, and electing on a partial view
+    # could pick a client before the rig's actual server has reported.
+    _FRAMESYNC_COLD_START_S = 60.0
+
     def reconcile_framesync(self) -> dict:
         """Ensure exactly one online, FrameSync-enabled camera is the sync
         transmitter ('server'), every other online enabled camera is a
-        'client' pinned to its fps/sensor_mode_index, and any camera that is
-        no longer enabled (or has gone offline) is corrected to 'none' once
-        reachable.
+        'client' pinned to the transmitter's fps/sensor_mode_index, and any
+        camera that is no longer enabled (or has gone offline) is corrected
+        to 'none' once reachable.
 
-        Deterministic and stateless by design: the elected transmitter is
-        always the lowest module_id among currently online+enabled cameras,
-        recomputed fresh on every call — it never trusts a camera's own
-        self-reported `sync_mode` as an input, only `framesync_enabled`
-        (user intent, stable across reconnects) and liveness. This is what
-        prevents a module that reconnects still locally believing it's the
-        transmitter from ever being treated as one: its stale `sync_mode`
-        is only ever compared against, never read as a vote.
+        Election is sticky: the transmitter this controller elected stays
+        elected while it is online and enabled, so adding, renaming or
+        re-typing a camera never moves the role off a healthy server (on
+        2026-10-23 a re-provisioned camera's new ID sorted first and the swap
+        wedged the other camera). Only when there is no such transmitter
+        (controller start, or it dropped/was disabled) is one elected: the
+        camera already reporting 'server' (the lowest, if several claim it
+        after a reconnect, so there is never a second server), else the
+        lowest module_id. Within the cold-start window, cameras still
+        reporting 'client' with no server claim hold the election until the
+        server re-registers (or the window ends).
 
-        Called whenever a camera's config is confirmed (so a toggled
-        checkbox or a reconnecting module's fresh config gets picked up)
-        and whenever any module's online status changes (so a dropped
-        transmitter is replaced promptly rather than waiting on an
-        unrelated config echo). Safe to call redundantly — a no-op once
-        every online camera's sync_mode already matches its target role.
+        Clients are only touched once the transmitter has confirmed
+        'server' (its echoed true_config, not PENDING). A module echoes
+        set_config after its camera restart returns, so this restarts the
+        server first and its clients after; a client that starts while its
+        server is restarting wedges in libcamera 0.5.2. Clients are pinned
+        to the transmitter's *confirmed* fps/sensor_mode_index, so they
+        follow what it actually runs; that also covers a transmitter
+        settings change from the web UI or PATCH /api/v1, which re-enters
+        here on the transmitter's config echo.
+
+        Called whenever a camera's config is confirmed, whenever any module's
+        online status changes, after recording_stopped, and when a camera's
+        config sync times out. Safe to call redundantly: a no-op once every
+        online camera matches its target, and a camera whose PENDING target
+        already holds the wanted values isn't pushed again.
         """
         modules = self.controller.modules
         states = self._camera_config_states()
@@ -341,51 +620,90 @@ class ControllerFacade:
         def camera_cfg(mid: str) -> dict:
             return (states[mid].true_config or {}).get("camera", {})
 
+        if time.monotonic() - self._started_mono < self._FRAMESYNC_COLD_START_S:
+            waiting = sorted(
+                mid for mid, module in modules._modules.items()
+                if "camera" in module.type and module.online
+                and not (mid in states and states[mid].true_config)
+            )
+            if waiting:
+                self.logger.debug(
+                    f"FrameSync reconcile: waiting for first config from {waiting}")
+                return {}
+
         candidates = sorted(
             mid for mid in states
             if online(mid) and camera_cfg(mid).get("framesync_enabled")
         )
-        transmitter_id = candidates[0] if candidates else None
+        claims = [m for m in candidates if camera_cfg(m).get("sync_mode") == "server"]
+        cold_left = (self._FRAMESYNC_COLD_START_S
+                     - (time.monotonic() - self._started_mono))
+        if (cold_left > 0 and self._framesync_transmitter is None and not claims
+                and any(camera_cfg(m).get("sync_mode") == "client"
+                        for m in candidates)):
+            # A client with no server online: the rig had a server that hasn't
+            # re-registered yet (a fleet update restarts everything at once).
+            # Electing now hands the role to whoever reported first and makes
+            # the real server a client of a camera that may be about to
+            # restart itself, wedging it (APA rig, 2026-10-23). Wait for it to
+            # claim, or for the window to end.
+            self._schedule_framesync_retry(cold_left)
+            return {}
+        if self._framesync_transmitter in candidates:
+            transmitter_id = self._framesync_transmitter
+        elif claims:
+            transmitter_id = claims[0]
+        else:
+            transmitter_id = candidates[0] if candidates else None
+        if transmitter_id != self._framesync_transmitter:
+            self.logger.info(
+                f"FrameSync transmitter: {self._framesync_transmitter} -> {transmitter_id}")
+            self._framesync_transmitter = transmitter_id
 
-        transmitter_params = None
+        pin = None
         if transmitter_id:
             tcam = camera_cfg(transmitter_id)
-            transmitter_params = {
-                "fps": tcam.get("fps"),
-                "sensor_mode_index": tcam.get("sensor_mode_index"),
-            }
+            if (tcam.get("sync_mode") == "server"
+                    and states[transmitter_id].status != ConfigSyncStatus.PENDING):
+                pin = {k: tcam.get(k) for k in ("fps", "sensor_mode_index")
+                       if tcam.get(k) is not None}
 
         roles = {}
+        waiting_clients = []
         for mid, state in states.items():
-            if not online(mid):
-                continue
+            if not online(mid) or not state.true_config:
+                continue  # nothing to base a push on until it reports
             target_role = (
                 "server" if mid == transmitter_id
                 else "client" if mid in candidates
                 else "none"
             )
             roles[mid] = target_role
-            if camera_cfg(mid).get("sync_mode", "none") == target_role:
+            wanted = {"sync_mode": target_role}
+            if target_role == "client":
+                if pin is None:
+                    if camera_cfg(mid).get("sync_mode") != "client":
+                        waiting_clients.append(mid)
+                    continue
+                wanted.update(pin)
+            current = {"sync_mode": "none", **camera_cfg(mid)}
+            if all(current.get(k) == v for k, v in wanted.items()):
                 continue
+            target_camera = (state.target_config or {}).get("camera", {})
+            if (state.status == ConfigSyncStatus.PENDING
+                    and all(target_camera.get(k) == v for k, v in wanted.items())):
+                continue  # already sent; waiting on the echo
             # A role change restarts the camera, which must never happen
             # mid-recording (it orphans the running encoder).
             # Re-run on recording_stopped (Controller.handle_status_update).
             if self.is_module_recording(mid):
                 self.logger.info(
-                    f"FrameSync reconcile: {mid} should be {target_role} but is "
+                    f"FrameSync reconcile: {mid} should be {wanted} but is "
                     f"recording -- deferred until it stops")
                 continue
 
-            new_camera = dict(camera_cfg(mid))
-            new_camera["sync_mode"] = target_role
-            if target_role == "client" and transmitter_params:
-                if transmitter_params["fps"] is not None:
-                    new_camera["fps"] = transmitter_params["fps"]
-                if transmitter_params["sensor_mode_index"] is not None:
-                    new_camera["sensor_mode_index"] = (
-                        transmitter_params["sensor_mode_index"]
-                    )
-
+            new_camera = dict(current)
+            new_camera.update(wanted)
             new_config = dict(state.true_config or {})
             new_config["camera"] = new_camera
             # true_config carries the module's internal/private (_-prefixed) keys
@@ -395,7 +713,7 @@ class ControllerFacade:
             # unfiltered target_config here would show as a spurious mismatch on
             # every single reconcile push.
             new_config = modules._filter_private_keys(new_config)
-            self.logger.info(f"FrameSync reconcile: {mid} -> sync_mode={target_role}")
+            self.logger.info(f"FrameSync reconcile: {mid} -> {wanted}")
             self.set_target_module_config(mid, new_config)
             # Only send the camera section over the wire, not the full merged
             # new_config: state.true_config is a cache that can go stale for
@@ -407,7 +725,29 @@ class ControllerFacade:
             # share_password on restart).
             self.send_command(mid, "set_config", {"camera": new_config["camera"]})
 
+        if waiting_clients and waiting_clients != self._framesync_waiting:
+            self.logger.info(
+                f"FrameSync reconcile: {waiting_clients} wait for {transmitter_id} "
+                f"to confirm sync_mode=server")
+        self._framesync_waiting = waiting_clients
         return roles
+
+    def _schedule_framesync_retry(self, delay_s: float) -> None:
+        """Re-run reconcile_framesync once the cold-start window ends, in case
+        no module event arrives then to trigger it."""
+        if self._framesync_retry is not None:
+            return
+        self.logger.info(
+            f"FrameSync reconcile: clients but no server yet -- holding the "
+            f"election for up to {delay_s:.0f}s")
+
+        def _retry():
+            self._framesync_retry = None
+            self.reconcile_framesync()
+
+        self._framesync_retry = threading.Timer(delay_s + 0.5, _retry)
+        self._framesync_retry.daemon = True
+        self._framesync_retry.start()
 
     def sync_export_to_module(self, module_id: str) -> dict:
         """Push this controller's saved export credentials to a single module."""
@@ -415,6 +755,22 @@ class ControllerFacade:
         if not creds:
             return {"success": False, "error": "No export credentials configured on controller"}
         return self._push_export_creds_to_module(module_id, creds)
+
+    def push_rfid_db_settings_to_all(self) -> dict:
+        """Send the rfid_db settings to every RFID module. Returns
+        {"sent": [...module ids], "total": n_rfid_modules}."""
+        sent = [m for m in self.controller.modules.get_modules()
+                if self.controller.push_rfid_db_settings(m)]
+        return {"sent": sent, "total": len(sent)}
+
+    def test_rfid_db(self, module_id: str) -> bool:
+        """Ask an RFID module to try its database settings; the answer
+        arrives as an rfid_db_test cmd_ack (web.py -> rfid_db_test_result)."""
+        module = self.controller.modules.get_modules().get(module_id) or {}
+        if module.get("type") != "rfid":
+            return False
+        self.controller.communication.send_command(module_id, "rfid_db_test", {})
+        return True
 
     def sync_export_with_creds(self, module_id: str, creds: dict) -> dict:
         """Push explicit export credentials to a single module."""
@@ -431,7 +787,10 @@ class ControllerFacade:
 
     """Events"""
     """Export Queue"""
-    def enqueue_export(self, module_id: str, export_path: str) -> None:
+    def enqueue_export(self, module_id: str, export_path: str,
+                       staged_bytes: int | None = None,
+                       file_count: int | None = None) -> None:
+        self.controller.export_queue.note_staged(module_id, staged_bytes, file_count)
         # export_queue.enqueue() drops export_ready signals for a module that
         # is already queued/active as duplicates -- only count "pending" for
         # a signal it actually accepted, or pending_exports drifts upward
@@ -440,14 +799,33 @@ class ControllerFacade:
         # never gets a matching complete/failed for the duplicates).
         if self.controller.export_queue.enqueue(module_id, export_path):
             self.controller.recording.module_export_update(module_id, export_path, "pending")
+        self.export_queue_changed()
 
     def export_complete(self, module_id: str, export_path: str = "") -> None:
         self.controller.export_queue.on_export_complete(module_id)
         self.controller.recording.module_export_update(module_id, export_path, "complete")
+        self.export_queue_changed()
 
     def export_failed(self, module_id: str, export_path: str = "") -> None:
         is_final = self.controller.export_queue.on_export_failed(module_id)
         self.controller.recording.module_export_update(module_id, export_path, "failed", final=is_final)
+        self.export_queue_changed()
+
+    def export_progress(self, module_id: str, progress: dict) -> None:
+        self.controller.export_queue.update_progress(module_id, progress)
+        self.export_queue_changed()
+
+    def get_export_queue(self) -> dict:
+        return self.controller.export_queue.snapshot()
+
+    def export_queue_changed(self) -> None:
+        """Push the export queue (who's exporting, how far, who's waiting)
+        to browsers -- the session page's per-module export rows."""
+        try:
+            self.controller.web.socketio.emit(
+                "export_queue", self.controller.export_queue.snapshot())
+        except Exception:  # noqa: BLE001 -- display only; never break export handling
+            self.logger.debug("export_queue emit failed", exc_info=True)
 
     def module_offline(self, module_id: str) -> None:
         # Tell anyone who cares that a module has gone offline
@@ -488,6 +866,7 @@ class ControllerFacade:
         # What to do when a module comes back online
         self.controller.export_queue.module_back_online(module_id)
         self.controller.recording.module_back_online(module_id)
+        self.export_queue_changed()
 
     def notify_module_recording(self, module_id: str) -> None:
         """Mark a module as RECORDING in the modules tracker immediately,

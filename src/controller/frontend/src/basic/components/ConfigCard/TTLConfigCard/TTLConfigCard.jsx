@@ -28,6 +28,7 @@ import {
 const TAB_COPY_SECTION = {
   basic:  { key: "module",    label: "Basic"  },
   pins:   { key: "ttl",       label: "TTL"    },
+  sync:   { key: "ttl",       label: "TTL"    },
   protocol: { key: "ttl",     label: "TTL"    },
   leds:   { key: "ttl",       label: "TTL"    },
   record: { key: "recording", label: "Record" },
@@ -36,7 +37,8 @@ const TAB_COPY_SECTION = {
 
 const TABS = [
   { key: "basic",  label: "Basic"  },
-  { key: "pins",   label: "Pins"   },
+  { key: "sync",   label: "External sync" },
+  { key: "pins",   label: "GPIO"   },
   { key: "leds",   label: "LED strips" },
   { key: "protocol", label: "Protocol" },
   { key: "record", label: "Record" },
@@ -91,9 +93,9 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
       : !loggedIn ? "Sign in as admin to run a test."
       : !result || (result.edges.length === 0 && (result.leds?.length ?? 0) === 0) ? "Add some steps first."
       : !result.ok ? "Fix the problems first."
-      : result.pins.some((p) => !scheduledPinList.includes(p)) ? "Set the lines it uses to Protocol output first (Pins tab)."
+      : result.pins.some((p) => !scheduledPinList.includes(p)) ? "Set the lines it uses to Protocol output first (GPIO tab)."
       : (result.strips ?? []).some((n) => !(n in ledCounts(ledStripsOf(module)))) ? "Set up the LED strips it uses first (LED strips tab, then Save)."
-      : pinsUnsaved ? "Save first: the module doesn't know about the Pins tab changes yet."
+      : pinsUnsaved ? "Save first: the module doesn't know about the GPIO tab changes yet."
       : null);
     const blocked = why(result);
     return (
@@ -253,7 +255,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                 </>
               )}
 
-              {/* PINS */}
+              {/* GPIO (tab key stays "pins" so saved links still open it) */}
               {activeTab === "pins" && (
                 <>
                   <div className="form-field">
@@ -287,6 +289,27 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                     setMoved={setMoved}
                   />
                 </>
+              )}
+
+              {/* EXTERNAL SYNC */}
+              {activeTab === "sync" && (
+                <TTLLinesEditor
+                  view="sync"
+                  id={id}
+                  module={module}
+                  ttlCfg={ttlCfg}
+                  schema={schema}
+                  availablePins={availablePins}
+                  setFormData={setFormData}
+                  loggedIn={loggedIn}
+                  testPin={testPin}
+                  holdPin={holdPin}
+                  heldPins={heldPins}
+                  pinTestState={pinTestState}
+                  status={lineStatus}
+                  moved={moved}
+                  setMoved={setMoved}
+                />
               )}
 
               {/* LED STRIPS */}

@@ -350,7 +350,7 @@ export default function LedStripsEditor({ id, module, ttlCfg, setFormData, logge
 
               {clash.length > 0 && (
                 <div className="led-strip__problem">
-                  GPIO {clash.join(", ")} {clash.length === 1 ? "is" : "are"} also a TTL pin (Pins tab): move it or pick another {driver === "spi" ? "bus" : "pin"}.
+                  GPIO {clash.join(", ")} {clash.length === 1 ? "is" : "are"} also a TTL pin (GPIO tab): move it or pick another {driver === "spi" ? "bus" : "pin"}.
                 </div>
               )}
               {shared.length > 0 && (

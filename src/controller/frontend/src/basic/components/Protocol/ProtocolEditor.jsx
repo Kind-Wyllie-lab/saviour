@@ -802,7 +802,7 @@ function HardwareModal({ onClose, extra, unmet, tracks, children }) {
         </div>
         <p className="pe-hw-intro">
           Pick what this protocol drives; each becomes a row on the timeline. TTL lines are the TTL
-          module&apos;s Protocol outputs (TTL card, Pins tab); LED strips come from its LED strips tab.
+          module&apos;s Protocol outputs (TTL card, GPIO tab); LED strips come from its LED strips tab.
         </p>
         {extra && <div className="pe-hw-extra">{extra}</div>}
         {children}
@@ -857,7 +857,7 @@ function OutputPicker({ outputs, used, scheduled, pinConfigs, soundOutputs, hasT
           <span className="pe-hw-mod-count">{count("ttl") + count("leds") ? `${count("ttl") + count("leds")} in use` : ""}</span>
         </header>
         <div className="pe-out-row">
-          <span className="pe-out-kind" title="Pins whose Use is Protocol output (TTL card, Pins tab)">TTL lines</span>
+          <span className="pe-out-kind" title="Pins whose Use is Protocol output (TTL card, GPIO tab)">TTL lines</span>
           <div className="pe-pins">
             {ttlChoices.map((p) => {
               const label = pinLabel(pinConfigs, p);
@@ -1132,7 +1132,7 @@ export default function ProtocolEditor({ protocol, onChange, scheduledPins, pinC
           </div>
         )}
         <span className="pe-bar-help" tabIndex={0}
-          title="Steps run on the modules during every recording, timed from session start on their PTP clocks. A TTL line must be a Protocol output (TTL card, Pins tab) to be used; manual pulses on it are refused while recording. Click the timeline to add a step, drag to pan.">
+          title="Steps run on the modules during every recording, timed from session start on their PTP clocks. A TTL line must be a Protocol output (TTL card, GPIO tab) to be used; manual pulses on it are refused while recording. Click the timeline to add a step, drag to pan.">
           ⓘ How it runs
         </span>
         {renderTest && renderTest(result, norm, null, "bar")}

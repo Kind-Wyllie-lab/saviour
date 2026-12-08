@@ -5,7 +5,7 @@ import { pinLabel } from "/src/basic/utils/ttlApplications";
 
 // "Add pin" dialog for a TTL card: the Pi 5 pinout for reference, a pin
 // picker (free pins only) and a second picker, the line's role (Lines tab)
-// or its mode (Pins tab, mixed modules). onAdd(gpio, value) adds it to the
+// or its mode (GPIO tab, mixed modules). onAdd(gpio, value) adds it to the
 // form; saving is still the card's Save.
 export default function AddPinModal({
   pins, options, choiceLabel, hint, onAdd, onClose,

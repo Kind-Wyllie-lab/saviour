@@ -130,7 +130,7 @@ export function rigTestBlocked({ result, ttl, sounds = [], loggedIn, scheduled =
     if (!ttl) return "No TTL module connected for the TTL steps.";
     if (busy(ttl)) return "Recording: the TTL module is busy.";
     if (off(ttl)) return "The TTL module is offline.";
-    if (result.pins.some((p) => !scheduled.includes(p))) return "Set the lines it uses to Protocol output first (TTL card, Pins tab).";
+    if (result.pins.some((p) => !scheduled.includes(p))) return "Set the lines it uses to Protocol output first (TTL card, GPIO tab).";
     const strips = ledCounts(ledStripsOf(ttl));
     if ((result.strips ?? []).some((s) => !(s in strips))) return "Set up the LED strips it uses first (TTL card, LED strips tab).";
   }

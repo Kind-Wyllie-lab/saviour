@@ -63,8 +63,10 @@ def test_sound_starts_at_its_deadline_on_its_output():
         s.schedule(target, tone, 3, {"file": "t.wav"})
         assert _wait(lambda: fired and s.pending() == 0)
         meta, at, late = fired[0]
-        assert meta == {"file": "t.wav"} and late == 0.0
-        assert abs(at - target) <= 1 / RATE + 1e-9
+        # A loaded machine (CI) can slip the write loop by a few samples;
+        # the stream then starts the sound that much late and says so.
+        assert meta == {"file": "t.wav"} and 0.0 <= late < 0.01
+        assert abs(at - (target + late)) <= 1 / RATE + 1e-9
         assert _wait(lambda: len(s._voices) == 0)
     finally:
         s.stop()

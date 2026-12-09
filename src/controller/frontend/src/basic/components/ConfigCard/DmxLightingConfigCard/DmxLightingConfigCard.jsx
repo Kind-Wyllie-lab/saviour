@@ -54,7 +54,7 @@ const toAddr = (v) => (v === "" ? null : Number.parseInt(v, 10));
 
 function DmxLightingConfigCard({ id, module, clipboard, onCopy }) {
   const loggedIn = useIsLoggedIn();
-  const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
+  const { formData, setFormData, handleChange, markSaved, undoSave, isDirty } = useConfigForm(module.config);
   const [activeTab, setActiveTab] = useHashTab("schedule", TABS.map((t) => t.key));
   const { state, send, lastResult } = useLightingState(module.id);
   const [testing, setTesting] = useState(null);   // "A1.visible"
@@ -121,6 +121,7 @@ function DmxLightingConfigCard({ id, module, clipboard, onCopy }) {
       onTabChange={setActiveTab}
       tabSectionMap={TAB_COPY_SECTION}
       markSaved={markSaved}
+      undoSave={undoSave}
       isDirty={isDirty}
       saveDisabled={checks.count > 0}
       tabBadges={{ compartments: Object.keys(checks.rows).length ? "⚠" : "" }}

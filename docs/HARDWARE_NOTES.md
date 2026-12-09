@@ -147,3 +147,16 @@ The camera module supports `camera.sync_mode: "server" | "client" | "none"` — 
 - **PTP two-servo rule**: `ptp4l` disciplines the PHC; `phc2sys` disciplines `CLOCK_REALTIME`. The recording-**start** gate (`_check_ptp_sync` in `recording.py`, every start path) checks both `ptp4l_offset` and `phc2sys_offset` against **`recording.ptp_start_gate_us`** (default **50 µs**, its own key since 2026-08-28 — split off `ptp_threshold_us`, now only the looser mid-recording "degraded" *warning*, ~1 ms). Both keys are on Settings → Thresholds. `phc2sys_freq` (ppb) reflects the crystal's natural offset and is typically 20,000–30,000 ppb on settled hardware — **normal, don't gate on it**. What matters is the *difference* between cameras' freq values. Wait 5–10 min after a camera reboot before recording for phc2sys to converge.
 - **Framesync analysis**: `tools/analyse_framesync.py` reads per-session timestamp CSVs and reports inter-camera offset stats including clock drift (µs/sec) and detrended jitter. Run with `source env2/bin/activate` (needs pandas). The "mean offset" includes the fixed phase offset; the **detrended p95** is the meaningful accuracy figure (<20 µs with settling PTP, <5 µs when fully converged).
 - **On-Pi CPU/NPU load costs the sync *client* frames** (measured 2026-09-08, `tools/framesync_sweep.py`). Anything sharing the Pi with the H264 encoder — most notably `hailo_camera` preview inference — can make the encoder drop handed frames (CSV row written, no container frame) and jitter the capture cadence. It only bites the sync **client** (the server stayed 0-drop at every setting) and only past a load threshold: at 30 fps, `hailo.infer_every_n=1` (inference every frame) → ~6 capture drops + 1 encoder drop + gap-CV 0.056 per 60 s; `infer_every_n≥2` is indistinguishable from inference off. PTP offset is unaffected (~38 µs throughout) — this is throughput, not timing. Re-check `framesync_report.json` / `analyse_framesync.py` after any change to a camera's fps, sensor mode, `sync_mode`, or (hailo) `model` / `infer_every_n`. `tools/framesync_sweep.py` automates a config sweep via the REST API + SSH. See `plans/multicam-frame-alignment-and-sync-provenance.md` item 3.
+
+## Camera crop vs hflip / vflip (2026-12-09)
+
+Tested on `hailo_camera_0fcc` (Camera Module 3, sensor mode 2, 1920x1080): a
+saved crop (`camera.crop_rect`, normalised to the mode's `crop_limits`) lands
+where it was drawn on the **flipped** preview. Left-half crop + `hflip`
+showed the scene's right side, mirrored, i.e. the left half of what the
+flipped preview shows; top-half crop + `vflip` likewise showed the bottom
+of the scene flipped to the top. So libcamera applies `ScalerCrop` in the
+output's (post-Transform) orientation, and `crop_geometry` needs no
+remapping for flips or for 180° rotation (done in the ISP as hflip+vflip).
+90°/270° software rotation was not tested.
+

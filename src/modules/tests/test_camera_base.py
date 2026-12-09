@@ -142,6 +142,38 @@ class TestApplyGrayscale:
         assert shim.array is arr
 
 
+class TestPreviewFpsLabel:
+    """The preview overlay says what the preview runs at when it's throttled
+    (cameras over 35 fps), not only the camera's rate."""
+
+    def test_unthrottled_shows_camera_rate(self):
+        cam = _make_camera()
+        cam._stream_interval_s = 0.0
+        cam._preview_actual_fps = 25.0
+        assert cam._preview_fps_label() == "25.0fps"
+
+    def test_throttled_shows_preview_then_camera_rate(self):
+        cam = _make_camera()
+        cam._stream_interval_s = 1 / 24
+        cam._preview_actual_fps = 60.0
+        for _ in range(50):
+            cam._note_preview_encode(1 / 24)
+        assert cam._preview_fps_label() == "24fps (cam 60.0)"
+
+    def test_long_gap_restarts_average(self):
+        cam = _make_camera()
+        cam._stream_interval_s = 1 / 24
+        cam._preview_actual_fps = 60.0
+        cam._note_preview_encode(1 / 24)
+        cam._note_preview_encode(5.0)
+        assert cam._preview_fps_label() == "60.0fps"
+
+    def test_no_camera_rate_no_label(self):
+        cam = _make_camera()
+        cam._preview_actual_fps = None
+        assert cam._preview_fps_label() is None
+
+
 class TestApplyFramerate:
     def test_draws_top_right_in_cyan(self):
         cam = _make_camera()

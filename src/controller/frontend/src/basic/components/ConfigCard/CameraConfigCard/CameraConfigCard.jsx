@@ -294,7 +294,7 @@ function irFilterLabel(removed, model) {
 }
 
 function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
-  const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
+  const { formData, setFormData, handleChange, markSaved, undoSave, isDirty } = useConfigForm(module.config);
   const { moduleList } = useModules();
   const [sensorModes, setSensorModes] = useState([]);
   const [sensorModel, setSensorModel] = useState("");
@@ -623,6 +623,7 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         tabSectionMap={TAB_COPY_SECTION}
         saveTransform={isApa ? apaSaveTransform : undefined}
         markSaved={markSaved}
+        undoSave={undoSave}
         isDirty={isDirty}
         deviceInfoExtras={[sensorModel, irFilterLabel(irFilterRemoved, sensorModel)]}
         tabBadges={hasSyncWarning ? { record: "⚠" } : {}}

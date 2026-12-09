@@ -21,6 +21,8 @@
 // left with Escape.
 // Writes <out>/<variant>/NNN-<page>[--<tab>].png, report.json (console
 // errors, page errors, "[mock] unhandled" events per shot) and index.html.
+// Before the tabs, the FLOWS below: Quick setup step by step, New Session, New job and
+// each of its job types.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -30,6 +32,34 @@ import { chromium } from "playwright-core";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ALL_VARIANTS = ["basic", "loom", "apa", "habitat", "acoustic_startle"];
+
+// Modals and multi-step views reached from a page, shot after that page's
+// tabs. A flow whose first click finds nothing (not on this variant) is
+// skipped. Steps:
+//   ["click", selector]            click the first visible match
+//   ["shoot", suffix?]             whole-page shot
+//   ["walk", nextSel, stopText]    shoot, click next, repeat until the next
+//                                  button reads stopText (then shoot once more)
+//   ["each", itemSel, backSel]     click each match in turn, shoot, go back
+//   ["close", selector?]           click selector, else press Escape
+const FLOWS = [
+  { page: "settings", name: "quick-setup", steps: [
+    ["click", "button.quick-setup-btn"],
+    ["walk", ".quick-setup__foot .quick-setup__btn--primary", "Done"],
+    ["close"],
+  ] },
+  { page: "recording", name: "new-session", steps: [
+    ["click", "button:has-text('New Session')"],
+    ["shoot"],
+    ["close"],
+  ] },
+  { page: "post-process", name: "new-job", steps: [
+    ["click", "button:has-text('New job')"],
+    ["shoot"],
+    ["each", ".pp-tile:not([disabled])", "button:has-text('Job types')"],
+    ["close", ".pp-modal__close"],
+  ] },
+];
 
 function parseArgs(argv) {
   const opts = {
@@ -151,7 +181,15 @@ async function shootVariant(browser, variant, opts, port) {
     }
   }
 
-  try {
+  const navCovered = () => page.evaluate(() => {
+    const nav = document.querySelector(".main-nav");
+    if (!nav || !nav.offsetParent) return true;
+    const r = nav.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 10);
+    return !hit || !nav.contains(hit);
+  });
+
+  async function openApp() {
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await page.waitForSelector(".main-nav", { timeout: 20000 });
     await settle();
@@ -159,6 +197,65 @@ async function shootVariant(browser, variant, opts, port) {
       await page.evaluate(() => window.__mockSocket?.idle?.());
       await settle();
     }
+  }
+
+  async function runFlow(pageName, href, flow) {
+    const base = `${pageName}--${flow.name}`;
+    for (const [i, [op, a, b]] of flow.steps.entries()) {
+      if (op === "click") {
+        const el = page.locator(`${a} >> visible=true`).first();
+        if (!await el.count()) {
+          if (i === 0) return; // flow not on this variant
+          events.push({ kind: "page-error", text: `flow ${flow.name}: no ${a}` });
+          await shoot(`${base}--missing`);
+          break;
+        }
+        await el.click({ timeout: 8000 });
+        await settle();
+      } else if (op === "shoot") {
+        await shoot(a ? `${base}--${a}` : base);
+      } else if (op === "walk") {
+        for (let step = 1; step <= 25; step++) {
+          await shoot(`${base}--${String(step).padStart(2, "0")}`);
+          const next = page.locator(`${a} >> visible=true`).first();
+          if (!await next.count()) break;
+          const label = (await next.textContent())?.trim() || "";
+          if (label.startsWith(b)) break;
+          await next.click({ timeout: 8000 });
+          await settle();
+        }
+      } else if (op === "each") {
+        const items = page.locator(`${a} >> visible=true`);
+        const labels = await items.evaluateAll((els) =>
+          els.map((e) => (e.querySelector("[class*=title]") || e).textContent.trim()));
+        for (const [k, label] of labels.entries()) {
+          await page.locator(`${a} >> visible=true`).nth(k).click({ timeout: 8000 });
+          await settle();
+          await shoot(`${base}--${slug(label)}`);
+          const back = page.locator(`${b} >> visible=true`).first();
+          if (await back.count()) {
+            await back.click({ timeout: 8000 });
+            await settle();
+          }
+        }
+      } else if (op === "close") {
+        const btn = a ? page.locator(`${a} >> visible=true`).first() : null;
+        if (btn && await btn.count()) await btn.click({ timeout: 8000 });
+        else await page.keyboard.press("Escape");
+        await settle();
+      }
+    }
+    // Still covered (a modal that ignores Escape)? Start again on this page.
+    if (await navCovered()) {
+      events.push({ kind: "page-error", text: `flow ${flow.name}: modal did not close` });
+      await openApp();
+      await page.click(`.main-nav a.nav-link[href="${href}"]`);
+      await settle();
+    }
+  }
+
+  try {
+    await openApp();
     const nav = await page.$$eval(".main-nav a.nav-link", (as) =>
       as.map((a) => ({ href: a.getAttribute("href"), label: a.textContent.trim() })));
     for (const { href, label } of nav) {
@@ -174,17 +271,13 @@ async function shootVariant(browser, variant, opts, port) {
       }
       await settle();
       await shoot(name);
-      const navCovered = await page.evaluate(() => {
-        const nav = document.querySelector(".main-nav");
-        if (!nav || !nav.offsetParent) return true;
-        const r = nav.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 10);
-        return !hit || !nav.contains(hit);
-      });
-      if (navCovered) {
+      if (await navCovered()) {
         await page.keyboard.press("Escape");
         await settle();
         continue;
+      }
+      for (const flow of FLOWS.filter((f) => f.page === name)) {
+        await runFlow(name, href, flow);
       }
       if (!opts.tabs) continue;
 

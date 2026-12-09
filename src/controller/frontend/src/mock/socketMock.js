@@ -707,6 +707,13 @@ const ROUTER = {
   save_module_config(payload) {
     if (lightingSave(this, payload, state, clone)) return;
     const id = payload?.id;
+    // As web.py: a recording module's config is locked (dmx_lighting, handled
+    // above, is exempt).
+    if (id && state.modules[id]?.status === "RECORDING") {
+      this._fire("module_config_error", { module_id: id,
+        error: "Cannot change settings while this module is recording — stop the session first." });
+      return;
+    }
     if (id) state.moduleConfigs[id] = payload.config || {};
     // TTL: the card's lines, rig check and ttl_lines all read module.config.
     const m = id && state.modules[id];

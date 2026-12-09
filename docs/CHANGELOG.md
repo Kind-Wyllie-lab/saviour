@@ -13,6 +13,42 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-09
 
+- **Refused config saves are shown, and Save is off while a module records.**
+  `module_config_error` had no listener: a save the controller refused still
+  read "Saved". Worse, on the Settings page the save cleared the unsaved
+  flag first, so the sidebar's recording lock moved the page to the
+  Dashboard before the refusal came back, dropping the edit with no word.
+  Now a card whose module is recording (except `dmx_lighting`, as
+  `web.py`) has Save and Reset off, says "Locked while recording · your
+  changes are kept", and the page stays; a refusal that still arrives
+  (`useModuleConfigError`) shows "Not saved: <reason>" and `undoSave()`
+  marks the edits unsaved again. `save_module_config`'s refusal now goes to
+  the client that saved, not every browser.
+- **System page: Reboot All Modules** beside Mend All Modules, with a
+  confirm naming any module that is recording. (Update All is the Version
+  column's Update panel.)
+- **acoustic_startle shows fault alerts** (`FaultAlertModal`, as the other
+  variants).
+- **Preview fps overlay** reads `24fps (cam 60)` while the preview is
+  throttled (cameras over 35 fps), from the measured encode rate; was the
+  camera's rate alone.
+- **Camera preview warnings readable.** DROPPED N FRAMES and the exposure
+  warning were a thin red text over a thick black copy at the same origin;
+  OpenCV spaces glyphs wider the thicker the stroke, so the black copy
+  drifted right and the line read as two offset texts. Now a darkened box
+  behind single-weight text (`src/modules/overlay_text.py`), also used for
+  basler's recorded timestamp.
+- **New Session metadata inputs** no longer go controlled -> uncontrolled
+  when the metadata reply (or an older stored copy) lacks a field: merged
+  over the defaults (`SessionName.jsx`, `ExperimentMetadata.jsx`). Found by
+  the screenshot harness.
+- **Screenshot harness flows:** Quick setup step by step, New Session, New
+  job and each job type; a modal that won't close reloads and puts the mock
+  back at rest.
+- **Checked, no change:** the per-module "not ready" reasons (shown by the
+  readiness summary) and the APA buttons' online check were already done;
+  a crop with hflip/vflip lands where drawn on the flipped preview
+  (`docs/HARDWARE_NOTES.md`), so `crop_geometry` needs no remap.
 - **UI screenshot harness.** `npm run screenshots` (`src/controller/frontend/
   scripts/screenshots.mjs`) runs each variant's mock dev server and drives the
   system Chromium through `playwright-core` (new dev dependency, no browser

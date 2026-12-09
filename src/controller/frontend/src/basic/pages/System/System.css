@@ -31,6 +31,18 @@
   color: var(--accent-color);
 }
 
+/* Reboot All Modules: same red as ModuleList's bulk Reboot All. */
+.refresh-btn--danger {
+  border-color: color-mix(in srgb, red 50%, var(--border-color));
+  color: color-mix(in srgb, red 70%, var(--text-color));
+}
+
+.refresh-btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, red 80%, transparent);
+  border-color: red;
+  color: white;
+}
+
 .ptp-hours-input {
   width: 4.5em;
   padding: 4px 6px;

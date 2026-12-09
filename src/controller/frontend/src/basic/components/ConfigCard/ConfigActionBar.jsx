@@ -16,6 +16,10 @@ import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
  *   saveStatus    "idle"|"saving"|"saved"|"failed"   post-save sync state
  *   saveDisabled  bool              extra disable (e.g. module is RECORDING)
  *   resetLabel    string            default "Reset to Default"
+ *   lockedReason  string | null     Save is off for this reason (the module is
+ *                                   recording); edits stay in the form
+ *   error         string | null     the controller refused the last save
+ *                                   (module_config_error): shown instead of the chip
  */
 function ConfigActionBar({
   onSave,
@@ -24,13 +28,29 @@ function ConfigActionBar({
   saveStatus = "idle",
   saveDisabled = false,
   resetLabel = "Reset to Default",
+  error = null,
+  lockedReason = null,
 }) {
   const loggedIn = useIsLoggedIn();
   const needLogin = loggedIn ? undefined : "Login required for this action";
-  const { saveOff, saveTitle } = saveButtonState({ loggedIn, isDirty, saveDisabled });
+  const { saveOff, saveTitle } = saveButtonState({ loggedIn, isDirty, saveDisabled, lockedReason });
 
   let chip;
-  if (isDirty) {
+  if (error) {
+    chip = (
+      <span className="config-state-chip config-state-chip--failed config-state-chip--refused"
+        title={error} role="alert">
+        Not saved: {error}
+      </span>
+    );
+  } else if (lockedReason) {
+    chip = (
+      <span className="config-state-chip config-state-chip--dirty config-state-chip--refused"
+        title={lockedReason}>
+        {isDirty ? `${lockedReason} · your changes are kept` : lockedReason}
+      </span>
+    );
+  } else if (isDirty) {
     chip = <span className="config-state-chip config-state-chip--dirty">Unsaved changes</span>;
   } else if (saveStatus === "saving") {
     chip = <span className="config-state-chip config-state-chip--saving">Saving…</span>;
@@ -58,8 +78,8 @@ function ConfigActionBar({
           className="reset-button"
           type="button"
           onClick={onReset}
-          disabled={!loggedIn}
-          title={needLogin}
+          disabled={!loggedIn || !!lockedReason}
+          title={needLogin ?? lockedReason ?? undefined}
         >
           {resetLabel}
         </button>
@@ -72,10 +92,11 @@ function ConfigActionBar({
 
 // One rule for both Save buttons: nothing to save when the form matches
 // what's already stored, and never without a login or when the card says no.
-function saveButtonState({ loggedIn, isDirty, saveDisabled }) {
+function saveButtonState({ loggedIn, isDirty, saveDisabled, lockedReason = null }) {
   return {
-    saveOff: saveDisabled || !loggedIn || !isDirty,
+    saveOff: saveDisabled || !!lockedReason || !loggedIn || !isDirty,
     saveTitle: !loggedIn ? "Login required for this action"
+      : lockedReason ? `${lockedReason}: save once the recording stops`
       : !isDirty && !saveDisabled ? "No changes to save"
       : undefined,
   };
@@ -86,9 +107,9 @@ function saveButtonState({ loggedIn, isDirty, saveDisabled }) {
  * actions menu), so a long card can be saved without scrolling to the
  * footer. Highlighted while there are unsaved changes.
  */
-export function HeaderSaveButton({ onSave, isDirty = false, saveDisabled = false }) {
+export function HeaderSaveButton({ onSave, isDirty = false, saveDisabled = false, lockedReason = null }) {
   const loggedIn = useIsLoggedIn();
-  const { saveOff, saveTitle } = saveButtonState({ loggedIn, isDirty, saveDisabled });
+  const { saveOff, saveTitle } = saveButtonState({ loggedIn, isDirty, saveDisabled, lockedReason });
   return (
     <button
       className={`save-button header-save-button${isDirty ? " header-save-button--dirty" : ""}`}

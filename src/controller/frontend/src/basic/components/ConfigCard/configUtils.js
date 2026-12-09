@@ -87,3 +87,13 @@ export function filterPrivateKeys(obj) {
   }
   return Object.keys(filtered).length > 0 ? filtered : undefined;
 }
+
+// As web.py's _config_locked_module_ids: a recording module's config can't be
+// saved, except the types listed there (CONFIG_EDITABLE_WHILE_RECORDING).
+const EDITABLE_WHILE_RECORDING = new Set(["dmx_lighting"]);
+
+export function configLockReason(module) {
+  if (module?.status !== "RECORDING") return null;
+  if (EDITABLE_WHILE_RECORDING.has(module.type)) return null;
+  return "Locked while recording";
+}

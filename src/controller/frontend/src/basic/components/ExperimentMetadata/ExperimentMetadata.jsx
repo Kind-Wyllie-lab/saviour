@@ -2,15 +2,19 @@ import React, { useEffect, useState } from "react";
 import socket from "/src/socket";
 import "./ExperimentMetadata.css";
 
+// Every field the form binds, so a reply missing one never leaves an input
+// with value={undefined} (controlled -> uncontrolled).
+const EMPTY_METADATA = {
+  experiment: "",
+  rat_id: "",
+  strain: "",
+  batch: "",
+  stage: "",
+  trial: "",
+};
+
 function ExperimentMetadata( {experimentName} ) {
-  const [metadata, setMetadata] = useState({
-    experiment: "Not Set",
-    rat_id: "",
-    strain: "",
-    batch: "",
-    stage: "",
-    trial: "",
-  });
+  const [metadata, setMetadata] = useState({ ...EMPTY_METADATA, experiment: "Not Set" });
 
   // Effect: request current metadata on mount
   useEffect(() => {
@@ -18,7 +22,7 @@ function ExperimentMetadata( {experimentName} ) {
 
     const handleResponse = (data) => {
       if (data.status === "success") {
-        setMetadata(data.metadata);
+        setMetadata({ ...EMPTY_METADATA, ...data.metadata });
       }
     };
 

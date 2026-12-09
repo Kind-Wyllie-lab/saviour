@@ -38,7 +38,9 @@ function SessionName({ stageOverride }) {
     socket.emit("get_experiment_metadata");
 
     const handleResponse = (data) => {
-      if (data.status === "success") setMetadata(data.metadata);
+      // Over the defaults: a reply missing a field must not leave its input
+      // with value={undefined} (controlled -> uncontrolled).
+      if (data.status === "success") setMetadata({ ...DEFAULT_METADATA, ...data.metadata });
     };
 
     socket.on("experiment_metadata_response", handleResponse);

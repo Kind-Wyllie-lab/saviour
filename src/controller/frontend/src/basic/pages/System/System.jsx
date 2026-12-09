@@ -384,6 +384,19 @@ export default function System() {
   const [mendAllTarget, setMendAllTarget] = useState(false);
   const [mendAllStatus, setMendAllStatus] = useState(null); // null | "sent"
 
+  // Reboot every module (not the controller). Moved here from the old
+  // ModuleList bulk buttons; Update All is the Version column's Update panel.
+  const [rebootAllTarget, setRebootAllTarget] = useState(false);
+  const [rebootAllStatus, setRebootAllStatus] = useState(null); // null | "sent"
+  const recordingCount = moduleList.filter((m) => m.status === "RECORDING").length;
+
+  const handleRebootAllConfirm = () => {
+    socket.emit("send_command", { module_id: "all", type: "reboot", params: {} });
+    setRebootAllTarget(false);
+    setRebootAllStatus("sent");
+    setTimeout(() => setRebootAllStatus(null), 5000);
+  };
+
   const handleMendAllConfirm = () => {
     socket.emit("send_command", { module_id: "all", type: "run_mend", params: {} });
     setMendAllTarget(false);
@@ -428,6 +441,15 @@ export default function System() {
             title={!loggedIn ? "Login required for this action" : "Run mend.sh on every module (not the controller)"}
           >
             {mendAllStatus === "sent" ? "Mend requested" : "Mend All Modules"}
+          </button>
+          <button
+            className="refresh-btn refresh-btn--danger"
+            type="button"
+            onClick={() => setRebootAllTarget(true)}
+            disabled={!loggedIn || moduleList.length === 0}
+            title={!loggedIn ? "Login required for this action" : "Reboot every module (not the controller)"}
+          >
+            {rebootAllStatus === "sent" ? "Reboot requested" : "Reboot All Modules"}
           </button>
         </div>}
       </div>
@@ -746,6 +768,27 @@ export default function System() {
           controllerTime={displayedControllerMs ? new Date(displayedControllerMs).toISOString() : controllerHealth?.controller_time}
           onClose={() => setShowClockModal(false)}
         />
+      )}
+
+      {rebootAllTarget && (
+        <div className="modal-overlay" onClick={() => setRebootAllTarget(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <p>Reboot all {moduleList.length} module(s)?</p>
+            {recordingCount > 0 && (
+              <p className="modal-subtext val--danger">
+                {recordingCount} module(s) are recording now: their recordings will be interrupted.
+              </p>
+            )}
+            <p className="modal-subtext">
+              Each module goes offline for about a minute and reconnects by itself. The
+              controller is not included: use its own Actions menu for that.
+            </p>
+            <div className="modal-buttons">
+              <button className="reset-button" type="button" onClick={handleRebootAllConfirm}>Reboot all</button>
+              <button className="save-button" type="button" onClick={() => setRebootAllTarget(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {mendAllTarget && (

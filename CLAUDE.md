@@ -200,7 +200,8 @@ The main way to test against real hardware. The desk fleet's controller is `10.0
 
 ## Conventions
 
-- **Conventional commits** with `feat/`, `fix/`, `refactor/` branch prefixes. Branch flow: PRs → `staging` → `main`.
+- **Conventional commits** with `feat/`, `fix/`, `refactor/` branch prefixes. Branch flow: work branch → `staging` → `main`.
+- **Branches stay local; the remote holds only `main` and `staging`.** Merge a finished work branch into `staging` locally, push `staging` alone (`git push origin staging`), then delete the work branch (`git branch -d`). Never push a work branch or `git push --all`. Push one only when the user asks for a pull request on it, and delete it on the remote once merged (`git push origin --delete <branch>`). Releases are `staging` merged into `main`.
 - Python line length: 88 (ruff). Code requires **3.11+** (`match`, `StrEnum`, numpy ≥ 2.2) despite pyproject claiming py38; all deployed Pis run Bookworm/3.11+.
 - Systemd-aware logging: timestamps are skipped when `INVOCATION_ID` is set (systemd sets this).
 - PTP log parsing in `src/*/ptp.py`; health metrics in `src/*/health.py`.

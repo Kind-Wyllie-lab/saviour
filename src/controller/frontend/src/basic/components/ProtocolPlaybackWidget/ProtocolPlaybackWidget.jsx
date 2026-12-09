@@ -14,7 +14,8 @@ import "./ProtocolPlaybackWidget.css";
 // with a "now" line at the session's elapsed time, worked out from the
 // session's recording_start_at (the protocol's t = 0, the same start every
 // module runs it from) on the controller's clock. Shows what was planned, not
-// what the modules report doing.
+// what the modules report doing. The timeline comes first, so a short tile
+// shows it; the clock, next step and zoom controls follow (the tile scrolls).
 
 const isTtl = (m) => String(m?.type ?? "").includes("ttl");
 
@@ -93,6 +94,16 @@ export default function ProtocolPlaybackWidget() {
         </p>
       ) : (
         <>
+          <ProtocolTimeline
+            rows={rows}
+            spans={spans}
+            bands={bands}
+            duration={total}
+            endT={Number(protocol?.duration_s) || null}
+            cursorT={elapsed !== null && elapsed >= 0 ? elapsed : null}
+            alwaysShow
+            emptyText="This protocol has no steps."
+          />
           <div className="ppw-status">
             <span className="ppw-clock" title="Time since the session's protocol started (t = 0)">
               {elapsed < 0 ? `starts in ${fmtTime(-elapsed)}` : fmtTime(elapsed)}
@@ -105,16 +116,6 @@ export default function ProtocolPlaybackWidget() {
             </span>
             <span className="ppw-session">{session.session_name || session.id}</span>
           </div>
-          <ProtocolTimeline
-            rows={rows}
-            spans={spans}
-            bands={bands}
-            duration={total}
-            endT={Number(protocol?.duration_s) || null}
-            cursorT={elapsed !== null && elapsed >= 0 ? elapsed : null}
-            alwaysShow
-            emptyText="This protocol has no steps."
-          />
         </>
       )}
     </div>

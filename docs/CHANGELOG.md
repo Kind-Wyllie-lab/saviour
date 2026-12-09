@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-09
 
+- **After the start countdown the page moves to the Dashboard** (once per
+  start, on every screen showing the countdown), so "Recording" closes onto
+  the live view.
+- **Dashboard protocol widget: timeline first.** The clock, next step,
+  session and zoom controls follow it (the tile scrolls), so a normal-height
+  tile shows the timeline with its now line rather than the text above it.
+- **File hashing Phase 0 measured** (`plans/recording-file-hashing.md`):
+  SD-bound at ~90 MB/s, no dropped frames while hashing 1 GiB mid-recording
+  on `hailo_camera_0fcc`; hash on a worker thread.
 - **Habitat plans' segment length works.** A plan's `segment_minutes` went
   to the module's `start_recording`, which had no such parameter, so the
   start raised `TypeError` on the module. The module now takes it as that

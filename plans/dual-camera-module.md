@@ -139,6 +139,11 @@ whether two clients per Pi work, settings to lock off.
 
 - Module lists and cards group the two cameras by Pi ("camera 1 of 2 on
   10.0.0.x"); reboot / update / power warnings say both cameras are affected.
+- System → Network: `network_overview.py` builds one host row per IP with a
+  single `module`, so the second camera on a Pi overwrites the first (found
+  2026-12-09 by the screenshot harness: the mock has two modules on one IP).
+  Make `module` a list per host and show both. The row key in
+  `NetworkPanel.jsx` already includes the module id.
 - Camera card shows the caps (step 2) and why an option is greyed out.
 - Rig profiles (`rig.expected`): `dual_camera` counts as two cameras; Quick
   setup previews both.

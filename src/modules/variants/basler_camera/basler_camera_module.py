@@ -65,6 +65,7 @@ import numpy as np
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
+from modules.overlay_text import draw_boxed_text
 
 try:
     from pypylon import genicam, pylon
@@ -421,10 +422,7 @@ class BaslerCameraModule(Module):
             org = (10, frame.shape[0] - 10)        # baseline, 10 px off the edge
         else:
             org = (10, int(30 * scale) + 10)
-        cv2.putText(frame, ts, org,
-                    cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(frame, ts, org,
-                    cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        draw_boxed_text(frame, ts, org, scale, (255, 255, 255))
         return frame
 
     # --- Module recording hooks (called by src/modules/recording.py) ---

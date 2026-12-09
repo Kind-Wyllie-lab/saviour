@@ -2699,13 +2699,14 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 self.logger.warning(
                     f"Rejected config save for {module_id}: module is recording"
                 )
+                # To the client that tried to save, not every open browser.
                 self.socketio.emit("module_config_error", {
                     "module_id": module_id,
                     "error": (
                         "Cannot change settings while this module is recording — "
                         "stop the session first."
                     ),
-                })
+                }, room=request.sid)
                 return
 
             self.logger.info(

@@ -53,7 +53,7 @@ const fmtLen = (s) => (typeof s === "number" ? `${s < 10 ? s.toFixed(1) : Math.r
 
 function SoundConfigCard({ id, module, clipboard, onCopy }) {
   const loggedIn = useIsLoggedIn();
-  const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
+  const { formData, setFormData, handleChange, markSaved, undoSave, isDirty } = useConfigForm(module.config);
   const [activeTab, setActiveTab] = useHashTab("outputs", TABS.map((t) => t.key));
   const [testFile, setTestFile] = useState("");
   const [test, setTest] = useState(null);   // { output, state: "playing"|"ok"|"error", message }
@@ -135,6 +135,7 @@ function SoundConfigCard({ id, module, clipboard, onCopy }) {
       onTabChange={setActiveTab}
       tabSectionMap={TAB_COPY_SECTION}
       markSaved={markSaved}
+      undoSave={undoSave}
       isDirty={isDirty}
       deviceInfoExtras={[hw.board ? `${hw.board}, ${outputs} output${outputs === 1 ? "" : "s"}` : null]}
     >

@@ -41,6 +41,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from src.modules import crop_geometry, exposure_check
+from src.modules.overlay_text import draw_boxed_text
 from src.shared import frame_clock
 from src.shared.ratelimit_log import RateLimitedLogger
 
@@ -1671,10 +1672,7 @@ class CameraBase(Module):
             else:
                 return
             y = self._warning_baseline(frame, 0)
-            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, col, 1, cv2.LINE_AA)
+            draw_boxed_text(frame, text, (10, y), 0.55, col)
         except Exception:
             pass
 
@@ -1696,10 +1694,7 @@ class CameraBase(Module):
             exposure_shown = (self._exposure_verdict in ("over", "under", "low_contrast")
                               and self.config.get("camera.exposure_overlay", True))
             y = self._warning_baseline(frame, 1 if exposure_shown else 0)
-            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (60, 60, 255), 1, cv2.LINE_AA)
+            draw_boxed_text(frame, text, (10, y), 0.55, (60, 60, 255))
         except Exception:
             pass
 
@@ -1923,6 +1918,29 @@ class CameraBase(Module):
     # Target fraction of image width the timestamp string should occupy per size preset.
     _TIMESTAMP_WIDTH_FRACTIONS = {"small": 0.50, "medium": 0.72, "large": 0.92}
 
+    def _note_preview_encode(self, dt: float) -> None:
+        """Smoothed rate the preview is actually encoded at (it is throttled
+        to _STREAM_FPS above 35 fps). A gap over 2 s (streaming just started,
+        or a stall) restarts the average rather than dragging it down."""
+        if not 0 < dt < 2.0:
+            self._preview_encode_fps = None
+            return
+        rate = 1.0 / dt
+        prev = getattr(self, "_preview_encode_fps", None)
+        self._preview_encode_fps = rate if prev is None else prev + 0.1 * (rate - prev)
+
+    def _preview_fps_label(self) -> str | None:
+        """Text for the preview's fps overlay: the camera's rate, and while
+        the preview is throttled the rate it is shown at first, e.g.
+        "24fps (cam 60)" -- the old label showed only the camera's rate."""
+        cam_fps = getattr(self, "_preview_actual_fps", None)
+        if not cam_fps:
+            return None
+        preview = getattr(self, "_preview_encode_fps", None)
+        if self._stream_interval_s > 0 and preview:
+            return f"{preview:.0f}fps (cam {cam_fps})"
+        return f"{cam_fps}fps"
+
     def _apply_framerate(self, arr, framerate: str, stream: str = "main") -> None:
         """Apply the framerate to the image, top-right corner (top-center is
         already taken by the timestamp, and the bottom edge tends to sit
@@ -1932,7 +1950,8 @@ class CameraBase(Module):
         Uses the array's actual (post-rotation) shape rather than the
         configured stream dimensions, so placement stays correct at 90/270°.
         """
-        framerate = f"{framerate}fps"
+        if not framerate.endswith(("fps", ")")):  # bare number: older callers
+            framerate = f"{framerate}fps"
         height, width = arr.shape[:2]
         font = cv2.FONT_HERSHEY_SIMPLEX
         thickness = 1
@@ -2108,6 +2127,7 @@ class CameraBase(Module):
             now = time.monotonic()
             if now - self._last_stream_encode_time < self._stream_interval_s:
                 return
+            self._note_preview_encode(now - self._last_stream_encode_time)
             self._last_stream_encode_time = now
 
             high_quality = self.config.get("camera.livestream_quality", "normal") == "high"
@@ -2151,9 +2171,9 @@ class CameraBase(Module):
                 if ts_str:
                     self._apply_timestamp(frame, ts_str, "lores")
                 if self.config.get("camera.overlay_framerate_on_preview", False):
-                    actual_fps = getattr(self, "_preview_actual_fps", None)
-                    if actual_fps:
-                        self._apply_framerate(frame, str(actual_fps), "lores")
+                    label = self._preview_fps_label()
+                    if label:
+                        self._apply_framerate(frame, label, "lores")
             else:
                 timing = getattr(self, "_preview_timing", None)
                 if timing is not None:

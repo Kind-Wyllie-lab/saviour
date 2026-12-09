@@ -617,6 +617,13 @@ min-width: 300px;
   background: color-mix(in srgb, #cc3333 15%, transparent);
 }
 
+/* A refused save names its reason, which can run long: wrap it. */
+.config-state-chip--refused {
+  white-space: normal;
+  max-width: 60%;
+  text-align: right;
+}
+
 /* Panel gets an accent outline while it holds unsaved edits. */
 .config-form--dirty {
   border-color: color-mix(in srgb, #f5a623 70%, var(--border-color));

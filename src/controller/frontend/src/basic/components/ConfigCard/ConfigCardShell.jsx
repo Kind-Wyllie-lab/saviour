@@ -1,8 +1,9 @@
 import { useState } from "react";
+import { useModuleConfigError } from "./useModuleConfigError";
 import socket from "/src/socket";
 import { confirmIfOtherAdmins } from "/src/clients";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
-import { filterPrivateKeys, checkClipboardCompatibility } from "./configUtils";
+import { filterPrivateKeys, checkClipboardCompatibility, configLockReason } from "./configUtils";
 import CopyActionsBar from "./CopyActionsBar";
 import ConfigActionBar, { HeaderSaveButton } from "./ConfigActionBar";
 import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleActionsMenu";
@@ -24,6 +25,8 @@ import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleAct
  *   saveDisabled    bool          optional, default false
  *   saveTransform   function      optional — (formData) => config, replaces filterPrivateKeys(formData)
  *   markSaved       function      optional — from useConfigForm, clears the unsaved-changes flag
+ *   undoSave        function      optional — from useConfigForm, marks the edits unsaved again
+ *                                 when the controller refuses the save (module_config_error)
  *   deviceInfoExtras array        optional, extra strings/nodes for device-info row
  *   tabBadges       object        optional {tabKey: string} — text appended after tab label
  *   sidebar         node          optional — rendered beside config-form
@@ -43,6 +46,7 @@ function ConfigCardShell({
   saveDisabled = false,
   saveTransform,
   markSaved,
+  undoSave,
   isDirty = false,
   deviceInfoExtras = [],
   tabBadges = {},
@@ -54,8 +58,17 @@ function ConfigCardShell({
   const [applyAllConfirm, setApplyAllConfirm] = useState(null);
   const [hasSaved, setHasSaved] = useState(false);
 
+  const { error: refusedError, noteSent } = useModuleConfigError(id, () => {
+    setHasSaved(false);
+    undoSave?.();
+  });
+
+  const lockedReason = configLockReason(module);
+
   const handleSave = () => {
+    if (lockedReason) return;
     if (!confirmIfOtherAdmins("Save this module's config")) return;
+    noteSent();
     setHasSaved(true);
     const config = saveTransform ? saveTransform(formData) : filterPrivateKeys(formData);
     socket.emit("save_module_config", { id, config });
@@ -73,7 +86,10 @@ function ConfigCardShell({
     const { section, moduleType } = applyAllConfirm;
     const filtered = filterPrivateKeys(formData);
     const data = filtered?.[section];
-    if (data) socket.emit("apply_section_to_type", { module_type: moduleType ?? null, section, data });
+    if (data) {
+      noteSent();
+      socket.emit("apply_section_to_type", { module_type: moduleType ?? null, section, data });
+    }
     setApplyAllConfirm(null);
   };
 
@@ -92,7 +108,8 @@ function ConfigCardShell({
         <div className="card-header-top">
           <h3>{module.name} ({module.id})</h3>
           <div className="card-header-actions">
-            <HeaderSaveButton onSave={handleSave} isDirty={isDirty} saveDisabled={saveDisabled} />
+            <HeaderSaveButton onSave={handleSave} isDirty={isDirty} saveDisabled={saveDisabled}
+              lockedReason={lockedReason} />
             <ModuleActionsMenu id={id} name={module.name} isOnline={!!module.online} />
           </div>
         </div>
@@ -152,6 +169,8 @@ function ConfigCardShell({
               isDirty={isDirty}
               saveStatus={saveStatus}
               saveDisabled={saveDisabled}
+              error={refusedError}
+              lockedReason={lockedReason}
             />
           </div>
         </div>

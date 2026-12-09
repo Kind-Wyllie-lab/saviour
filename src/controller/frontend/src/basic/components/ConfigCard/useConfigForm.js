@@ -52,7 +52,15 @@ export function useConfigForm(initialData) {
   // Pass an explicit value for callers (e.g. ControllerConfigCard) that load
   // data manually via setFormData rather than the initialData prop — the
   // component's `formData` closure won't reflect that update synchronously.
-  const markSaved = (explicit) => setSavedSnapshot(explicit !== undefined ? explicit : formData);
+  const previousSnapshot = useRef(initialData);
+  const markSaved = (explicit) => {
+    previousSnapshot.current = savedSnapshot;
+    setSavedSnapshot(explicit !== undefined ? explicit : formData);
+  };
+  // The controller refused the save just sent (module_config_error, e.g. the
+  // module is recording): restore the baseline from before it, so the edits
+  // show as unsaved again instead of "Saved".
+  const undoSave = () => setSavedSnapshot(previousSnapshot.current);
 
   const handleChange = (path, e) => {
     setFormData(prev => {
@@ -81,5 +89,5 @@ export function useConfigForm(initialData) {
     });
   };
 
-  return { formData, setFormData, handleChange, isDirty, markSaved };
+  return { formData, setFormData, handleChange, isDirty, markSaved, undoSave };
 }

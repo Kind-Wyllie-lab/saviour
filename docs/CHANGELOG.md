@@ -11,6 +11,33 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-09
+
+- **Legacy `start_recording` duration fixed, and a stale auto-stop thread.**
+  `"start_recording duration=60"` delivers the duration as a string, and
+  `duration > 0` raised `TypeError`; `_parse_duration_s` now takes int,
+  float or numeric string (non-positive or junk = no auto-stop, logged).
+  Beside it: `_recording_duration_thread` was never cleared, so a timed
+  recording followed by an untimed one called `start()` on the finished
+  thread (`RuntimeError`). It is reset on every start and is a daemon.
+  The `web.py` legacy `strftime` entry in the backlog was stale (the path
+  already uses `timestamps.stamp()`).
+- **Module updates remove files the package dropped.** `update_saviour`'s
+  rsync still has no `--delete` (the install dir holds local state), but
+  each update now writes `.saviour_package_files` listing what it installed,
+  and the next update deletes files in the old list missing from the new
+  package, pruning emptied directories (`src/modules/update_manifest.py`;
+  never touches `env/`, `.git/`, absolute or `..` paths). The first update
+  after this one only writes the manifest, so a file already orphaned
+  (e.g. the old built-in `8k.wav`) stays until removed by hand.
+- **`clone_prep.sh` clears the live configs.** Step 7 removed only the
+  in-tree `active_config.json` paths; it now removes
+  `/etc/saviour/{module,controller}/active_config.json` and the module's
+  `runtime_state.json` (AudioMoth labels/offsets, detected sound card, LED
+  strips of the source device), keeping the old paths too.
+- **Dual-camera bench script.** `tools/dual_camera_bench.py` (step 0 of
+  `plans/dual-camera-module.md`), not yet run on hardware.
+
 ## 2026-12-08
 
 - **Countdown when a session starts.** Pressing Start tells every module to

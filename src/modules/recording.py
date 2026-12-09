@@ -44,6 +44,18 @@ def _journalctl(args: list, timeout: int = 20) -> str:
         return f"journalctl {' '.join(args)} failed: {e}"
 
 
+def _parse_duration_s(duration) -> int | None:
+    """Whole seconds from a duration given as int, float or numeric string;
+    None for None, non-numeric or non-positive values."""
+    if duration is None or isinstance(duration, bool):
+        return None
+    try:
+        seconds = int(float(str(duration).strip()))
+    except ValueError:
+        return None
+    return seconds if seconds > 0 else None
+
+
 class Recording:
     def __init__(self, config: Config):
         # Basic Setup
@@ -285,12 +297,17 @@ class Recording:
         self.recording_start_time = time.time()
         self._reset_byte_sampler()
 
-        self.logger.info(f"Duration received as: {duration} with type {type(duration)}")
-        if duration is not None:
-            if duration > 0:
-                self._recording_duration_thread = threading.Thread(
-                    target=self._auto_stop_recording, args=(int(duration),)
-                )
+        # The legacy string path ("start_recording duration=60") delivers a
+        # str; JSON may give int/float/None. A thread from an earlier timed
+        # recording must not be start()ed again (RuntimeError).
+        self._recording_duration_thread = None
+        seconds = _parse_duration_s(duration)
+        if duration is not None and seconds is None:
+            self.logger.warning(f"Ignoring unusable duration {duration!r}")
+        if seconds:
+            self._recording_duration_thread = threading.Thread(
+                target=self._auto_stop_recording, args=(seconds,), daemon=True
+            )
 
         if not self._create_initial_recording_segment():
             # Module explicitly reported it could not start (e.g. missing

@@ -127,9 +127,18 @@ fi
 
 # ── 7. SAVIOUR active config files ───────────────────────────────────────────
 echo "[7/8] Removing stale active config files..."
-MODULE_ACTIVE="${INSTALL_DIR}/src/modules/active_config.json"
-CONTROLLER_ACTIVE="${INSTALL_DIR}/src/controller/active_config.json"
-for cfg in "$MODULE_ACTIVE" "$CONTROLLER_ACTIVE"; do
+# Live configs are under /etc/saviour (part of the cloned image); the in-tree
+# paths are from older installs, still removed if present. runtime_state.json
+# holds hardware-specific state (AudioMoth labels/offsets, detected sound
+# card, LED strips) that belongs to the source device's hardware.
+for cfg in \
+    /etc/saviour/module/active_config.json \
+    /etc/saviour/module/runtime_state.json \
+    /etc/saviour/controller/active_config.json \
+    "${INSTALL_DIR}/src/modules/config/active_config.json" \
+    "${INSTALL_DIR}/src/controller/config/active_config.json" \
+    "${INSTALL_DIR}/src/modules/active_config.json" \
+    "${INSTALL_DIR}/src/controller/active_config.json"; do
     if [ -f "$cfg" ]; then
         sudo rm -f "$cfg"
         echo "  Removed $cfg"

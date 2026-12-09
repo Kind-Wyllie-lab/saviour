@@ -18,7 +18,11 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from src.modules.recording import Recording, _parse_duration_s
+from src.modules.recording import (
+    Recording,
+    _parse_duration_s,
+    _parse_segment_minutes,
+)
 
 
 def _make_config(recording_folder: str, **overrides) -> MagicMock:
@@ -218,6 +222,29 @@ class TestDurationAutoStop:
                 assert rec.start_recording("exp2", None) == {"result": "success"}
                 assert rec._recording_duration_thread is None
                 timed.start.assert_called_once()
+
+
+class TestSegmentMinutes:
+    """A habitat plan's segment_minutes: start_recording used to have no such
+    parameter, so the controller's start raised TypeError on the module."""
+
+    def test_parse(self):
+        assert _parse_segment_minutes(15) == 15
+        assert _parse_segment_minutes("20") == 20
+        for value in (None, "", "abc", 0, -3, True):
+            assert _parse_segment_minutes(value) is None
+
+    def test_plan_value_overrides_config_for_that_recording(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rec, facade = _make_recording(tmpdir, **{"recording.segment_length_mins": 60})
+            facade.start_new_recording.return_value = None
+            with patch("src.modules.recording.threading.Thread"):
+                result = rec.start_recording("exp1", 0, segment_minutes=15)
+                assert result == {"result": "success"}
+                assert rec._segment_length_s() == 15 * 60
+                rec.is_recording = False
+                rec.start_recording("exp2", 0)
+                assert rec._segment_length_s() == 60 * 60
 
 
 class TestScheduledStart:

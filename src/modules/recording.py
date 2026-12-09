@@ -44,6 +44,18 @@ def _journalctl(args: list, timeout: int = 20) -> str:
         return f"journalctl {' '.join(args)} failed: {e}"
 
 
+def _parse_segment_minutes(value) -> int | None:
+    """A start_recording segment_minutes: a positive whole number of minutes
+    (int or numeric string), else None (use the config's)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        mins = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return mins if mins > 0 else None
+
+
 def _parse_duration_s(duration) -> int | None:
     """Whole seconds from a duration given as int, float or numeric string;
     None for None, non-numeric or non-positive values."""
@@ -78,6 +90,9 @@ class Recording:
         # as sent with start_recording; None when the session has none. A
         # module type that runs protocols (TTL) reads them at start.
         self.session_protocol = None
+        # Segment length for this recording from the controller (a habitat
+        # plan's segment_minutes); None -> recording.segment_length_mins.
+        self.segment_minutes_override: int | None = None
         self.session_protocol_start_at = None
 
         # Health metadata thread
@@ -125,7 +140,8 @@ class Recording:
     """Start / Stop Recording"""
     def start_recording(self, session_name: str = None, duration: str = None,
                         start_at: float | None = None, protocol: dict | None = None,
-                        protocol_start_at: float | None = None) -> dict:
+                        protocol_start_at: float | None = None,
+                        segment_minutes: int | None = None) -> dict:
         """Accept a start_recording command from the controller.
 
         If start_at is provided (a UTC epoch float), recording begins at that
@@ -134,6 +150,8 @@ class Recording:
 
         protocol / protocol_start_at: the session's protocol and the session's
         t = 0 for it (the same on a re-arm, so steps stay on the session clock).
+        segment_minutes: segment length for this recording (a habitat plan's),
+        over recording.segment_length_mins; junk or <= 0 is ignored.
         """
         self.logger.info(
             f"start_recording called — session_name={session_name}, "
@@ -158,6 +176,7 @@ class Recording:
         self.recording_intended_start_at = start_at
         self.session_protocol = protocol if isinstance(protocol, dict) else None
         self.session_protocol_start_at = protocol_start_at
+        self.segment_minutes_override = _parse_segment_minutes(segment_minutes)
 
         if start_at is not None:
             delay = start_at - time.time()
@@ -493,6 +512,14 @@ class Recording:
         return result is not False
 
 
+    def _segment_length_s(self) -> float:
+        """This recording's segment length: the controller's segment_minutes
+        if it sent one, else recording.segment_length_mins."""
+        mins = self.segment_minutes_override
+        if mins is None:
+            mins = self.config.get("recording.segment_length_mins", 30)
+        return float(mins) * 60
+
     """Segment Length Monitoring"""
     def _monitor_recording_length(self, stop_event: threading.Event | None = None):
         """
@@ -502,7 +529,7 @@ class Recording:
         supervisor, which logs it and restarts this loop.
         """
         stop_event = stop_event or self.monitor_recording_segments_stop_flag
-        segment_length = self.config.get("recording.segment_length_mins", 30) * 60 # Get segment length in mins and convert to seconds
+        segment_length = self._segment_length_s()
         self.logger.info(f"Segment started at {self.segment_start_time},  segment length {segment_length}")
 
         recording_folder = self.config.get("recording._recording_folder", "/var/lib/saviour/recordings")

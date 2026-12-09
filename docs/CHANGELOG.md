@@ -13,6 +13,26 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-09
 
+- **Habitat plans' segment length works.** A plan's `segment_minutes` went
+  to the module's `start_recording`, which had no such parameter, so the
+  start raised `TypeError` on the module. The module now takes it as that
+  recording's segment length (over `recording.segment_length_mins`).
+- **Session `config.json` is the config the recording ran with.** It was a
+  copy of `active_config.json` from disk, so an unsaved setting never
+  reached it and it kept the source's mtime (every 2026-05-01 APA session
+  carried a weeks-old shock zone). Now the module's live config at
+  recording start, with `_exported_at`, and passwords/tokens shown as
+  `***` (the copy carried `export.share_password` and `.env` credentials
+  onto the share). `sanitise_config` moved to `src/modules/config.py`.
+- **Controller loss no longer stops a recording (decided 2026-12-09).** TTL
+  and RFID stopped 120 s after losing the controller; cameras and mics never
+  did (they record through the Recording component and never set
+  `Module.is_recording`). Now no module stops: segments, the low-disk stop
+  and a set duration still run, and the controller takes the recording over
+  when it is back. `module.disconnect_recording_grace_secs` is gone.
+- **The module readiness check sees camera/mic recordings** (it read
+  `Module.is_recording` only), and a "not ready" reply no longer knocks a
+  RECORDING module down to NOT_READY on the controller.
 - **Refused config saves are shown, and Save is off while a module records.**
   `module_config_error` had no listener: a save the controller refused still
   read "Saved". Worse, on the Settings page the save cleared the unsaved

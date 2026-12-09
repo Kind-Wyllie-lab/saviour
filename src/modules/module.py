@@ -416,6 +416,22 @@ class Module(ABC):
                     f"{INSTALL_DIR}/",
                 ], check=True)
 
+                # rsync has no --delete (local state lives in the install
+                # dir), so drop only files the previous package installed.
+                try:
+                    from src.modules.update_manifest import (
+                        package_files,
+                        remove_dropped_files,
+                    )
+                    removed = remove_dropped_files(
+                        INSTALL_DIR, package_files(source))
+                    if removed:
+                        self.logger.info(
+                            f"Removed {len(removed)} file(s) the update dropped: "
+                            f"{', '.join(removed[:20])}")
+                except Exception as e:
+                    self.logger.warning(f"Dropped-file cleanup failed: {e}")
+
                 # Modules are offline, so new deps can't be installed here;
                 # name any the update needs for a manual online install.
                 try:

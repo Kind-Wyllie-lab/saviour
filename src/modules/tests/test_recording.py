@@ -18,7 +18,7 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from src.modules.recording import Recording
+from src.modules.recording import Recording, _parse_duration_s
 
 
 def _make_config(recording_folder: str, **overrides) -> MagicMock:
@@ -57,6 +57,18 @@ class TestFormatSessionName:
             rec, _facade = _make_recording(tmpdir)
             assert rec._format_session_name(None) == ""
             assert rec._format_session_name("") == ""
+
+
+class TestParseDuration:
+    def test_legacy_string_and_json_numbers(self):
+        assert _parse_duration_s("60") == 60
+        assert _parse_duration_s(" 90.5 ") == 90
+        assert _parse_duration_s(30) == 30
+        assert _parse_duration_s(12.9) == 12
+
+    def test_unusable_values_mean_no_auto_stop(self):
+        for value in (None, "", "abc", 0, "0", -5, True):
+            assert _parse_duration_s(value) is None
 
 
 class TestGetStartTimeFromFilename:
@@ -185,6 +197,27 @@ class TestStartRecordingModuleReportsFailure:
 
             assert result == {"result": "success"}
             assert rec.is_recording is True
+
+
+class TestDurationAutoStop:
+    def test_legacy_string_duration_and_no_stale_thread(self):
+        """"start_recording duration=60" arrives as a str (used to raise
+        TypeError on `> 0`); and a following untimed recording must not
+        re-start the finished auto-stop thread (RuntimeError)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rec, facade = _make_recording(tmpdir)
+            facade.start_new_recording.return_value = None
+            with patch("src.modules.recording.threading.Thread") as thread_cls:
+                thread_cls.side_effect = lambda *a, **k: MagicMock(kwargs=k)
+                assert rec.start_recording("exp1", "60") == {"result": "success"}
+                timed = rec._recording_duration_thread
+                assert timed.kwargs["args"] == (60,)
+                timed.start.assert_called_once()
+
+                rec.is_recording = False
+                assert rec.start_recording("exp2", None) == {"result": "success"}
+                assert rec._recording_duration_thread is None
+                timed.start.assert_called_once()
 
 
 class TestScheduledStart:

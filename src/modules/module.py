@@ -57,6 +57,7 @@ logging.basicConfig(
 from src.modules.command import Command
 from src.modules.communication import Communication
 from src.modules.config import Config
+from src.modules.config import sanitise_config as _sanitise_config
 from src.modules.export import Export
 from src.modules.facade import ModuleFacade
 from src.modules.health import Health
@@ -66,20 +67,6 @@ from src.modules.recording import Recording
 from src.shared import sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
 from src.shared.zip_extract import extract_preserving_permissions
-
-_SENSITIVE_KEY_FRAGMENTS = {"password", "credential", "secret", "token"}
-
-def _sanitise_config(cfg: dict) -> dict:
-    """Recursively redact values whose key contains a sensitive word."""
-    out = {}
-    for k, v in cfg.items():
-        if any(s in k.lower() for s in _SENSITIVE_KEY_FRAGMENTS):
-            out[k] = "***"
-        elif isinstance(v, dict):
-            out[k] = _sanitise_config(v)
-        else:
-            out[k] = v
-    return out
 
 
 def command(name=None):
@@ -245,13 +232,6 @@ class Module(ABC):
         self.is_ready = False  # Flag to indicate if module is ready for recording
         self.last_readiness_check = None  # Timestamp of last readiness check
 
-        # Grace-period timer: when the controller disconnects we don't stop
-        # recording immediately.  If the controller reconnects within
-        # DISCONNECT_RECORDING_GRACE_SECS, the timer is cancelled and recording
-        # continues uninterrupted.  This protects against brief network blips
-        # and controller restarts that would otherwise cut a segment short.
-        self._disconnect_recording_timer = None  # type: Optional[threading.Timer]
-        self._disconnect_recording_timer_lock = threading.Lock()
         # Prevents concurrent mDNS events from running when_controller_discovered
         # simultaneously, which would interleave ZMQ cleanup and reconnect.
         self._discovery_lock = threading.Lock()
@@ -772,16 +752,6 @@ class Module(ABC):
     def _when_controller_discovered_inner(self, controller_ip: str, controller_port: int):
         self.logger.info("Module will now initialize the necessary managers")
 
-        # Cancel any pending stop-recording grace timer.  Must happen both
-        # before and after controller_disconnected() because that call may start
-        # a fresh timer if the module is still recording.
-        def _cancel_grace_timer():
-            with self._disconnect_recording_timer_lock:
-                if self._disconnect_recording_timer is not None:
-                    self._disconnect_recording_timer.cancel()
-                    self._disconnect_recording_timer = None
-
-        _cancel_grace_timer()
 
         # If already connected to any controller (same or different), tear down
         # cleanly before re-initialising.  A same-IP update means the controller
@@ -789,10 +759,6 @@ class Module(ABC):
         if self.communication.controller_ip:
             self.logger.info("Existing controller connection found, disconnecting before reconnecting")
             self.controller_disconnected()
-            # controller_disconnected() starts a grace timer if recording — cancel it
-            # immediately since we are about to reconnect.
-            _cancel_grace_timer()
-            self.logger.info("Controller rediscovered — cancelled disconnect recording timer")
 
         try:
 
@@ -837,27 +803,20 @@ class Module(ABC):
 
     def controller_disconnected(self):
         """Callback when controller is disconnected"""
-        # What should happen here - we don't want to stop the module altogether, we want to stop recording, deregister controller, and wait for new controller connection.
+        # Deregister the controller and wait for it to come back; a recording
+        # keeps going (below).
         self.logger.info("Controller disconnected")
 
         self.is_connected_to_controller = False
 
-        # Stop recording after a grace period rather than immediately, so a
-        # brief controller restart or network blip doesn't cut the segment.
-        if self.is_recording:
-            grace = self.config.get("module.disconnect_recording_grace_secs", 120)
-            self.logger.info(
-                f"Controller disconnected while recording — will stop in {grace}s "
-                f"unless controller reconnects first"
-            )
-            with self._disconnect_recording_timer_lock:
-                if self._disconnect_recording_timer is not None:
-                    self._disconnect_recording_timer.cancel()
-                self._disconnect_recording_timer = threading.Timer(
-                    grace, self._on_disconnect_grace_expired
-                )
-                self._disconnect_recording_timer.daemon = True
-                self._disconnect_recording_timer.start()
+        # A recording carries on without the controller (decided 2026-12-09):
+        # segments, the low-disk stop and a set duration still run here, and
+        # the controller takes the recording over when it is back. (TTL and
+        # RFID used to stop after 120 s; cameras and mics never did.)
+        if self._recording_active():
+            self.logger.warning(
+                "Controller lost while recording; recording continues until "
+                "the controller is back")
 
         # Stop heartbeats before cleaning up communication
         self.health.stop_heartbeats()
@@ -870,14 +829,6 @@ class Module(ABC):
         self.is_streaming = False
 
         self.logger.info("Controller disconnection cleanup complete, ready for reconnection")
-
-    def _on_disconnect_grace_expired(self):
-        """Called when the disconnect grace period elapses with no reconnection."""
-        with self._disconnect_recording_timer_lock:
-            self._disconnect_recording_timer = None
-        if self.is_recording:
-            self.logger.info("Disconnect grace period expired — stopping recording")
-            self._stop_recording()
 
     """Recording methods"""
     @abstractmethod
@@ -1370,7 +1321,9 @@ class Module(ABC):
 
     @check()
     def _check_recording(self) -> tuple[bool, str]:
-        if self.is_recording:
+        # _recording_active, not is_recording: cameras and mics record
+        # through the Recording component and never set is_recording.
+        if self._recording_active():
             return False, "Module is currently recording"
         else:
             return True, "Module not currently recording"

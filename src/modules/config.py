@@ -618,3 +618,18 @@ class Config:
             self.logger.info("Config updated was True")
             self.configure_module(updated_keys)
 
+_SENSITIVE_KEY_FRAGMENTS = {"password", "credential", "secret", "token"}
+
+
+def sanitise_config(cfg: dict) -> dict:
+    """Copy of `cfg` with the value of every key that names a password,
+    credential, secret or token (at any depth) replaced by "***"."""
+    out = {}
+    for k, v in cfg.items():
+        if any(s in k.lower() for s in _SENSITIVE_KEY_FRAGMENTS):
+            out[k] = "***"
+        elif isinstance(v, dict):
+            out[k] = sanitise_config(v)
+        else:
+            out[k] = v
+    return out

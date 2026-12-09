@@ -416,8 +416,8 @@ plus a JS twin, tested against the same fixture cases.
   `<session>_sound_events.csv` like the TTL CSV), so planned and actual
   steps pair up in analysis. A step more than 20 ms late (to be measured)
   still fires and is counted.
-- On stop, controller loss (the existing disconnect grace) or an error the
-  worker applies `end_state` (TTL already has `_set_all_output_pins_inactive`).
+- On stop or an error the worker applies `end_state`. Controller loss is
+  not a stop: recordings, and so protocols, carry on (decided 2026-12-09) (TTL already has `_set_all_output_pins_inactive`).
 - Heartbeat: current step, next step time, late-step count.
 - Millisecond timing from a Python thread, stated in the editor: ample for
   minute-scale protocols; it warns on pulse widths or rates below a floor

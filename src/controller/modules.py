@@ -310,10 +310,13 @@ class Modules:
         if module is None:
             return
         module.ready_message = message
-        if ready:
-            if module.status != ModuleStatus.RECORDING:
-                module.status = ModuleStatus.READY
-                module.ready_time = time.time()
+        # A recording module stays RECORDING either way: its own readiness
+        # check fails while it records ("Module is currently recording").
+        if module.status == ModuleStatus.RECORDING:
+            pass
+        elif ready:
+            module.status = ModuleStatus.READY
+            module.ready_time = time.time()
         else:
             module.status = ModuleStatus.NOT_READY
         self.broadcast_updated_modules()

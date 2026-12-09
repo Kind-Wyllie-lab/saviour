@@ -554,3 +554,25 @@ class TestValidateReadiness:
             status = m.validate_readiness()
         assert status["ready"] is False
         assert "unexpected boom" in status["message"]
+
+
+class TestRecordingCheckAndControllerLoss:
+    """Cameras and mics record through the Recording component and never set
+    Module.is_recording (found 2026-11-06)."""
+
+    def test_check_sees_component_recording(self):
+        m = _bare_module(recording=MagicMock(is_recording=True))
+        assert m._check_recording() == (False, "Module is currently recording")
+        m.recording.is_recording = False
+        assert m._check_recording()[0] is True
+
+    def test_controller_loss_keeps_recording(self):
+        """Decided 2026-12-09: a recording carries on without the controller
+        (TTL and RFID used to stop after 120 s)."""
+        m = _bare_module(is_recording=True, health=MagicMock(),
+                         communication=MagicMock())
+        with patch.object(_DummyModule, "_stop_recording") as stop:
+            m.controller_disconnected()
+        stop.assert_not_called()
+        assert m.is_recording is True
+        assert m.is_connected_to_controller is False

@@ -780,3 +780,42 @@ class TestExportProgress:
 
         p = _ExportProgress(boom, "s", [], str(tmp_path))
         p.finish()  # must not raise
+
+
+class TestExportConfigFile:
+    """config.json is the live config the recording runs with, redacted,
+    not a copy of active_config.json from disk (2026-05-01 APA sessions
+    carried an unsaved, weeks-old shock zone)."""
+
+    def test_writes_live_config_redacted(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            export = _make_export(tmpdir)
+            with open(export.config.active_config_path, "w") as f:
+                json.dump({"apa": {"shock_zone_start_angle_deg": 180}}, f)
+            export.config.get_all.return_value = {
+                "apa": {"shock_zone_start_angle_deg": 0},
+                "export": {"share_password": "hunter2", "share_ip": "10.0.0.1"},
+            }
+            dest = os.path.join(tmpdir, "session")
+            os.makedirs(dest)
+            export.facade = MagicMock()
+            with patch.object(Export, "_setup_export", return_value=dest):
+                assert export._export_config_file() is True
+            with open(os.path.join(dest, "config.json")) as f:
+                out = json.load(f)
+            assert out["apa"]["shock_zone_start_angle_deg"] == 0
+            assert out["export"]["share_password"] == "***"
+            assert out["export"]["share_ip"] == "10.0.0.1"
+            assert out["_exported_at"].endswith("+00:00")
+
+    def test_once_per_session(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            export = _make_export(tmpdir)
+            dest = os.path.join(tmpdir, "session")
+            os.makedirs(dest)
+            with open(os.path.join(dest, "config.json"), "w") as f:
+                f.write("{}")
+            export.facade = MagicMock()
+            with patch.object(Export, "_setup_export", return_value=dest):
+                assert export._export_config_file() is True
+            export.config.get_all.assert_not_called()

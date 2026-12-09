@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+// Screenshot every page and tab of every frontend variant, in mock mode.
+//
+//   npm run screenshots                         # all five variants
+//   npm run screenshots -- --variants habitat --out /tmp/shots
+//   npm run screenshots -- --recording --guest  # mock left mid-session, signed out
+//
+// One `vite --mode mock` per variant (no controller needed), driven by
+// playwright-core. The browser is the system Chromium (/usr/bin/chromium on
+// the Pis, or CHROMIUM_PATH), so nothing is downloaded. Note: `chromium
+// --headless --screenshot` on its own never finishes on this app (the mock's
+// timers keep the page busy); driving it over CDP works.
+//
+// For each variant: sign in (any 4+ char password works in the mock), put the
+// mock rig at rest (window.__mockSocket.idle(): no active session, so the
+// pages locked while recording open), then click through the sidebar (a
+// reload would reset the mock), and on each page click every [role=tab]
+// (whole-page shot) and every config-card tab (shot of that card). Settings
+// is walked for the controller and one module of each type (--all-devices
+// for every module). A page that hides the sidebar (habitat Monitor) is
+// left with Escape.
+// Writes <out>/<variant>/NNN-<page>[--<tab>].png, report.json (console
+// errors, page errors, "[mock] unhandled" events per shot) and index.html.
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ALL_VARIANTS = ["basic", "loom", "apa", "habitat", "acoustic_startle"];
+
+function parseArgs(argv) {
+  const opts = {
+    variants: ALL_VARIANTS, out: path.join(ROOT, "screenshots-out"),
+    recording: false, guest: false, width: 1440, height: 900, settleMs: 1200,
+    pages: null, port: 5190, tabs: true, allDevices: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => argv[++i];
+    if (a === "--variants") opts.variants = next().split(",");
+    else if (a === "--out") opts.out = path.resolve(next());
+    else if (a === "--recording") opts.recording = true;
+    else if (a === "--guest") opts.guest = true;
+    else if (a === "--no-tabs") opts.tabs = false;
+    else if (a === "--all-devices") opts.allDevices = true;
+    else if (a === "--pages") opts.pages = next().toLowerCase().split(",");
+    else if (a === "--size") [opts.width, opts.height] = next().split("x").map(Number);
+    else if (a === "--settle-ms") opts.settleMs = Number(next());
+    else if (a === "--port") opts.port = Number(next());
+    else if (a === "-h" || a === "--help") {
+      console.log(`usage: screenshots.mjs [--variants a,b] [--out DIR] [--pages name,...]
+  [--recording] [--guest] [--no-tabs] [--all-devices] [--size 1440x900] [--settle-ms 1200] [--port 5190]`);
+      process.exit(0);
+    } else throw new Error(`unknown argument ${a}`);
+  }
+  return opts;
+}
+
+function slug(text) {
+  return String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
+    .slice(0, 40) || "x";
+}
+
+function chromiumPath() {
+  const candidates = [process.env.CHROMIUM_PATH, "/usr/bin/chromium",
+    "/usr/bin/chromium-browser", "/usr/bin/google-chrome"];
+  return candidates.find((p) => p && existsSync(p)); // else Playwright's own
+}
+
+async function startVite(variant, port) {
+  const vite = path.join(ROOT, "node_modules", ".bin", "vite");
+  const proc = spawn(vite, ["--mode", "mock", "--host", "127.0.0.1", "--port",
+    String(port), "--strictPort"], {
+    cwd: ROOT, env: { ...process.env, VITE_VARIANT: variant },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  proc.stdout.on("data", (d) => { log += d; });
+  proc.stderr.on("data", (d) => { log += d; });
+  const url = `http://127.0.0.1:${port}/`;
+  for (let i = 0; i < 100; i++) {
+    if (proc.exitCode !== null) throw new Error(`vite exited:\n${log}`);
+    try {
+      if ((await fetch(url)).ok) return { proc, url };
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  proc.kill();
+  throw new Error(`vite did not start on ${url}:\n${log}`);
+}
+
+async function shootVariant(browser, variant, opts, port) {
+  const dir = path.join(opts.out, variant);
+  mkdirSync(dir, { recursive: true });
+  const { proc, url } = await startVite(variant, port);
+  const shots = [];
+  let events = [];
+  const context = await browser.newContext({
+    viewport: { width: opts.width, height: opts.height }, deviceScaleFactor: 1,
+  });
+  await context.addInitScript(({ guest }) => {
+    if (guest) {
+      localStorage.removeItem("saviour_admin_password");
+      localStorage.setItem("saviour_guest_choice", "true");
+    } else {
+      localStorage.setItem("saviour_admin_password", "dev");
+    }
+  }, { guest: opts.guest });
+  const page = await context.newPage();
+  page.on("console", (m) => {
+    const t = m.text();
+    if (m.type() === "error") events.push({ kind: "console-error", text: t.slice(0, 500) });
+    else if (t.startsWith("[mock] unhandled")) events.push({ kind: "mock-unhandled", text: t });
+  });
+  page.on("pageerror", (e) => events.push({ kind: "page-error", text: String(e.message).slice(0, 500) }));
+
+  let n = 0;
+  const settle = () => page.waitForTimeout(opts.settleMs);
+  async function shoot(name, target = page) {
+    const file = `${String(++n).padStart(3, "0")}-${name}.png`;
+    try {
+      await target.screenshot({ path: path.join(dir, file), timeout: 15000 });
+      shots.push({ file, name, events });
+    } catch (e) {
+      shots.push({ file: null, name, events, error: e.message.split("\n")[0] });
+    }
+    events = [];
+  }
+
+  // Config-card tabs: a shot of the card per tab.
+  async function shootCardTabs(prefix) {
+    const cards = page.locator(".config-card:visible");
+    for (let c = 0; c < await cards.count(); c++) {
+      const card = cards.nth(c);
+      const buttons = card.locator(".config-tab-btn");
+      const count = await buttons.count();
+      if (!count) {
+        await shoot(prefix, card);
+        continue;
+      }
+      for (let b = 0; b < count; b++) {
+        const btn = buttons.nth(b);
+        const tabLabel = (await btn.textContent())?.trim() || `tab${b}`;
+        await btn.click();
+        await page.waitForTimeout(300);
+        await shoot(`${prefix}--${slug(tabLabel)}`, card);
+      }
+    }
+  }
+
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".main-nav", { timeout: 20000 });
+    await settle();
+    if (!opts.recording) {
+      await page.evaluate(() => window.__mockSocket?.idle?.());
+      await settle();
+    }
+    const nav = await page.$$eval(".main-nav a.nav-link", (as) =>
+      as.map((a) => ({ href: a.getAttribute("href"), label: a.textContent.trim() })));
+    for (const { href, label } of nav) {
+      const name = slug(label);
+      if (opts.pages && !opts.pages.includes(name)) continue;
+      try {
+        await page.click(`.main-nav a.nav-link[href="${href}"]`, { timeout: 8000 });
+      } catch (e) {
+        // Something covers the nav (a modal?): record what the page shows.
+        events.push({ kind: "page-error", text: `nav click: ${e.message.split("\n")[0]}` });
+        await shoot(`${name}--blocked`);
+        continue;
+      }
+      await settle();
+      await shoot(name);
+      const navCovered = await page.evaluate(() => {
+        const nav = document.querySelector(".main-nav");
+        if (!nav || !nav.offsetParent) return true;
+        const r = nav.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 10);
+        return !hit || !nav.contains(hit);
+      });
+      if (navCovered) {
+        await page.keyboard.press("Escape");
+        await settle();
+        continue;
+      }
+      if (!opts.tabs) continue;
+
+      // Page-level tab strips (System, Gates, ...): whole-page shot per tab.
+      const tabs = page.locator("[role=tab]:visible");
+      for (let i = 0; i < await tabs.count(); i++) {
+        const tab = tabs.nth(i);
+        const tabLabel = (await tab.textContent())?.trim() || `tab${i}`;
+        if ((await tab.getAttribute("aria-selected")) === "true" && i === 0) continue;
+        await tab.click();
+        await settle();
+        await shoot(`${name}--${slug(tabLabel)}`);
+      }
+      // Settings: every device in the "Configuring" dropdown, then its card.
+      const select = page.locator("select.settings-device-select");
+      if (await select.count()) {
+        const options = await select.locator("option").evaluateAll((os, all) => {
+          const seen = new Set();
+          return os.filter((o) => {
+            const group = o.parentElement.tagName === "OPTGROUP" ? o.parentElement.label : o.value;
+            if (!all && seen.has(group)) return false;
+            seen.add(group);
+            return true;
+          }).map((o) => ({ value: o.value, label: o.textContent.trim() }));
+        }, opts.allDevices);
+        for (const opt of options) {
+          await select.selectOption(opt.value);
+          await settle();
+          await shootCardTabs(`${name}--${slug(opt.label)}`);
+        }
+      } else {
+        await shootCardTabs(name);
+      }
+    }
+  } finally {
+    await context.close();
+    proc.kill();
+  }
+  return shots;
+}
+
+function writeIndex(out, report) {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const sections = Object.entries(report).map(([variant, shots]) => `
+<h2>${esc(variant)}</h2><div class="grid">${shots.map((s) => `
+<figure>${s.file ? `<a href="${variant}/${s.file}"><img src="${variant}/${s.file}" loading="lazy"></a>`
+    : `<div class="err">${esc(s.error)}</div>`}
+<figcaption>${esc(s.name)}${s.events.length ? `<ul>${s.events.map((e) =>
+      `<li class="${e.kind}">${esc(e.kind)}: ${esc(e.text)}</li>`).join("")}</ul>` : ""}</figcaption>
+</figure>`).join("")}</div>`).join("");
+  writeFileSync(path.join(out, "index.html"), `<!DOCTYPE html><meta charset="utf-8">
+<title>SAVIOUR UI screenshots</title><style>
+body{font:14px system-ui;margin:20px;background:#f4f4f4}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+figure{margin:0;background:#fff;padding:8px;border-radius:6px}
+img{width:100%;border:1px solid #ddd}figcaption{font-weight:600;margin-top:4px}
+ul{font-weight:400;font-size:12px;margin:4px 0;padding-left:16px}
+.page-error,.console-error{color:#b00}.mock-unhandled{color:#777}.err{color:#b00}
+</style><h1>SAVIOUR UI screenshots</h1><p>${new Date().toISOString()}</p>${sections}`);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  mkdirSync(opts.out, { recursive: true });
+  const browser = await chromium.launch({
+    executablePath: chromiumPath(), args: ["--no-sandbox", "--disable-gpu"],
+  });
+  const report = {};
+  let failed = false;
+  try {
+    for (const [i, variant] of opts.variants.entries()) {
+      process.stdout.write(`${variant}: `);
+      try {
+        report[variant] = await shootVariant(browser, variant, opts, opts.port + i);
+        const errs = report[variant].filter((s) => s.error || s.events.some(
+          (e) => e.kind !== "mock-unhandled")).length;
+        console.log(`${report[variant].length} shots, ${errs} with errors`);
+      } catch (e) {
+        failed = true;
+        report[variant] = [{ file: null, name: "variant", events: [], error: e.message }];
+        console.log(`FAILED: ${e.message.split("\n")[0]}`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  writeFileSync(path.join(opts.out, "report.json"), JSON.stringify(report, null, 2));
+  writeIndex(opts.out, report);
+  console.log(`index: ${path.join(opts.out, "index.html")}`);
+  process.exit(failed ? 1 : 0);
+}
+
+main();

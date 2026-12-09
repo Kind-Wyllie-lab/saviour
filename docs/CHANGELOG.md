@@ -13,6 +13,20 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-09
 
+- **UI screenshot harness.** `npm run screenshots` (`src/controller/frontend/
+  scripts/screenshots.mjs`) runs each variant's mock dev server and drives the
+  system Chromium through `playwright-core` (new dev dependency, no browser
+  download): signs in, puts the mock rig at rest (`__mockSocket.idle()`, new),
+  clicks through the sidebar, every page tab, the Settings device list (one
+  module per type, `--all-devices` for all) and every config-card tab, and
+  writes PNGs, `report.json` (console errors, page errors, unhandled mock
+  events per shot) and an `index.html` contact sheet. All five variants: ~190
+  shots in ~4 min on the controller. `chromium --headless --screenshot` alone
+  never finishes on this app (why earlier attempts saw a blank page); CDP does.
+  First findings, fixed: System → Network rows keyed by IP only (duplicate keys
+  when two modules share an IP, as on a dual-camera Pi); the controller card's
+  Rig tab hid four of its seven columns behind a sideways scroll, now the card
+  widens on that tab. Others listed in `plans/v0.12-targets.md`.
 - **Legacy `start_recording` duration fixed, and a stale auto-stop thread.**
   `"start_recording duration=60"` delivers the duration as a string, and
   `duration > 0` raised `TypeError`; `_parse_duration_s` now takes int,

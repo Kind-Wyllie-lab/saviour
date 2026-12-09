@@ -99,6 +99,18 @@ class MockSocket {
         setModuleStatus: (id, status) => {
           if (state.modules[id]) { state.modules[id].status = status; this._fire("modules_update", clone(state.modules)); }
         },
+        // The rig at rest: no active session, nothing recording, so the pages
+        // locked while recording open (scripts/screenshots.mjs uses this).
+        idle: () => {
+          for (const m of Object.values(state.modules)) {
+            if (m.status === "RECORDING") { m.status = "READY"; m.recording = false; }
+          }
+          for (const s of Object.values(state.sessions || {})) {
+            if (s && s.state === "active") { s.state = "stopped"; s.end_time = new Date().toISOString(); }
+          }
+          state.systemState.recording = false;
+          this._pushAll();
+        },
         // Stop arduino_state for `ms` (default 5 s) to see the stale display.
         silenceArduino: (ms = 5000) => { state.apa.silentUntil = Date.now() + ms; },
         get apa() { return state.apa; },

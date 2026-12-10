@@ -31,6 +31,11 @@ INSTALL_DIR = "/usr/local/src/saviour"
 MEND_REBOOT_REQUIRED_EXIT = 10
 # Transient unit name for a detached run_mend (see Module.run_mend).
 MEND_UNIT = "saviour-mend"
+# Held by whichever process is applying an update, so the second module
+# process on a dual_camera Pi doesn't rsync over the same checkout at once.
+UPDATE_LOCK_FILE = "/run/saviour-update.lock"
+DEFAULT_RECORDING_FOLDER = "/var/lib/saviour/recordings"
+DEFAULT_EXPORT_MOUNT = "/mnt/export"
 RETYPE_UNIT = "saviour-retype"
 SAVIOUR_CONFIG = "/usr/local/bin/saviour-config"
 
@@ -66,6 +71,7 @@ from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
 from src.shared import sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
+from src.shared.service_unit import PRIMARY_UNIT, camera_index, service_unit
 from src.shared.zip_extract import extract_preserving_permissions
 
 
@@ -143,6 +149,13 @@ class Module(ABC):
     _WATCHDOG_HEARTBEAT_STALL_S = 60
     _WATCHDOG_COMMAND_STALL_S = 300
 
+    # A type that runs one module process per camera on one Pi (dual_camera,
+    # plans/dual-camera-module.md). Each process reads its camera index from
+    # the environment (src/shared/service_unit.py) and gets its own module
+    # ID, active config, recording folder and export mount; only index 0
+    # does the Pi-wide jobs (PTP restarts, SSH settings).
+    MULTI_INSTANCE = False
+
     def __init__(self, module_type: str):
         # Setup logging first
         self.logger = logging.getLogger(__name__)
@@ -152,6 +165,8 @@ class Module(ABC):
 
         # Module type
         self.module_type = module_type
+        # Camera index on a multi-instance Pi; None for every other type.
+        self.instance_index: int | None = camera_index() if self.MULTI_INSTANCE else None
         self.module_id = self.generate_module_id(self.module_type)
         self.description = "No description" # A human readable description to be overridden by child classes
         self.version = self._get_version()
@@ -160,7 +175,9 @@ class Module(ABC):
         self.logger.info(f"Initializing {self.module_type} module {self.module_id}, SAVIOUR {self.version}")
 
         # Manager objects
-        self.config = Config()
+        active_path = self._instance_active_config_path()
+        self.config = Config(active_config_path=active_path) if active_path else Config()
+        self._apply_instance_paths()
 
         # Ensure group is set — active_config.json created before this field
         # existed (or saved with an empty value) would otherwise override the
@@ -172,6 +189,10 @@ class Module(ABC):
             self.config.set("module.group", self.module_type)
 
         self.export = Export(module_id=self.module_id, config=self.config) # Export object - exports to samba share
+        if not self.is_primary_instance:
+            # Its own mount: the readiness check mounts the share and unmounts
+            # it after, which would pull it from under camera 0's export.
+            self.export.mount_point = f"{DEFAULT_EXPORT_MOUNT}_c{self.instance_index}"
         self.communication = Communication(config=self.config) # Communication object - handles ZMQ messaging
         self.health = Health(config=self.config) # Health object - monitors system health e.g. temperature, resource utilisation, ptp sync
         self.ptp = PTP(role=PTPRole.SLAVE) # PTP object - initialises ptp sync
@@ -185,7 +206,7 @@ class Module(ABC):
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {
-            'restart_ptp': self.ptp.restart, # Restart PTP services
+            'restart_ptp': self._restart_ptp, # Restart PTP services
             'get_health': self.health.get_health,
             'start_recording': self.recording.start_recording,
             'stop_recording': self.recording.stop_recording,
@@ -317,6 +338,42 @@ class Module(ABC):
         return self.config.get("module.group")
 
 
+    # ── Several module processes on one Pi (MULTI_INSTANCE) ──────────────────
+
+    @property
+    def is_primary_instance(self) -> bool:
+        """True for every ordinary module and for camera 0 of a dual_camera
+        Pi: the process that does the Pi-wide jobs."""
+        return not getattr(self, "instance_index", None)
+
+    def _instance_active_config_path(self) -> str | None:
+        """Camera 1+ keeps its config beside camera 0's, in c<N>/; camera 0
+        keeps the usual path, which saviour-config and mend also read."""
+        if self.is_primary_instance:
+            return None
+        return f"/etc/saviour/module/c{self.instance_index}/active_config.json"
+
+    def _apply_instance_paths(self) -> None:
+        """Camera 1+ records under its own folder, unless one was set by hand.
+        Written straight into the config dict: ``_recording_folder`` is a
+        private key, which Config.set() refuses."""
+        if self.is_primary_instance:
+            return
+        folder = f"{DEFAULT_RECORDING_FOLDER}_c{self.instance_index}"
+        rec = self.config.config.setdefault("recording", {})
+        for key in ("recording_folder", "_recording_folder"):
+            if rec.get(key) in (None, "", DEFAULT_RECORDING_FOLDER):
+                rec[key] = folder
+
+    def _restart_ptp(self) -> dict:
+        """PTP serves the whole Pi: on a dual_camera Pi only camera 0
+        restarts it, so a restart sent to both doesn't run twice."""
+        if not self.is_primary_instance:
+            return {"status": "skipped",
+                    "message": "PTP on this Pi is managed by camera 0"}
+        return self.ptp.restart()
+
+
     def reboot(self) -> None:
         os.system("sudo reboot now")
 
@@ -332,7 +389,9 @@ class Module(ABC):
                 "output": "Service restarting…",
             })
             _time.sleep(1)
-            subprocess.run(["sudo", "systemctl", "restart", "saviour.service"])
+            # Its own unit: on a dual_camera Pi camera 1 restarts alone,
+            # camera 0 (saviour.service) takes camera 1 with it (PartOf).
+            subprocess.run(["sudo", "systemctl", "restart", service_unit()])
         threading.Thread(target=_do_restart, daemon=True, name="saviour-restart").start()
         return {"result": "started"}
 
@@ -352,6 +411,15 @@ class Module(ABC):
             try:
                 if not controller_url:
                     raise ValueError("controller_url parameter is required")
+                if not self._take_update_lock():
+                    self.communication.send_status({
+                        "type": "cmd_ack",
+                        "command": "update_saviour",
+                        "result": "success",
+                        "output": ("Another module process on this Pi is already "
+                                   "applying the update; it restarts both."),
+                    })
+                    return
 
                 pkg_url = f"{controller_url.rstrip('/')}/update/package"
                 self.logger.info(f"Downloading update from {pkg_url}")
@@ -434,7 +502,9 @@ class Module(ABC):
                 })
                 import time as _time
                 _time.sleep(2)
-                subprocess.Popen(["sudo", "systemctl", "restart", "saviour.service"])
+                # The Pi's primary unit: on a dual_camera Pi that restarts
+                # both camera processes (saviour-cam1 is PartOf it).
+                subprocess.Popen(["sudo", "systemctl", "restart", PRIMARY_UNIT])
 
             except Exception as e:
                 self.logger.error(f"SAVIOUR update failed: {e}")
@@ -497,6 +567,8 @@ class Module(ABC):
         Waits and retries: the module's ZMQ link can come up before the
         controller's web server does (desk fleet 2026-10-16: connected 0.5 s
         before Flask served), and the settings come from the web server."""
+        if not self.is_primary_instance:
+            return  # sshd is Pi-wide: camera 0's process keeps it in step
         def _sync():
             for i, delay in enumerate(SSH_SYNC_DELAYS_S):
                 time.sleep(delay)
@@ -506,6 +578,28 @@ class Module(ABC):
                     return
 
         threading.Thread(target=_sync, daemon=True, name="ssh-sync").start()
+
+    def _take_update_lock(self) -> bool:
+        """One update at a time per Pi (two module processes on a dual_camera
+        Pi both get update_saviour). Held until this process exits, which the
+        update's own service restart does. True also when locking itself
+        fails: only a lock held by the other process skips the update."""
+        try:
+            import fcntl
+            fh = open(UPDATE_LOCK_FILE, "a+")
+        except (ImportError, OSError) as e:
+            self.logger.debug(f"update lock unavailable ({e}); updating anyway")
+            return True
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fh.close()
+            self.logger.info("Update already being applied by another process on this Pi")
+            return False
+        except OSError as e:
+            self.logger.debug(f"update lock failed ({e}); updating anyway")
+        self._update_lock_fh = fh
+        return True
 
     def run_mend(self, reboot: bool = False) -> dict:
         """Run mend.sh to repair/refresh this device's dependencies, config,
@@ -1129,10 +1223,10 @@ class Module(ABC):
         return {
             "result": "success",
             "logs": self._journal(
-                ["-u", "saviour.service", "-n", "3000",
+                ["-u", service_unit(), "-n", "3000",
                  "--output=short-precise"]),
             "logs_prevboot": self._journal(
-                ["-u", "saviour.service", "-b", "-1", "-n", "1000",
+                ["-u", service_unit(), "-b", "-1", "-n", "1000",
                  "--output=short-precise"]),
             "kernel_prevboot": self._journal(["-k", "-b", "-1", "-n", "2000"]),
             "boots": self._journal(["--list-boots"]),
@@ -1626,6 +1720,12 @@ class Module(ABC):
         # mac = hex(uuid.getnode())[2:]  # Gets MAC address as hex, removes '0x' prefix (old method, led to MAC changing)
         mac = self.get_mac_address("eth0")
         short_id = mac[-4:]  # Takes last 4 characters
+        # One module per camera on a dual_camera Pi: "dual_camera_5e4fc1".
+        # No separator before the index, so the controller's type-from-ID
+        # (rsplit on "_") and export's short ID (last "_" part) still work.
+        index = getattr(self, "instance_index", None)
+        if index is not None and module_type == self.module_type:
+            short_id = f"{short_id}c{index}"
         return f"{module_type}_{short_id}"  # e.g., "camera_5e4f"
 
 

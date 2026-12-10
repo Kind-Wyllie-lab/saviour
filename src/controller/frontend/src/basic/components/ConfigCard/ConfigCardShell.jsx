@@ -169,7 +169,7 @@ function ConfigCardShell({
               isDirty={isDirty}
               saveStatus={saveStatus}
               saveDisabled={saveDisabled}
-              error={refusedError}
+              error={refusedError || (saveStatus === "failed" && module.config_sync_error) || null}
               lockedReason={lockedReason}
             />
           </div>

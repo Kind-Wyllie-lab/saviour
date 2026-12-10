@@ -13,6 +13,16 @@
 const MOCK = import.meta.env.VITE_MOCK === "1";
 
 const host = (m) => (typeof m === "string" ? m : m?.ip);
+
+// A dual_camera Pi runs one module per camera ("dual_camera_<mac4>c<N>"),
+// camera N serving its preview on 8080 + N (camera_base.stream_port); every
+// other camera serves on 8080. Takes a module object, or an id string.
+const DUAL_CAMERA_ID = /^dual_camera_[0-9a-f]{4}c(\d)$/i;
+export function cameraPort(moduleOrId) {
+  const id = typeof moduleOrId === "string" ? moduleOrId : moduleOrId?.id;
+  const m = id ? DUAL_CAMERA_ID.exec(id) : null;
+  return 8080 + (m ? Number(m[1]) : 0);
+}
 const label = (m) =>
   typeof m === "string" ? m : (m?.name || m?.id || "camera");
 
@@ -26,7 +36,7 @@ function mockOrigin(moduleOrIp) {
 }
 
 /** Live MJPEG stream URL. */
-export function videoFeedUrl(moduleOrIp, { port = 8080, key } = {}) {
+export function videoFeedUrl(moduleOrIp, { port = cameraPort(moduleOrIp), key } = {}) {
   const nonce = key != null ? `t=${key}` : "";
   if (MOCK) {
     const q = `label=${encodeURIComponent(label(moduleOrIp))}${nonce ? `&${nonce}` : ""}`;
@@ -38,7 +48,7 @@ export function videoFeedUrl(moduleOrIp, { port = 8080, key } = {}) {
 /** Single-frame JPEG snapshot URL. Served by MJPEGStreamServer on every
  *  module type that exposes a monitoring stream, at the same port as
  *  /video_feed (cameras 8080, microphone 8081, ttl 8082, rfid 8083). */
-export function snapshotUrl(moduleOrIp, { port = 8080 } = {}) {
+export function snapshotUrl(moduleOrIp, { port = cameraPort(moduleOrIp) } = {}) {
   const t = Date.now();
   if (MOCK) {
     return `/mock-media/frame.svg?t=${t}&label=${encodeURIComponent(label(moduleOrIp))}`;
@@ -48,7 +58,7 @@ export function snapshotUrl(moduleOrIp, { port = 8080 } = {}) {
 
 /** The camera's latest exposure sample (histogram, clipping, verdict):
  *  camera_base's /exposure.json. null in mock mode (no module to ask). */
-export function exposureUrl(moduleOrIp, { port = 8080 } = {}) {
+export function exposureUrl(moduleOrIp, { port = cameraPort(moduleOrIp) } = {}) {
   if (MOCK) return null;
   return `http://${host(moduleOrIp)}:${port}/exposure.json?t=${Date.now()}`;
 }

@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import json
+import os
 import queue
 import re
 import signal
@@ -42,8 +44,11 @@ import threading
 import time
 from pathlib import Path
 
+# Camera Module 3 (IMX708) sensor modes: 1536x864 @120 (a 3072x1728 centre crop,
+# so a narrower view), 2304x1296 @56 (full view, 2x2 binned), 4608x2592 @14.
+# pick_sensor_mode serves each point from the smallest mode that holds it.
 DEFAULT_POINTS = [
-    "1280x720@30", "1280x720@60", "1920x1080@30", "1920x1080@50", "2304x1296@30",
+    "1536x864@30", "1536x864@60", "1920x1080@30", "2304x1296@30", "2304x1296@50",
 ]
 CSV_COLUMNS = [
     "frame_id", "timestamp_ns", "timestamp_utc", "wall_mono_offset_s",
@@ -53,6 +58,8 @@ CSV_COLUMNS = [
 BUFFER_COUNT = 16  # camera_base._BUFFER_COUNT
 STREAM_FPS = 24  # preview throttle above 35 fps, as camera_base._STREAM_FPS
 HOST = socket.gethostname().replace("_", "-")
+LOCK_PATH = Path("/tmp/dual_camera_bench.lock")
+WORKER_ENV = "DUAL_BENCH_WORKER"  # set on a grid's own workers: they skip the lock
 
 
 def parse_point(text: str) -> tuple[int, int, float]:
@@ -242,8 +249,10 @@ def count_ts_frames(path: Path) -> int | None:
              "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
             capture_output=True, text=True, timeout=600,
         )
-        return int(r.stdout.strip())
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        # MPEG-TS prints the stream once under its program and once on its own
+        # ("1801\n\n1801\n"): take the first value.
+        return int(r.stdout.split()[0])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return None
 
 
@@ -279,16 +288,140 @@ def get_throttled() -> str:
         return ""
 
 
-def sample_system(path: Path, stop: threading.Event) -> dict:
+def read_meminfo_kb(*keys: str) -> list[int | None]:
+    vals: dict[str, int] = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                name, _, rest = line.partition(":")
+                vals[name] = int(rest.split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    return [vals.get(k) for k in keys]
+
+
+def block_device_of(path: Path) -> str | None:
+    """Kernel name (e.g. mmcblk0p2) of the block device holding `path`."""
+    st = path.stat()
+    dev = f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+    try:
+        for line in Path(f"/sys/dev/block/{dev}/uevent").read_text().splitlines():
+            if line.startswith("DEVNAME="):
+                return line.split("=", 1)[1]
+    except OSError:
+        pass
+    return None
+
+
+def read_diskstats_raw(dev: str) -> list[int] | None:
+    """/proc/diskstats counters for `dev` (index 0 = reads completed; 4 writes
+    completed, 6 sectors written, 7 ms spent writing, 8 requests in flight)."""
+    try:
+        with open("/proc/diskstats") as f:
+            for line in f:
+                p = line.split()
+                if p[2] == dev:
+                    return [int(x) for x in p[3:]]
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def read_diskstats(dev: str) -> tuple[int, int] | None:
+    """(reads + writes completed, requests in flight) for `dev`."""
+    raw = read_diskstats_raw(dev)
+    return (raw[0] + raw[4], raw[8]) if raw else None
+
+
+def disk_rates(prev: list[int] | None, cur: list[int] | None,
+               dt: float) -> list[float | int | None]:
+    """[write MB/s, mean write latency ms (iostat w_await), in flight] between
+    two samples: the latency is what a camera's file write waits on."""
+    if not prev or not cur or dt <= 0:
+        return [None, None, None]
+    writes = cur[4] - prev[4]
+    mb_s = (cur[6] - prev[6]) * 512 / 1e6 / dt
+    await_ms = (cur[7] - prev[7]) / writes if writes else 0.0
+    return [round(mb_s, 2), round(await_ms, 1), cur[8]]
+
+
+DISK_POLL_S = 0.05
+DISK_STALL_MS = 100.0
+
+
+def watch_disk(dev: str, path: Path, stop: threading.Event) -> dict:
+    """Log every interval of >= DISK_STALL_MS in which `dev` had requests in
+    flight but completed none: the storage stall that would hold up a camera's
+    file writes (and, past its ~0.5 s of buffers, drop frames on every camera
+    writing to that device at once). Only reads kernel counters."""
+    stalls: list[float] = []
+    last = read_diskstats(dev)
+    if last is None:
+        return {}
+    stall_start = None  # (monotonic, wall, dirty_kb, writeback_kb)
+    max_inflight = 0
+    with path.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["start_utc", "duration_ms", "max_in_flight",
+                    "dirty_kb_at_start", "writeback_kb_at_start"])
+        while not stop.wait(DISK_POLL_S):
+            cur = read_diskstats(dev)
+            if cur is None:
+                continue
+            done, inflight = cur
+            if inflight > 0 and done == last[0]:
+                if stall_start is None:
+                    stall_start = (time.monotonic(), time.time(),
+                                   *read_meminfo_kb("Dirty", "Writeback"))
+                    max_inflight = 0
+                max_inflight = max(max_inflight, inflight)
+            elif stall_start is not None:
+                ms = (time.monotonic() - stall_start[0]) * 1000
+                if ms >= DISK_STALL_MS:
+                    stalls.append(ms)
+                    wall = stall_start[1]
+                    w.writerow([
+                        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(wall))
+                        + f".{int(wall % 1 * 1000):03d}Z",
+                        round(ms), max_inflight, stall_start[2], stall_start[3],
+                    ])
+                    f.flush()
+                stall_start = None
+            last = cur
+    return {
+        "disk_dev": dev,
+        "disk_stalls": len(stalls),
+        "disk_stall_max_ms": round(max(stalls)) if stalls else 0,
+    }
+
+
+def _watch_disk_into(result: dict, dev: str, path: Path,
+                     stop: threading.Event) -> None:
+    result.update(watch_disk(dev, path, stop))
+
+
+def sample_system(path: Path, stop: threading.Event,
+                  dev: str | None = None) -> dict:
     prev = read_cpu()
+    disk_prev = read_diskstats_raw(dev) if dev else None
+    awaits: list[float] = []
     busy_means: list[float] = []
     temps: list[float] = []
     with path.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["t_s", "temp_c"] + [f"cpu{i}_pct" for i in range(len(prev))])
+        w.writerow(["t_s", "temp_c"] + [f"cpu{i}_pct" for i in range(len(prev))]
+                   + ["dirty_kb", "writeback_kb", "write_mb_s", "write_await_ms",
+                      "disk_in_flight"])
         t0 = time.monotonic()
+        t_prev = t0
         while not stop.wait(1.0):
             cur = read_cpu()
+            now = time.monotonic()
+            disk_cur = read_diskstats_raw(dev) if dev else None
+            disk = disk_rates(disk_prev, disk_cur, now - t_prev)
+            disk_prev, t_prev = disk_cur, now
+            if disk[1] is not None:
+                awaits.append(disk[1])
             pcts = [
                 100 * (b1 - b0) / max(1, t1 - t0_)
                 for (b0, t0_), (b1, t1) in zip(prev, cur)
@@ -299,16 +432,20 @@ def sample_system(path: Path, stop: threading.Event) -> dict:
                 temps.append(temp)
             busy_means.append(sum(pcts) / len(pcts))
             w.writerow([round(time.monotonic() - t0, 1), temp]
-                       + [round(p, 1) for p in pcts])
+                       + [round(p, 1) for p in pcts]
+                       + read_meminfo_kb("Dirty", "Writeback") + disk)
+            f.flush()
     return {
         "cpu_mean_pct": round(statistics.mean(busy_means), 1) if busy_means else None,
         "cpu_max_pct": round(max(busy_means), 1) if busy_means else None,
         "temp_max_c": max(temps) if temps else None,
+        "write_await_max_ms": max(awaits) if awaits else None,
     }
 
 
-def _sample_into(result: dict, path: Path, stop: threading.Event) -> None:
-    result.update(sample_system(path, stop))
+def _sample_into(result: dict, path: Path, stop: threading.Event,
+                 dev: str | None) -> None:
+    result.update(sample_system(path, stop, dev))
 
 
 def run_grid(args: argparse.Namespace) -> int:
@@ -325,6 +462,7 @@ def run_grid(args: argparse.Namespace) -> int:
         "container_frames", "encoder_drops", "dropped_before_total",
         "delta_ms_median", "delta_ms_p99", "delta_ms_max", "callback_ms_p99",
         "sync_ready_frame", "cpu_mean_pct", "cpu_max_pct", "temp_max_c",
+        "disk_dev", "disk_stalls", "disk_stall_max_ms", "write_await_max_ms",
         "throttled_before", "throttled_after",
     ]
     for point in args.points:
@@ -337,10 +475,17 @@ def run_grid(args: argparse.Namespace) -> int:
         stop = threading.Event()
         sys_result: dict = {}
         pdir.mkdir(parents=True, exist_ok=True)
+        disk_dev = block_device_of(pdir)
         sampler = threading.Thread(
-            target=_sample_into, args=(sys_result, pdir / "system.csv", stop),
+            target=_sample_into,
+            args=(sys_result, pdir / "system.csv", stop, disk_dev),
             daemon=True,
         )
+        disk_watcher = threading.Thread(
+            target=_watch_disk_into,
+            args=(sys_result, disk_dev, pdir / "disk_stalls.csv", stop),
+            daemon=True,
+        ) if disk_dev else None
         procs = [
             subprocess.Popen([
                 sys.executable, __file__, "run", "--camera", str(cam),
@@ -348,10 +493,12 @@ def run_grid(args: argparse.Namespace) -> int:
                 "--sync", sync, "--bitrate-mb", str(args.bitrate_mb),
                 "--duration-s", str(args.duration_s), "--settle-s",
                 str(args.settle_s), "--label", label, "--out", str(pdir),
-            ])
+            ], env={**os.environ, WORKER_ENV: "1"})
             for cam, sync in zip(cameras, syncs)
         ]
         sampler.start()
+        if disk_watcher:
+            disk_watcher.start()
         try:
             for p in procs:
                 p.wait()
@@ -362,9 +509,16 @@ def run_grid(args: argparse.Namespace) -> int:
                 p.wait()
             stop.set()
             sampler.join()
+            if disk_watcher:
+                disk_watcher.join()
             return 130
         stop.set()
         sampler.join()
+        if disk_watcher:
+            disk_watcher.join()
+        for cam, p in zip(cameras, procs):
+            if p.returncode:
+                print(f"    camera {cam} worker exited {p.returncode}", flush=True)
         throttled_after = get_throttled()
         with results.open("a", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
@@ -383,7 +537,28 @@ def run_grid(args: argparse.Namespace) -> int:
     return 0
 
 
+def take_lock():
+    """One bench at a time: a second copy would fight the first for the cameras
+    (`Device or resource busy`) and skew its drops and CPU figures."""
+    fh = LOCK_PATH.open("a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.seek(0)
+        holder = fh.read().strip() or "?"
+        sys.exit(f"another dual_camera_bench is running (pid {holder}); "
+                 f"wait for it or stop it first")
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh  # held until this process exits
+
+
 def main() -> int:
+    # libcamera logs every stream configuration at INFO, burying the summaries;
+    # LIBCAMERA_LOG_LEVELS=*:INFO in the environment brings it back.
+    os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:ERROR")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -410,6 +585,7 @@ def main() -> int:
     g.add_argument("--cooldown-s", type=float, default=60.0)
 
     args = ap.parse_args()
+    lock = None if os.environ.get(WORKER_ENV) else take_lock()  # noqa: F841 -- held open
     return run_camera(args) if args.cmd == "run" else run_grid(args)
 
 

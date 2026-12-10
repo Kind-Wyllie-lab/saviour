@@ -39,6 +39,12 @@ ZMQ_PORT = 5555
 DEFAULT_CONTROLLER_IP = "10.0.0.1"
 CONTROLLER_SERVICES = ["saviour", "ptp4l", "phc2sys", "dnsmasq", "smbd"]
 MODULE_SERVICES = ["saviour", "ptp4l", "phc2sys"]
+
+
+def module_services() -> list[str]:
+    """MODULE_SERVICES plus camera 1+ of a dual_camera Pi (saviour-cam<N>)."""
+    extra = sorted(p.stem for p in Path("/etc/systemd/system").glob("saviour-cam[0-9]*.service"))
+    return [MODULE_SERVICES[0], *extra, *MODULE_SERVICES[1:]]
 REPO = Path(__file__).resolve().parent
 
 # ── output helpers ────────────────────────────────────────────────────────────
@@ -490,7 +496,7 @@ def gather_module(cfg: dict[str, str]) -> dict:
 def render_module(cfg: dict[str, str], d: dict) -> list[str]:
     out = header(cfg, "module", local_version(), uptime_s(), None)
     out.append("")
-    out.append(row("services", fmt_services(service_states(MODULE_SERVICES))))
+    out.append(row("services", fmt_services(service_states(module_services()))))
     ip = d["controller_ip"]
     if d["controller_zmq"]:
         ctl = ok(f"reachable (port {ZMQ_PORT} open)")

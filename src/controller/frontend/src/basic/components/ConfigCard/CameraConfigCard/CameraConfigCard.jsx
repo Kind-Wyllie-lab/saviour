@@ -115,6 +115,30 @@ function bestSensorMode(sensorModes, width, height, fps) {
   );
 }
 
+// Per-camera load caps a camera type reports in its config (dual_camera:
+// camera._max_pixel_rate = width x height x fps, camera._max_fps), or null.
+// The module refuses a save over them; this only greys options and explains.
+function cameraLimits(config) {
+  const cam = config?.camera ?? {};
+  const rate = Number(cam._max_pixel_rate) || null;
+  const fps = Number(cam._max_fps) || null;
+  return rate || fps ? { rate, fps } : null;
+}
+
+function overLimit(limits, width, height, fps) {
+  if (!limits || !width || !height || !fps) return false;
+  if (limits.fps && Number(fps) > limits.fps) return true;
+  return !!limits.rate && Number(width) * Number(height) * Number(fps) > limits.rate;
+}
+
+function maxFpsAtSize(limits, width, height) {
+  if (!limits || !width || !height) return null;
+  const caps = [];
+  if (limits.rate) caps.push(Math.floor(limits.rate / (Number(width) * Number(height))));
+  if (limits.fps) caps.push(Math.floor(limits.fps));
+  return caps.length ? Math.max(1, Math.min(...caps)) : null;
+}
+
 function detectPreset(presetList, width, height, fps) {
   return presetList.find(p => p.width === width && p.height === height && p.fps === fps)?.key ?? "custom";
 }
@@ -482,6 +506,9 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const maxWidth         = sensorModes.length ? Math.max(...sensorModes.map(m => m.size[0])) : 9999;
   const maxHeight        = sensorModes.length ? Math.max(...sensorModes.map(m => m.size[1])) : 9999;
   const maxFpsAll        = sensorModes.length ? Math.max(...sensorModes.map(m => m.fps)) : 999;
+  const limits           = cameraLimits(module.config);
+  const limitFps         = maxFpsAtSize(limits, currentWidth, currentHeight);
+  const isOverLimit      = overLimit(limits, currentWidth, currentHeight, currentFps);
   const overlayTimestamp = cam.overlay_timestamp ?? true;
   const brightness       = cam.brightness ?? 0;
   const bitrateMb        = cam.bitrate_mb ?? 0;
@@ -688,11 +715,14 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                     const preset = presets.find(p => p.key === e.target.value);
                     if (preset) handlePresetSelect(preset);
                   }}>
-                  {presets.map(p => (
-                    <option key={p.key} value={p.key}>
-                      {p.label}{p.sub ? ` - ${p.sub}` : ""}
-                    </option>
-                  ))}
+                  {presets.map(p => {
+                    const over = overLimit(limits, p.width, p.height, p.fps);
+                    return (
+                      <option key={p.key} value={p.key} disabled={over}>
+                        {p.label}{p.sub ? ` - ${p.sub}` : ""}{over ? " (over this Pi's limit)" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}
@@ -712,7 +742,7 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                 </div>
                 <div className="form-field">
                   <label>FPS:</label>
-                  <input type="number" min="1" max={maxFpsAll} step="1"
+                  <input type="number" min="1" max={limitFps != null ? Math.min(maxFpsAll, limitFps) : maxFpsAll} step="1"
                     value={currentFps ?? ""}
                     disabled={currentSyncMode === "client"}
                     onChange={e => handleCustomChange("fps", e.target.value)} />
@@ -741,6 +771,13 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
             {fpsOverMax && (
               <div className="fov-label fov-cropped">
                 {currentFps} fps exceeds mode max ({maxFps} fps) - will be clamped on apply
+              </div>
+            )}
+            {limits && (
+              <div className={isOverLimit ? "fov-label fov-cropped" : "sensor-mode-info sensor-mode-info--muted"}>
+                {isOverLimit
+                  ? `Over this Pi's per-camera limit: at ${currentWidth} × ${currentHeight} the most is ${limitFps} fps. The camera will refuse this save.`
+                  : `Two cameras share this Pi: up to ${limitFps ?? "–"} fps at this size${limits.fps ? `, ${limits.fps} fps at most` : ""}.`}
               </div>
             )}
             {module.type === "loom_camera" && roiInfo?.hasPolygon && roiInfo.width && roiInfo.height &&

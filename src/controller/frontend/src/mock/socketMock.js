@@ -856,6 +856,7 @@ const ROUTER = {
   get_module_types() {
     this._fire("module_types", { types: [
       { type: "camera", name: "Camera", description: "Basic camera" },
+      { type: "dual_camera", name: "Dual Camera", description: "Two cameras on one Pi 5 (one module per camera connector)" },
       { type: "microphone", name: "Microphone", description: "AudioMoth (up to 4 microphones)" },
       { type: "rfid", name: "RFID", description: "Trovan LID650/665 RFID transponder reader" },
       { type: "ttl", name: "TTL", description: "TTL pulse generator / capture" },

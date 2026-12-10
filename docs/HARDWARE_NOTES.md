@@ -148,6 +148,34 @@ The camera module supports `camera.sync_mode: "server" | "client" | "none"` — 
 - **Framesync analysis**: `tools/analyse_framesync.py` reads per-session timestamp CSVs and reports inter-camera offset stats including clock drift (µs/sec) and detrended jitter. Run with `source env2/bin/activate` (needs pandas). The "mean offset" includes the fixed phase offset; the **detrended p95** is the meaningful accuracy figure (<20 µs with settling PTP, <5 µs when fully converged).
 - **On-Pi CPU/NPU load costs the sync *client* frames** (measured 2026-09-08, `tools/framesync_sweep.py`). Anything sharing the Pi with the H264 encoder — most notably `hailo_camera` preview inference — can make the encoder drop handed frames (CSV row written, no container frame) and jitter the capture cadence. It only bites the sync **client** (the server stayed 0-drop at every setting) and only past a load threshold: at 30 fps, `hailo.infer_every_n=1` (inference every frame) → ~6 capture drops + 1 encoder drop + gap-CV 0.056 per 60 s; `infer_every_n≥2` is indistinguishable from inference off. PTP offset is unaffected (~38 µs throughout) — this is throughput, not timing. Re-check `framesync_report.json` / `analyse_framesync.py` after any change to a camera's fps, sensor mode, `sync_mode`, or (hailo) `model` / `infer_every_n`. `tools/framesync_sweep.py` automates a config sweep via the REST API + SSH. See `plans/multicam-frame-alignment-and-sync-provenance.md` item 3.
 
+## Two cameras on one Pi 5 (`dual_camera`, bench 2026-12-10)
+
+`tools/dual_camera_bench.py` on a Pi 5 (fan) with two IMX708 Wide NoIR,
+both recording at once, software H.264 at 5 Mbit/s each:
+
+| Per camera | Result | Mean CPU | Max temp |
+|---|---|---|---|
+| 1536x864 @30 / @60 | clean | 32% / 64% | 61 / 68 °C |
+| 1920x1080 @30 | clean | 40% | 64 °C |
+| 2304x1296 @30 | clean (2 h: 99.95%, see below) | 63% | 76 °C |
+| 2304x1296 @40 / @50 | ~32 fps delivered either way | 77% | 74 °C |
+| one camera alone, 2304x1296 @50 | clean | 43% | 65 °C |
+
+- Encoder drops were zero throughout: the `.ts` always held every frame in
+  the CSV, so overload shows as capture gaps, never as silently missing
+  frames. Whether the ~32 fps ceiling at full view is CPU or the shared ISP
+  wasn't separated.
+- **SD writes stall capture.** A 1 GB write to the SD card mid-recording
+  froze both cameras for ~5.6 s at once (frames dropped on both). With 16
+  buffers a camera has ~0.5 s of slack at 30 fps. On the 2 h run two
+  simultaneous stalls (0.7 s, 1.1 s) with nothing in the journal were most
+  likely the card (from a known-bad batch). Keep other writes off a
+  recording camera's card.
+- Camera 0's ribbon came loose once (`Camera frontend has timed out!` on
+  that camera only, `rpicam-vid` too); re-seating fixed it.
+- Not yet tested: framesync with two clients on one Pi (plan step 0.2),
+  1536x864 above 60 fps, Hailo on two cameras, PoE power.
+
 ## Camera crop vs hflip / vflip (2026-12-09)
 
 Tested on `hailo_camera_0fcc` (Camera Module 3, sensor mode 2, 1920x1080): a

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import FullscreenVideo from "../FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
-import { videoFeedUrl } from "/src/basic/utils/streamUrls";
+import { cameraPort, videoFeedUrl } from "/src/basic/utils/streamUrls";
 import "./LivestreamCard.css";
 
 const STALL_TIMEOUT_MS = 8000;  // reconnect if no frame arrives within this window
@@ -146,7 +146,7 @@ function LivestreamCard({ module }) {
       </div>
 
       {fullscreen && (
-        <FullscreenVideo ip={module.ip} onClose={() => setFullscreen(false)} />
+        <FullscreenVideo ip={module.ip} port={cameraPort(module)} onClose={() => setFullscreen(false)} />
       )}
     </>
   );

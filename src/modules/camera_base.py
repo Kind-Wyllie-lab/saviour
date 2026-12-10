@@ -164,7 +164,9 @@ class CameraBase(Module):
         self.hardware_fault: str | None = None
 
         try:
-            self.picam2 = Picamera2()
+            # The connector this process drives: 0 except camera 1 of a
+            # dual_camera Pi (Module.instance_index).
+            self.picam2 = Picamera2(self.camera_index)
             self.sensor_modes = self.picam2.sensor_modes
             self.sensor_model = self.picam2.camera_properties.get("Model", "").lower()
             self.has_autofocus = "imx708" in self.sensor_model
@@ -854,6 +856,21 @@ class CameraBase(Module):
             return (not hflip, not vflip, 0)
         return (hflip, vflip, rotation)
 
+    @property
+    def camera_index(self) -> int:
+        """Camera connector: Module.instance_index on a dual_camera Pi, else 0."""
+        return getattr(self, "instance_index", None) or 0
+
+    @property
+    def stream_port(self) -> int:
+        """MJPEG preview port: 8080, 8081 for camera 1 of a dual_camera Pi.
+        The frontend derives the same from the module ID (streamUrls.js)."""
+        return 8080 + self.camera_index
+
+    def _apply_camera_limits(self) -> None:
+        """Hook for a camera type with its own caps, run in _configure_camera
+        after the sensor-mode clamps (self.width/height/fps set). No-op here."""
+
     def _configure_camera(self):
         """Configure the camera with current settings — shared by every camera variant."""
         try:
@@ -909,6 +926,11 @@ class CameraBase(Module):
                 self.height = min(self.height, max_h)
                 self.lores_width = int(self.width / 2)
                 self.lores_height = int(self.height / 2)
+
+            # A type's own caps (dual_camera: what two cameras on one Pi
+            # hold); may lower self.fps. The preview throttle follows it.
+            self._apply_camera_limits()
+            self._stream_interval_s = 0.0 if self.fps <= 35 else 1.0 / self._STREAM_FPS
 
             sensor = {"output_size": self.mode["size"], "bit_depth": self.mode["bit_depth"]}
             main = {"size": (self.width, self.height), "format": "RGB888"}
@@ -2083,7 +2105,7 @@ class CameraBase(Module):
                 })
                 return False
 
-            port = 8080
+            port = self.stream_port
             self.logger.info(f"Starting streaming from {self.network.ip}:{port}")
 
             if not self.picam2.started:

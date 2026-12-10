@@ -167,6 +167,23 @@ class TestMerge:
                                      "y": {"ip": "192.168.5.5"}})
         assert "10.0.0.1" not in hosts and "192.168.5.5" not in hosts
 
+    def test_two_modules_on_one_ip_get_a_row_each(self):
+        # A dual_camera Pi: one module per camera, one IP.
+        rows = no.merge_hosts(
+            leases=[], neigh={}, module_health={}, module_history={}, pings={},
+            modules={
+                "dual_camera_1a3fc0": {"name": "Top", "type": "dual_camera",
+                                       "ip": "10.0.0.24", "online": True},
+                "dual_camera_1a3fc1": {"name": "Side", "type": "dual_camera",
+                                       "ip": "10.0.0.24", "online": True},
+            },
+            controller_ip="10.0.0.1", share_ip=None, network=NET, now=NOW)
+        assert sorted(r["module"]["id"] for r in rows) == [
+            "dual_camera_1a3fc0", "dual_camera_1a3fc1"]
+        assert {r["ip"] for r in rows} == {"10.0.0.24"}
+        assert all(r["kind"] == "module" for r in rows)
+        assert all("_more_modules" not in r for r in rows)
+
     def test_sorted_by_kind_then_ip(self):
         order = [h["kind"] for h in no.merge_hosts(
             leases=no.parse_leases(LEASES), neigh={}, modules={}, module_health={},

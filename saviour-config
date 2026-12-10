@@ -1883,8 +1883,88 @@ Environment=PYTHONPATH=${DIR}/src${env_extras}
 WantedBy=multi-user.target
 EOF
 
+    configure_camera_instance_units
     run_logged systemctl daemon-reload
     run_logged systemctl enable saviour.service
+    local unit
+    for unit in $(camera_instance_units); do
+        run_logged systemctl enable "$unit"
+    done
+}
+
+# A dual_camera Pi (plans/dual-camera-module.md) runs one module process per
+# camera connector: saviour.service drives camera 0 as usual, and the type's
+# variant.conf CAMERA_INSTANCES=N adds saviour-cam1..N-1.service. Each extra
+# unit is PartOf saviour.service, so every existing `systemctl restart/stop
+# saviour.service` (update, mend, the controller's restart, this script)
+# takes it along, while it can still crash and restart on its own. Any other
+# type removes them.
+camera_instance_count() {
+    local n=1 conf="$DIR/src/modules/variants/${DEVICE_TYPE}/variant.conf"
+    if [ "$DEVICE_ROLE" = "module" ] && [ -f "$conf" ]; then
+        n=$(read_variant_value "$conf" CAMERA_INSTANCES)
+        [[ "$n" =~ ^[1-9]$ ]] || n=1
+    fi
+    echo "$n"
+}
+
+camera_instance_units() {
+    local n idx
+    n=$(camera_instance_count)
+    for ((idx = 1; idx < n; idx++)); do
+        echo "saviour-cam${idx}.service"
+    done
+}
+
+configure_camera_instance_units() {
+    local n f unit idx
+    n=$(camera_instance_count)
+    for f in /etc/systemd/system/saviour-cam[0-9]*.service; do
+        [ -e "$f" ] || continue
+        unit=$(basename "$f")
+        idx=${unit#saviour-cam}
+        idx=${idx%.service}
+        if ! [[ "$idx" =~ ^[0-9]+$ ]] || [ "$idx" -ge "$n" ]; then
+            log "Removing $unit (type ${DEVICE_TYPE} has ${n} camera process(es))"
+            systemctl disable --now "$unit" >> "$LOG" 2>&1 || true
+            rm -f "$f"
+        fi
+    done
+    for ((idx = 1; idx < n; idx++)); do
+        unit="saviour-cam${idx}.service"
+        log "Writing ${unit} for camera ${idx}"
+        tee "/etc/systemd/system/${unit}" > /dev/null <<EOF
+[Unit]
+Description=Saviour Service (camera ${idx})
+# Restarts and stops of saviour.service (camera 0) reach this unit too.
+PartOf=saviour.service
+After=network.target ptp4l.service phc2sys.service saviour-provision.service saviour.service
+Wants=network.target ptp4l.service phc2sys.service saviour-provision.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=${DIR}/${PYTHON_PATH}
+ExecStart=${DIR}/env/bin/python ${PYTHON_FILE}
+Restart=always
+RestartSec=10
+# Same watchdog contract as saviour.service (src/shared/sd_watchdog.py).
+WatchdogSec=60
+NotifyAccess=main
+TimeoutAbortSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=saviour-cam${idx}
+LogRateLimitIntervalSec=0
+Environment=PYTHONPATH=${DIR}/src
+# The connector this process drives and its own unit (src/shared/service_unit.py).
+Environment=SAVIOUR_CAMERA_INDEX=${idx}
+Environment=SAVIOUR_SERVICE_UNIT=${unit}
+
+[Install]
+WantedBy=multi-user.target saviour.service
+EOF
+    done
 }
 
 # ── TTL LED strips (plans/ttl-led-strip.md) ───────────────────────────────────
@@ -2314,6 +2394,13 @@ run_configuration() {
                 log "Removed stale active config: $cfg"
             fi
         done
+        # Per-camera configs of a dual_camera Pi (camera 1+: c<N>/).
+        local cam_dir
+        for cam_dir in /etc/saviour/module/c[0-9]*; do
+            [ -d "$cam_dir" ] || continue
+            rm -rf "$cam_dir"
+            log "Removed stale camera config: $cam_dir"
+        done
     fi
 
     # A device that just became a controller, or whose controller type
@@ -2407,6 +2494,11 @@ run_configuration() {
     ssh_setup_step || true
 
     systemctl restart saviour.service >> "$LOG" 2>&1 || true
+    # Camera 1+ of a dual_camera Pi: PartOf carries restarts, not a first start.
+    local cam_unit
+    for cam_unit in $(camera_instance_units); do
+        systemctl start "$cam_unit" >> "$LOG" 2>&1 || true
+    done
     log "Configuration complete"
 
     # Matches run_clone_fix()'s own set -e/set +e bracketing above -- set -e

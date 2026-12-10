@@ -101,8 +101,10 @@ function chromiumPath() {
 }
 
 async function startVite(variant, port) {
-  const vite = path.join(ROOT, "node_modules", ".bin", "vite");
-  const proc = spawn(vite, ["--mode", "mock", "--host", "127.0.0.1", "--port",
+  // vite's own entry script run by this node: node_modules/.bin/vite is a
+  // shell script, which spawn() can't start on Windows.
+  const vite = path.join(ROOT, "node_modules", "vite", "bin", "vite.js");
+  const proc = spawn(process.execPath, [vite, "--mode", "mock", "--host", "127.0.0.1", "--port",
     String(port), "--strictPort"], {
     cwd: ROOT, env: { ...process.env, VITE_VARIANT: variant },
     stdio: ["ignore", "pipe", "pipe"],

@@ -11,6 +11,51 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-10
+
+- **Dual-camera bench (plans/dual-camera-module.md step 0)** on a Pi 5 with
+  fan and two IMX708 Wide NoIR, both cameras at once, 2 min a point:
+  2304x1296@30, 1920x1080@30, 1536x864@30 and @60 recorded with no dropped
+  frames; 2304x1296 at 40 or 50 fps only reached ~32 fps per camera (one
+  camera alone held @50, 43% CPU). No encoder drops anywhere (video always
+  matched the timestamp CSV): a frame the Pi can't keep up with is never
+  delivered, and the CSV gap records it. 2 h of both at 2304x1296@30: 99.95%
+  of frames, peak 76 °C, no throttling; the losses were two stalls of both
+  cameras at once (0.7 s, 1.1 s) on an SD card from a known-bad batch. A
+  1 GB write to the card mid-recording stalled both cameras ~5.6 s, so
+  camera capture is held up by SD write stalls (16 buffers = ~0.5 s at
+  30 fps). Bench script fixes: IMX708 default points, `.ts` frame count
+  (ffprobe prints it twice for MPEG-TS), a lock against two benches at once,
+  libcamera INFO quietened, SD write latency / dirty pages logged
+  (`system.csv`, `disk_stalls.csv`).
+- **`dual_camera` module type** (steps 1, 2 and the step 4 basics; not yet
+  run on hardware). One module process per camera connector: camera 0 under
+  `saviour.service` as usual, camera 1 under `saviour-cam1.service`
+  (`CAMERA_INSTANCES=2` in `variant.conf`; written by `saviour-config`,
+  started by `mend.sh`), `PartOf` the first so every existing restart of
+  `saviour.service` (update, mend, controller restart) restarts both, while
+  camera 1 can crash and restart alone. Each process is its own module
+  (`dual_camera_<mac4>c0` / `c1`, no separator before the index so
+  type-from-ID and export's short ID still work), with its own active
+  config (`/etc/saviour/module/c1/`), recording folder (`recordings_c1`),
+  export mount (`/mnt/export_c1`, the readiness check's mount/unmount would
+  otherwise pull the share from under camera 0), MJPEG port (8080 + index,
+  `streamUrls.cameraPort` derives it from the ID) and journal unit
+  (`src/shared/service_unit.py`). Pi-wide jobs: `restart_ptp` and the SSH
+  settings sync only on camera 0; `update_saviour` takes a Pi-wide lock
+  (`/run/saviour-update.lock`) so the second process skips instead of
+  rsyncing over the same checkout. Per-camera caps from the bench in
+  `dual_camera_config.json` (`camera._max_pixel_rate` = 2304x1296x30,
+  `camera._max_fps` = 60; `src/modules/camera_limits.py`): a save over them
+  is refused with the reason (shown as "Not saved: ..." on the card via the
+  new `config_sync_error`), the camera is clamped at configure time, and the
+  camera card greys out over-limit presets and says what fits. System →
+  Network gives each module on a shared IP its own row. `saviour-status`
+  lists `saviour-cam1`; `clone_prep.sh` and a type change clear the
+  per-camera config. Mock (`dev:mock`, basic) has a dual-camera Pi.
+- **Screenshot harness runs on Windows** (spawns `vite.js` with node instead
+  of the `.bin/vite` shell script).
+
 ## 2026-12-09
 
 - **After the start countdown the page moves to the Dashboard** (once per

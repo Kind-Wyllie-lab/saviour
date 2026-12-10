@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import socket from "/src/socket";
 import "./CropEditorModal.css";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
+import { cameraPort } from "/src/basic/utils/streamUrls";
 
 /**
  * Crop / digital zoom editor (docs/CHANGELOG.md, "Crop editor rework").
@@ -93,8 +94,8 @@ export default function CropEditorModal({ moduleIp, moduleId, open, onClose }) {
   const ratio = ASPECTS.find((a) => a.key === aspectKey)?.ratio ?? null;
 
   const snapshotUrl = useMemo(
-    () => (moduleIp ? `http://${moduleIp}:8080/snapshot.jpg?ts=${Date.now()}&k=${snapshotKey}` : null),
-    [moduleIp, snapshotKey],
+    () => (moduleIp ? `http://${moduleIp}:${cameraPort(moduleId)}/snapshot.jpg?ts=${Date.now()}&k=${snapshotKey}` : null),
+    [moduleIp, moduleId, snapshotKey],
   );
 
   // Enter full-view editing on open (refreshed every 30 s); leave on close.

@@ -1,7 +1,39 @@
 # Dual-camera module: two cameras on one Pi 5
 
-Status: **planned, nothing built** (2026-12-08). Step 0 (bench test) decides
-whether to build it and sets the caps; nothing below it starts until then.
+Status (2026-12-10): **step 0.1 (encode load) done, steps 1-2 and the step 4
+basics built, not yet run on hardware.** Open: framesync with two clients on
+one Pi (step 0.2 / step 3), Pi grouping on module cards, Hailo (step 5), PoE
+power, the accept tests. Bench results: `docs/HARDWARE_NOTES.md` → "Two
+cameras on one Pi 5"; what was built: `docs/CHANGELOG.md` 2026-12-10.
+
+## Built (2026-12-10)
+
+- Type `src/modules/variants/dual_camera/`; `Module.MULTI_INSTANCE` with the
+  camera index from `SAVIOUR_CAMERA_INDEX` (`src/shared/service_unit.py`).
+- IDs `dual_camera_<mac4>c0` / `c1` (not `_c0`: keeps the controller's
+  type-from-ID and export's short ID unchanged).
+- **systemd: not a template unit.** Camera 0 stays `saviour.service` (so every
+  existing restart / journal / update path works), camera 1 is
+  `saviour-cam1.service`, `PartOf=saviour.service`. Written by
+  `saviour-config` from `CAMERA_INSTANCES=2` in `variant.conf`.
+- Camera 1 has its own config dir, recording folder, export mount, MJPEG port
+  (8081) and journal unit. Camera 0 alone restarts PTP and syncs SSH; an
+  update takes a Pi-wide lock.
+- Caps (step 2) from the bench: 2304x1296x30 px/s and 60 fps per camera, in
+  `dual_camera_config.json`; clamped at configure time, refused on save with
+  the reason shown on the card, over-limit presets greyed out.
+- System → Network: a row per module on a shared IP. Mock has a dual Pi.
+
+## Still to do
+
+- Step 0.2 / 3: framesync, two clients on one Pi, and local server + client.
+  Until tested, don't run a rig with two dual-camera Pis with sync on.
+- Step 4 rest: group the two cameras by Pi on cards ("camera 1 of 2"), and
+  warn that reboot / update affect both. Quick setup previews.
+- `saviour-status` shows only camera 0's waiting recordings.
+- 1536x864 above 60 fps untested (cap stays 60 until it is).
+- First on-hardware run: provision a Pi as `dual_camera`, check both register,
+  record, export, restart camera 1 alone, update from the controller.
 
 ## Goal
 

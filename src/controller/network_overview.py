@@ -260,6 +260,10 @@ def merge_hosts(*, leases: list[dict], neigh: Mapping[str, dict],
         r = row(ip)
         health = module_health.get(mid, {}) or {}
         link = health.get("link") or None
+        if r["module"]:
+            # A second module on this IP (dual_camera: one per camera):
+            # kept aside, given its own row below.
+            r.setdefault("_more_modules", []).append(r["module"])
         r["module"] = {
             "id": mid, "name": m.get("name") or mid, "type": m.get("type"),
             "online": bool(m.get("online")), "status": m.get("status"),
@@ -292,7 +296,12 @@ def merge_hosts(*, leases: list[dict], neigh: Mapping[str, dict],
         ping = pings.get(ip)
         seen = (r["neigh_state"] in SEEN_NEIGH_STATES
                 or bool(ping and ping.get("last_ms") is not None))
+        more = r.pop("_more_modules", [])
         out.append({**r, **info, "kind": kind, "ping": ping, "reachable": seen})
+        # One row per module on a shared IP (the panel keys rows by ip + id).
+        for m in more:
+            out.append({**r, **info, "module": m, "kind": kind, "ping": ping,
+                        "reachable": seen})
 
     out.sort(key=lambda h: (KINDS.index(h["kind"]), _ip_key(h["ip"])))
     return out

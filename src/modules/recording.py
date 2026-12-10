@@ -26,6 +26,7 @@ import threading
 import time
 
 from src.modules.config import Config
+from src.shared.service_unit import service_unit
 from src.shared.supervised import supervise
 
 
@@ -452,8 +453,8 @@ class Recording:
             strtime = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
             path = f"{prefix}_journal_({strtime}).txt"
             body = "\n".join([
-                f"=== journalctl --since {since_arg} -u saviour.service ===",
-                _journalctl(["--since", since_arg, "-u", "saviour.service",
+                f"=== journalctl --since {since_arg} -u {service_unit()} ===",
+                _journalctl(["--since", since_arg, "-u", service_unit(),
                              "-n", "20000", "--output=short-precise"]),
                 "",
                 f"=== journalctl --since {since_arg} -k ===",

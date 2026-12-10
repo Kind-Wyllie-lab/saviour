@@ -37,8 +37,9 @@ function ModuleActionsMenu({ id, name, isOnline }) {
   const [scan, setScan] = useState(null);
   const scanTimerRef = useRef(null);
   const shutdownTimerRef = useRef(null);
-  // Module ids are "<type>_<last 4 of the MAC>".
-  const currentType = id.replace(/_[0-9a-f]{4}$/i, "");
+  // Module ids are "<type>_<last 4 of the MAC>", plus "c<N>" per camera on
+  // a dual_camera Pi.
+  const currentType = id.replace(/_[0-9a-f]{4}(c\d)?$/i, "");
 
   useEffect(() => {
     const onTypes = (data) => setModuleTypes(data?.types ?? []);

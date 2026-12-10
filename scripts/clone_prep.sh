@@ -144,6 +144,12 @@ for cfg in \
         echo "  Removed $cfg"
     fi
 done
+# Camera 1+ of a dual_camera Pi keeps its config in c<N>/ beside camera 0's.
+for cam_dir in /etc/saviour/module/c[0-9]*; do
+    [ -d "$cam_dir" ] || continue
+    sudo rm -rf "$cam_dir"
+    echo "  Removed $cam_dir"
+done
 echo "  Active configs cleared — will be rebuilt from base_config on first run"
 
 

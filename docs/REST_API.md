@@ -546,8 +546,12 @@ Response:
 ```
 
 `202` when `apply_controller` is true (a restart is imminent — **the
-connection drops mid-response**; poll `GET /api/v1/state` `version` afterwards
-to confirm). `200` when it's false (staged only, no restart). `409`
+connection drops mid-response**). To confirm it landed, note `uptime_s` from
+`GET /api/v1/state` before the call, then poll it until `uptime_s` is lower
+(the controller restarted) and `modules.online` equals `modules.total`. Don't
+poll `version`: it is written one commit behind and a merge often leaves it
+unchanged. `tools/deploy_staging.sh` does this check and wait for you. `200`
+when it's false (staged only, no restart). `409`
 `update_unavailable` if there's no usable git checkout. `500` `git_failed`
 (message carries git's stderr) on a fetch/reset error — the pre-update
 snapshot still exists.

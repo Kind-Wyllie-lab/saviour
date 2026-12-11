@@ -1280,8 +1280,8 @@ class CameraBase(Module):
             )
             self.picam2.configure(config)
 
-            self.picam2.pre_callback = self._frame_precallback
-            self.picam2.post_callback = self._stream_post_callback
+            self.picam2.pre_callback = self._timed_precallback
+            self.picam2.post_callback = self._timed_post_callback
 
             bitrate = self.config.get("camera.bitrate_mb", self._DEFAULT_BITRATE_MB) * 1_000_000
             self.main_encoder = H264Encoder(bitrate=bitrate)
@@ -2011,6 +2011,43 @@ class CameraBase(Module):
         except Exception as e:
             self.logger.debug(f"Exposure sample failed: {e}")
 
+    # Per-frame cost, logged with "Recording alive": time in our two callbacks
+    # and the CPU the camera thread used in all (callbacks + picamera2's own
+    # work on that thread). Two perf_counter calls a frame.
+    _cb_pre_s = 0.0
+    _cb_post_s = 0.0
+    _cb_thread_cpu0 = None
+
+    def _timed_precallback(self, req) -> None:
+        t = time.perf_counter()
+        try:
+            self._frame_precallback(req)
+        finally:
+            self._cb_pre_s += time.perf_counter() - t
+
+    def _timed_post_callback(self, req) -> None:
+        t = time.perf_counter()
+        try:
+            self._stream_post_callback(req)
+        finally:
+            self._cb_post_s += time.perf_counter() - t
+
+    def _callback_cost_text(self, frames: int) -> str:
+        """", callbacks pre 4.1 / post 0.3 ms a frame, camera thread 61 % of a
+        core" over the window since the last call; resets the counters."""
+        cpu = time.thread_time()
+        prev, self._cb_thread_cpu0 = self._cb_thread_cpu0, cpu
+        pre, post = self._cb_pre_s, self._cb_post_s
+        self._cb_pre_s = self._cb_post_s = 0.0
+        if not frames:
+            return ""
+        text = (f", callbacks pre {pre / frames * 1e3:.1f} / "
+                f"post {post / frames * 1e3:.1f} ms a frame")
+        elapsed = getattr(self, "_cb_window_s", 0.0)
+        if prev is not None and elapsed > 0:
+            text += f", camera thread {100 * (cpu - prev) / elapsed:.0f}% of a core"
+        return text
+
     def _frame_precallback(self, req) -> None:
         try:
             self._last_frame_wall_time = time.time()
@@ -2164,16 +2201,19 @@ class CameraBase(Module):
         if self._throughput_last_log_s == 0.0:
             self._throughput_last_log_s = now
             self._throughput_last_frame_id = self._frame_id
+            self._cb_window_s = 0.0
+            self._callback_cost_text(0)    # start the window
             return
         elapsed = now - self._throughput_last_log_s
         if elapsed < interval:
             return
         frames = self._frame_id - self._throughput_last_frame_id
         measured_fps = frames / elapsed if elapsed else 0.0
+        self._cb_window_s = elapsed
         self.logger.info(
             f"Recording alive: {measured_fps:.1f} fps over last {elapsed:.0f}s "
             f"(target {self.fps}); segment {self._frame_id} frames, "
-            f"~{self._segment_dropped} dropped"
+            f"~{self._segment_dropped} dropped{self._callback_cost_text(frames)}"
         )
         self._throughput_last_log_s = now
         self._throughput_last_frame_id = self._frame_id

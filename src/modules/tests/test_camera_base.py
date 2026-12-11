@@ -1450,3 +1450,26 @@ class TestPreviewIdleThrottle:
             HailoCameraModule,
         )
         assert HailoCameraModule._PREVIEW_IDLE_FPS is None
+
+
+class TestCallbackCost:
+    def test_reports_per_frame_ms_and_resets(self):
+        cam = _make_camera(_cb_pre_s=0.3, _cb_post_s=0.03, _cb_window_s=10.0,
+                           _cb_thread_cpu0=None)
+        with patch("time.thread_time", return_value=5.0):
+            assert cam._callback_cost_text(100) == ", callbacks pre 3.0 / post 0.3 ms a frame"
+        assert cam._cb_pre_s == 0.0 and cam._cb_post_s == 0.0
+        cam._cb_pre_s = 0.1
+        with patch("time.thread_time", return_value=11.0):
+            text = cam._callback_cost_text(100)
+        assert text.endswith("camera thread 60% of a core")
+
+    def test_timed_callbacks_accumulate(self):
+        cam = _make_camera(_cb_pre_s=0.0, _cb_post_s=0.0)
+        cam._frame_precallback = MagicMock()
+        cam._stream_post_callback = MagicMock(side_effect=RuntimeError)
+        cam._timed_precallback("req")
+        with pytest.raises(RuntimeError):
+            cam._timed_post_callback("req")
+        cam._frame_precallback.assert_called_once_with("req")
+        assert cam._cb_pre_s > 0 and cam._cb_post_s > 0

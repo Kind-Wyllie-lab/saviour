@@ -181,6 +181,13 @@ both recording at once, software H.264 at 5 Mbit/s each:
   camera's first role**, so a client re-elected as server in place logs
   "Send packet" but no packet leaves (seen with `RPiSync:DEBUG`, on 0.7.1 and
   0.8.0). Camera processes now restart on a role change.
+- **SAVIOUR at the cap (rig, 2026-12-11):** both cameras 2304x1296@30 with
+  sync on hold 30.0 fps, 0 dropped, CPU ~64 % (as the bench), callbacks
+  ~1.5 ms a frame, camera thread ~50 % of a core each. Before that, camera 0
+  ran at 25 fps because `camera.monochrome` converted every frame in Python
+  (~8 ms a frame); it is now ISP `Saturation` 0. Anything per-frame on the
+  full-size frame in Python costs a dual Pi its headroom: check the
+  "Recording alive" line's callback time after adding one.
 - Not yet tested: 1536x864 above 60 fps, Hailo on two cameras, PoE power.
 
 ## Camera crop vs hflip / vflip (2026-12-09)

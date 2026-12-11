@@ -408,18 +408,22 @@ class Module(ABC):
         import urllib.request
         import zipfile
 
+        def _progress(stage: str, **extra) -> None:
+            """Intermediate report for the web UI's update modal (result
+            "progress"; only "success"/"error" end the update)."""
+            self.communication.send_status({
+                "type": "cmd_ack", "command": "update_saviour",
+                "result": "progress", "stage": stage, **extra})
+
         def _do_update():
             try:
                 if not controller_url:
                     raise ValueError("controller_url parameter is required")
                 if not self._take_update_lock():
-                    self.communication.send_status({
-                        "type": "cmd_ack",
-                        "command": "update_saviour",
-                        "result": "success",
-                        "output": ("Another module process on this Pi is already "
-                                   "applying the update; it restarts both."),
-                    })
+                    # Camera 0's process applies it and restarts both.
+                    _progress("sibling", output=(
+                        "Another module process on this Pi is applying the "
+                        "update; this one restarts with it."))
                     return
 
                 pkg_url = f"{controller_url.rstrip('/')}/update/package"
@@ -428,9 +432,27 @@ class Module(ABC):
                 tmp_zip = "/tmp/saviour_update.zip"
                 # Retry download — the controller may be mid-restart when we
                 # first try, so back off and retry before giving up.
+                last = {"pct": -1, "t": 0.0}
+
+                def _hook(blocks: int, block_size: int, total: int) -> None:
+                    # Every 5 % or 2 s, whichever first, so a slow link still moves.
+                    import time as _t
+                    done = blocks * block_size
+                    pct = min(100, int(done * 100 / total)) if total > 0 else None
+                    now = _t.monotonic()
+                    if pct is not None and pct < 100 and pct - last["pct"] < 5 \
+                            and now - last["t"] < 2:
+                        return
+                    if pct is None and now - last["t"] < 2:
+                        return
+                    last.update(pct=pct if pct is not None else last["pct"], t=now)
+                    _progress("downloading", pct=pct, bytes=done,
+                              total=total if total > 0 else None)
+
                 for _attempt in range(1, 6):
                     try:
-                        urllib.request.urlretrieve(pkg_url, tmp_zip)
+                        _progress("downloading", pct=0, attempt=_attempt)
+                        urllib.request.urlretrieve(pkg_url, tmp_zip, reporthook=_hook)
                         break
                     except Exception as _dl_err:
                         if _attempt == 5:
@@ -440,11 +462,14 @@ class Module(ABC):
                             f"Download attempt {_attempt} failed ({_dl_err}); "
                             f"retrying in 15s"
                         )
+                        _progress("retrying", attempt=_attempt,
+                                  output=f"Download failed ({_dl_err}); retrying in 15 s")
                         _t.sleep(15)
 
                 if not zipfile.is_zipfile(tmp_zip):
                     raise ValueError("Downloaded file is not a valid ZIP archive")
 
+                _progress("unpacking")
                 extract_dir = "/tmp/saviour_update_extract"
                 shutil.rmtree(extract_dir, ignore_errors=True)
                 os.makedirs(extract_dir)
@@ -456,6 +481,7 @@ class Module(ABC):
                         and os.path.isdir(os.path.join(extract_dir, contents[0]))):
                     source = os.path.join(extract_dir, contents[0])
 
+                _progress("installing")
                 subprocess.run([
                     "rsync", "-a",
                     "--chown=pi:pi",

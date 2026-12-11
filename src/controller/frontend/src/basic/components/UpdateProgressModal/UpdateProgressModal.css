@@ -1,5 +1,6 @@
-.update-progress-modal {
-  max-width: 520px;
+.modal.update-progress-modal {
+  max-width: 720px;
+  width: min(720px, 94vw);
 }
 
 .update-progress-modal__title {
@@ -38,6 +39,7 @@
 
 .update-progress-modal__name {
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .update-progress-modal__muted {
@@ -45,11 +47,52 @@
 }
 
 .update-progress-modal__output {
-  font-size: 0.9em;
+  font-size: 0.85em;
   font-family: monospace;
   opacity: 0.75;
-  max-width: 220px;
+  min-width: 180px;
+  max-width: 280px;
+  /* wrap, but cap at three lines (full text in the title tooltip) */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+}
+
+.update-progress-modal__summary {
+  margin: -4px 0 8px;
+  font-size: 0.9em;
+  font-weight: 500;
+}
+
+.update-progress-modal__note {
+  margin: 0 0 10px;
+  font-size: 0.82em;
+  opacity: 0.7;
+  line-height: 1.4;
+}
+
+.update-progress-modal__stage {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 170px;
+}
+
+.update-progress-modal__bar {
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--border-color) 70%, transparent);
+  overflow: hidden;
+}
+
+.update-progress-modal__bar-fill {
+  height: 100%;
+  background: var(--accent-color);
+  transition: width 0.4s ease;
+}
+
+.update-progress-modal__small {
+  font-size: 0.85em;
 }

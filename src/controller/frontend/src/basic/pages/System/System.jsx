@@ -319,6 +319,11 @@ export default function System() {
   // ── Update all devices (ZIP-based deploy) ────────────────────────────────
   const [stagedMeta, setStagedMeta] = useState(null); // { version, size, filename } or null
   const [deviceStatuses, setDeviceStatuses] = useState({}); // id → "updating" | "restarting" | { success, output }
+  // Per-module detail while a module update is in flight (module_update_progress):
+  // id → { stage, pct, bytes, total, output, startedAt, restartAt }
+  const [updateProgress, setUpdateProgress] = useState({});
+  const noteProgress = (id, patch) =>
+    setUpdateProgress(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   // Pre-update controller snapshots available to revert to, newest first.
   const [controllerBackups, setControllerBackups] = useState([]);
 
@@ -339,7 +344,25 @@ export default function System() {
 
   useEffect(() => {
     const onModuleResult = (data) => {
-      setDeviceStatuses(prev => ({ ...prev, [data.module_id]: { success: data.success, output: data.output } }));
+      if (data.success) {
+        // Applied, but not done: the module restarts onto the new code.
+        // "Updated" once its health shows a fresh uptime (effect below).
+        noteProgress(data.module_id, { stage: "restarting", restartAt: Date.now(), output: data.output });
+        setDeviceStatuses(prev => ({ ...prev, [data.module_id]: "restarting" }));
+      } else {
+        setDeviceStatuses(prev => ({ ...prev, [data.module_id]: { success: false, output: data.output } }));
+      }
+    };
+    const onModuleProgress = (data) => {
+      const { module_id: id, ...rest } = data;
+      if (rest.stage === "sibling") {
+        // Camera 1+ of a dual_camera Pi: camera 0 applies it and restarts both.
+        noteProgress(id, { ...rest, restartAt: Date.now() });
+        setDeviceStatuses(prev => ({ ...prev, [id]: "restarting" }));
+        return;
+      }
+      noteProgress(id, rest);
+      setDeviceStatuses(prev => (prev[id] === undefined ? { ...prev, [id]: "updating" } : prev));
     };
     const onDeployStatus = (data) => {
       if (data.stage === "modules_notified") {
@@ -349,6 +372,12 @@ export default function System() {
         setDeviceStatuses(prev => {
           const next = { ...prev };
           moduleList.forEach(m => { if (!next[m.id]) next[m.id] = "updating"; });
+          return next;
+        });
+        const now = Date.now();
+        setUpdateProgress(prev => {
+          const next = { ...prev };
+          moduleList.forEach(m => { next[m.id] = { stage: "sent", startedAt: now }; });
           return next;
         });
       }
@@ -383,18 +412,46 @@ export default function System() {
       socket.emit("get_controller_backups");
     };
     socket.on("module_update_result", onModuleResult);
+    socket.on("module_update_progress", onModuleProgress);
     socket.on("deploy_update_status", onDeployStatus);
     socket.on("deploy_update_error", onDeployError);
     socket.on("auth_required", onAuthRequired);
     socket.on("connect", onReconnect);
     return () => {
       socket.off("module_update_result", onModuleResult);
+      socket.off("module_update_progress", onModuleProgress);
       socket.off("deploy_update_status", onDeployStatus);
       socket.off("deploy_update_error", onDeployError);
       socket.off("auth_required", onAuthRequired);
       socket.off("connect", onReconnect);
     };
   }, [moduleList]);
+
+  // A restarting module is updated once it heartbeats with an uptime shorter
+  // than the time since it said it was restarting. Health is polled faster
+  // while any module is restarting.
+  const anyRestarting = Object.entries(deviceStatuses)
+    .some(([id, st]) => id !== "controller" && st === "restarting");
+  useEffect(() => {
+    if (!anyRestarting) return undefined;
+    const t = setInterval(refresh, 4000);
+    return () => clearInterval(t);
+  }, [anyRestarting, refresh]);
+  useEffect(() => {
+    const done = {};
+    for (const [id, st] of Object.entries(deviceStatuses)) {
+      if (id === "controller" || st !== "restarting") continue;
+      const at = updateProgress[id]?.restartAt;
+      const h = moduleHealth[id];
+      if (!at || !h?.uptime || !h?.last_heartbeat) continue;
+      const sinceRestart = (h.last_heartbeat * 1000 - at) / 1000;
+      if (sinceRestart > 0 && h.uptime < sinceRestart + 5) {
+        done[id] = { success: true,
+          output: `Restarted on ${modules[id]?.version ?? h.version ?? "the new version"}` };
+      }
+    }
+    if (Object.keys(done).length) setDeviceStatuses(prev => ({ ...prev, ...done }));
+  }, [moduleHealth, deviceStatuses, updateProgress, modules]);
 
   const updateDevices = useMemo(() => {
     if (Object.keys(deviceStatuses).length === 0) return [];
@@ -704,7 +761,10 @@ export default function System() {
       </div>}
       {showUpdateProgress && updateDevices.length > 0 && (
         <UpdateProgressModal
-          rows={updateDevices.map(({ id, name }) => ({ id, name, status: deviceStatuses[id] }))}
+          rows={updateDevices.map(({ id, name }) => ({
+            id, name, status: deviceStatuses[id], progress: updateProgress[id],
+          }))}
+          packageSize={stagedMeta?.size_bytes}
           onClose={() => setShowUpdateProgress(false)}
         />
       )}

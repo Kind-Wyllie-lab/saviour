@@ -198,7 +198,7 @@ function ModuleActionsMenu({ id, name, isOnline, scope = "module" }) {
       )}
       {updateStatus && updateStatus !== "updating" && (
         <span className={`config-sync-badge ${updateStatus.success ? "config-sync-badge--synced" : "config-sync-badge--failed"}`}>
-          {updateStatus.success ? "Updated" : `Failed: ${updateStatus.output}`}
+          {updateStatus.success ? "Applied, restarting" : `Failed: ${updateStatus.output}`}
         </span>
       )}
       {retype && (

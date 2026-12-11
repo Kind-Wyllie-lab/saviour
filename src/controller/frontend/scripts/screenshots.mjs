@@ -42,6 +42,7 @@ const ALL_VARIANTS = ["basic", "loom", "apa", "habitat", "acoustic_startle"];
 //                                  button reads stopText (then shoot once more)
 //   ["each", itemSel, backSel]     click each match in turn, shoot, go back
 //   ["close", selector?]           click selector, else press Escape
+//   ["eval", fnSource]             run a function in the page (mock events)
 const FLOWS = [
   { page: "settings", name: "quick-setup", steps: [
     ["click", "button.quick-setup-btn"],
@@ -50,6 +51,27 @@ const FLOWS = [
   ] },
   { page: "recording", name: "new-session", steps: [
     ["click", "button:has-text('New Session')"],
+    ["shoot"],
+    ["close"],
+  ] },
+  { page: "system", name: "update-progress", steps: [
+    // A fleet update mid-way: one module downloading, one installing, one
+    // restarting, a dual_camera sibling, one done, one failed.
+    ["eval", `() => {
+      const s = window.__mockSocket;
+      const ids = Object.keys(s.state.modules);
+      s.fire("deploy_update_status", { stage: "modules_notified", count: ids.length });
+      const p = (id, x) => s.fire("module_update_progress", { module_id: id, ...x });
+      const [a, b, c, d, e, f] = ids.filter(i => !/c1$/.test(i));
+      const sib = ids.find(i => /c1$/.test(i));
+      p(a, { stage: "downloading", pct: 45, bytes: 57e6, total: 126e6 });
+      p(b, { stage: "installing" });
+      if (c) s.fire("module_update_result", { module_id: c, success: true, output: "Update applied" });
+      if (sib) p(sib, { stage: "sibling", output: "Another module process on this Pi is applying the update; this one restarts with it." });
+      if (d) p(d, { stage: "retrying", attempt: 1, output: "Download failed (timed out); retrying in 15 s" });
+      if (e) s.fire("module_update_result", { module_id: e, success: false, output: "rsync failed: disk full" });
+      if (f) p(f, { stage: "unpacking" });
+    }`],
     ["shoot"],
     ["close"],
   ] },
@@ -213,6 +235,9 @@ async function shootVariant(browser, variant, opts, port) {
           break;
         }
         await el.click({ timeout: 8000 });
+        await settle();
+      } else if (op === "eval") {
+        await page.evaluate(`(${a})()`);
         await settle();
       } else if (op === "shoot") {
         await shoot(a ? `${base}--${a}` : base);

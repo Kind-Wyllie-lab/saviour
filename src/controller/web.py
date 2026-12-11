@@ -5310,6 +5310,17 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                                 "success": result == "success",
                                 "output": status.get("output", ""),
                             })
+                        elif result == "progress":
+                            # Stage reports for the update modal: downloading
+                            # (pct/bytes/total), retrying, unpacking,
+                            # installing, sibling (camera 1+ of a dual_camera
+                            # Pi, restarted by camera 0's update).
+                            self.socketio.emit("module_update_progress", {
+                                "module_id": module_id,
+                                **{k: status.get(k) for k in (
+                                    "stage", "pct", "bytes", "total",
+                                    "attempt", "output")},
+                            })
                     elif command == "run_mend":
                         result = status.get("result")
                         if result in ("success", "error", "reboot_required"):

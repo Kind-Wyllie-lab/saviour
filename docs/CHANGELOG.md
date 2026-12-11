@@ -13,6 +13,23 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Update modal shows each module's progress.** Modules update in
+  parallel (every module downloads the ~126 MB package from the controller
+  at once), but reported only once, after installing, so the modal said
+  "Updating…" for minutes and then "Updated" while the module was still
+  restarting. `update_saviour` now sends `result: "progress"` acks per stage
+  (`downloading` with pct/bytes/total every 5 % or 2 s, `retrying`,
+  `unpacking`, `installing`, `sibling` for camera 1+ of a dual_camera Pi),
+  forwarded as `module_update_progress`. The modal shows a summary ("2 of 9
+  updated"), a note that updates run in parallel, the stage with a download
+  bar and elapsed time per module, and marks a module **Updated only when
+  it heartbeats with a fresh uptime** after its restart (health polled every
+  4 s meanwhile). An API deploy (`POST /system/update`) now emits the same
+  `modules_notified` event, so an open System page shows it too. The row
+  badge reads "Applied, restarting" instead of "Updated". Screenshot
+  harness: `eval` flow step; `system--update-progress` flow fires mock
+  progress. Tests: `test_update_progress.py`.
+
 - **System page groups a dual_camera Pi's modules under one Pi row.** The
   Pi row shows IP, version, CPU, temp, memory, disk and time sync once (from
   camera 0 while online) and holds the Pi-wide actions (Update, Mend, Change

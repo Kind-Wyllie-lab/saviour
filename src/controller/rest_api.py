@@ -811,6 +811,13 @@ def create_api_blueprint(web) -> Blueprint:
                 web.facade.send_command,
                 list(web.facade.get_modules().keys()),
                 f"http://{ip}:5000")
+            # Same event as the web UI's deploy, so an open System page shows
+            # the update modal (per-module progress) for an API deploy too.
+            try:
+                web.socketio.emit("deploy_update_status", {
+                    "stage": "modules_notified", "count": modules_notified})
+            except Exception:  # noqa: BLE001 -- best-effort UI notice
+                pass
 
         body = {
             "branch": branch,

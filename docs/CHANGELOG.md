@@ -13,6 +13,12 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **dual_camera previews capped at 15 fps.** Watching both cameras'
+  previews during a 2304x1296@30 recording took the Pi from ~64 % to ~90 %
+  CPU (JPEG + overlays, ~4 ms a frame per camera) and dropped 0.5-1.5 % of
+  recorded frames. A type can now cap its preview (`_PREVIEW_MAX_FPS`);
+  dual_camera uses 15 fps, the overlay shows "15fps (cam 30)".
+
 - **Protocol sounds land on their sample (sound stream timing).** On the
   rig (TTL + sound protocol, two AudioMoths 1 m from the speaker) sounds
   started up to ~20 ms late in a sawtooth: `late_ms` +0.125 ms every 2 s cue,

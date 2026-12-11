@@ -30,6 +30,10 @@ from modules.camera_limits import capped_fps, limit_problem
 class DualCameraModule(CameraBase):
     CONFIG_FILENAME = "dual_camera_config.json"
     MULTI_INSTANCE = True
+    # Two cameras at the cap leave ~35 % of the CPU; a watched preview at
+    # 30 fps (JPEG + overlays, ~4 ms a frame each) took the rest and dropped
+    # recorded frames (rig 2026-12-11). 15 fps halves that.
+    _PREVIEW_MAX_FPS = 15.0
 
     # Defaults if the config lacks the keys: 2304x1296@30 per camera, and the
     # highest frame rate tested clean with both cameras running.

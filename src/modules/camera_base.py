@@ -114,6 +114,10 @@ class CameraBase(Module):
     # None = every frame regardless (a subclass whose per-frame work hangs off
     # the preview callback, e.g. hailo detection).
     _PREVIEW_IDLE_FPS: float | None = 1.0
+    # Highest rate a watched preview is encoded at, whatever the camera's
+    # (None = every frame up to 35 fps, _STREAM_FPS above). A type that runs
+    # near its CPU limit lowers it so watching never costs recorded frames.
+    _PREVIEW_MAX_FPS: float | None = None
 
     BASE_CSV_COLUMNS = [
         "frame_id", "timestamp_ns", "timestamp_utc", "wall_mono_offset_s",
@@ -1148,7 +1152,7 @@ class CameraBase(Module):
             # Only throttle the preview stream for high-fps cameras.  When camera
             # fps is close to _STREAM_FPS the fixed interval skips nearly every other
             # frame (e.g. 25 fps camera with 41.7 ms interval → ~12.5 fps stream).
-            self._stream_interval_s = 0.0 if self.fps <= 35 else 1.0 / self._STREAM_FPS
+            self._stream_interval_s = self._preview_interval_s()
 
             # Sensor mode: previewed in the view editor, else configured (a
             # fresh config has none: pick the widest view reaching the fps).
@@ -1182,7 +1186,7 @@ class CameraBase(Module):
             # A type's own caps (dual_camera: what two cameras on one Pi
             # hold); may lower self.fps. The preview throttle follows it.
             self._apply_camera_limits()
-            self._stream_interval_s = 0.0 if self.fps <= 35 else 1.0 / self._STREAM_FPS
+            self._stream_interval_s = self._preview_interval_s()
 
             sensor = {"output_size": self.mode["size"], "bit_depth": self.mode["bit_depth"]}
             main = {"size": (self.width, self.height), "format": "RGB888"}
@@ -2057,6 +2061,13 @@ class CameraBase(Module):
         if prev is not None and elapsed > 0:
             text += f", camera thread {100 * (cpu - prev) / elapsed:.0f}% of a core"
         return text
+
+    def _preview_interval_s(self) -> float:
+        """Least time between encoded preview frames."""
+        interval = 0.0 if self.fps <= 35 else 1.0 / self._STREAM_FPS
+        if self._PREVIEW_MAX_FPS:
+            interval = max(interval, 1.0 / self._PREVIEW_MAX_FPS)
+        return interval
 
     def _isp_saturation_supported(self) -> bool:
         picam2 = getattr(self, "picam2", None)

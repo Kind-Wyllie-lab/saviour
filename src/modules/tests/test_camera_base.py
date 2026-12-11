@@ -1505,3 +1505,17 @@ class TestMonochromeInIsp:
         assert cam._saturation_controls() == {}
         cam._cache_frame_config()
         assert cam._cb_monochrome is True
+
+
+class TestPreviewMaxFps:
+    def test_default_every_frame_up_to_35_fps(self):
+        assert _make_camera(fps=30)._preview_interval_s() == 0.0
+        assert _make_camera(fps=60)._preview_interval_s() == pytest.approx(1 / 24)
+
+    def test_type_cap(self):
+        cam = _make_camera(fps=30, _PREVIEW_MAX_FPS=15.0)
+        assert cam._preview_interval_s() == pytest.approx(1 / 15)
+
+    def test_dual_camera_caps_its_preview(self):
+        from src.modules.variants.dual_camera.dual_camera_module import DualCameraModule
+        assert DualCameraModule._PREVIEW_MAX_FPS == 15.0

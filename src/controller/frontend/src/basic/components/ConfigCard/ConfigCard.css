@@ -990,3 +990,16 @@ min-width: 300px;
     display: none;
   }
 }
+
+/* Camera Image tab: what the view editor saved, and the button to open it. */
+.camera-view-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.camera-view-summary .copy-btn {
+  margin-top: 4px;
+}

@@ -21,6 +21,7 @@ import csv
 import datetime
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ from picamera2 import MappedArray, Picamera2  # noqa: E402 -- after apply_log_le
 from picamera2.encoders import H264Encoder  # noqa: E402
 from picamera2.outputs import PyavOutput, SplittableOutput  # noqa: E402
 
+from modules.camera_limits import limit_problem
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from src.modules import crop_geometry, exposure_check
@@ -78,6 +80,14 @@ class FrameTiming:
     analogue_gain: Any        # float or "" — subclass hook can detect AE hunting
 
 
+def _pixel_array(picam2) -> list:
+    """The sensor's full pixel array [w, h], or [] when unknown."""
+    try:
+        return list(picam2.camera_properties.get("PixelArraySize") or [])
+    except Exception:  # noqa: BLE001 -- no camera / mock
+        return []
+
+
 class _FrameShim:
     """Adapts a plain ndarray to the MappedArray.array interface used by
     _process_lores_frame hooks, without any DMA buffer involvement."""
@@ -110,6 +120,11 @@ class CameraBase(Module):
     # in __init__ (that wiped the first role, 2026-12-11). Rebinding with |
     # keeps this shared default empty.
     _sync_roles_used: frozenset = frozenset()
+    # A sensor mode shown while the view editor is open, not saved
+    # (set_crop_editing mode_index); None = the configured mode.
+    _preview_mode_index: int | None = None
+    # Index of the mode the camera runs now (configured or previewed).
+    _active_mode_index: int | None = None
 
     # Config keys that require a full camera stop/reconfigure/restart.
     _CAMERA_RESTART_KEYS = {
@@ -391,7 +406,10 @@ class CameraBase(Module):
 
             w, h = mode['size']
             fps = mode['fps']
+            binning = max(1, round(crop[2] / w)) if w else 1
             enriched.append({
+                "fov_pct": round(100 * mode_area / max_area),
+                "binning": binning,
                 "index": i,
                 "size": [w, h],
                 "fps": round(fps, 1),
@@ -403,6 +421,7 @@ class CameraBase(Module):
 
         return {
             "sensor_modes": enriched,
+            "pixel_array": _pixel_array(getattr(self, "picam2", None)),
             "sensor_model": self.sensor_model,
             "has_autofocus": self.has_autofocus,
             "ir_filter_removed": self.ir_filter_removed,
@@ -411,73 +430,27 @@ class CameraBase(Module):
 
     @command()
     def set_camera_crop(self, crop_rect: dict | None) -> dict:
-        """Save (or with None, clear) the crop / digital zoom from the web
-        UI's crop editor.
-
-        Setting: {"x", "y", "width", "height"} as fractions 0..1 of the
-        sensor mode's full field of view (what the editor shows in crop-
-        editing mode, see set_crop_editing), plus optional "aspect" (an
-        ASPECT_PRESETS key, remembered for the editor). The recorded
-        resolution follows the crop's aspect ratio (camera.width/height are
-        changed, keeping about the same pixel count) so nothing is ever
-        stretched; the uncropped resolution is kept in the crop as
-        base_width/base_height and restored on clear. The old pixel shape
-        ({..., "preview_width", "preview_height"}) is still accepted.
-
-        Refused while recording: the output size would change mid-file.
-        """
-        if self._recording_active():
-            return self._crop_error(
-                "Can't change the crop while recording -- stop the recording first")
-        self._end_crop_editing(restore=True)
-        old = self.config.get("camera.crop_rect")
-        old = old if isinstance(old, dict) else {}
-
+        """Older crop call, kept for scripts: ``{"x", "y", "width",
+        "height"}`` as fractions 0..1 of the current mode's field of view
+        (or the pre-2026-10 pixel shape with preview_width/height), or None
+        for the full view. Saved through set_camera_view, keeping the mode,
+        scale and fps."""
         if crop_rect is None:
-            updates = {"camera.crop_rect": None}
-            if old.get("base_width") and old.get("base_height"):
-                updates["camera.width"] = int(old["base_width"])
-                updates["camera.height"] = int(old["base_height"])
-        else:
-            mode = self._crop_mode()
-            if not mode:
-                return self._crop_error("Sensor modes not available yet")
-            limits = tuple(int(v) for v in mode["crop_limits"])
-            try:
-                norm = (crop_geometry.legacy_to_normalised(crop_rect, limits)
-                        if "preview_width" in crop_rect else crop_rect)
-                norm = crop_geometry.validate_normalised(norm)
-            except (ValueError, TypeError, KeyError) as e:
-                return self._crop_error(f"Invalid crop: {e}")
-            aspect = crop_rect.get("aspect", "free")
-            if aspect not in crop_geometry.ASPECT_PRESETS:
-                aspect = "free"
-            base_w = int(old.get("base_width") or self.config.get("camera.width", 1280))
-            base_h = int(old.get("base_height") or self.config.get("camera.height", 720))
-            sensor = crop_geometry.normalised_to_sensor(norm, limits)
-            out_w, out_h = crop_geometry.output_size_for_crop(
-                sensor, limits, tuple(mode["size"]), (base_w, base_h))
-            updates = {
-                "camera.width": out_w,
-                "camera.height": out_h,
-                "camera.crop_rect": {
-                    "v": 2, **norm, "aspect": aspect,
-                    "base_width": base_w, "base_height": base_h,
-                },
-            }
-
-        self.config.set_many(updates)
-        # The controller adopts this config as its target (a crop changes
-        # camera.width/height on the module side), so a later config-card
-        # save doesn't push the old size back.
-        self.communication.send_status({
-            "type": "camera_crop_updated",
-            "crop_rect": self.config.get("camera.crop_rect"),
-            "width": self.config.get("camera.width"),
-            "height": self.config.get("camera.height"),
-            "config": self.config.get_all(),
-        })
-        return {"result": "success"}
+            return self.set_camera_view(crop_rect=None)
+        mode = self._crop_mode()
+        if not mode:
+            return self._crop_error("Sensor modes not available yet")
+        limits = tuple(int(v) for v in mode["crop_limits"])
+        try:
+            norm = (crop_geometry.legacy_to_normalised(crop_rect, limits)
+                    if "preview_width" in crop_rect else crop_rect)
+            norm = crop_geometry.validate_normalised(norm)
+        except (ValueError, TypeError, KeyError) as e:
+            return self._crop_error(f"Invalid crop: {e}")
+        x, y, w, h = crop_geometry.normalised_to_sensor(norm, limits)
+        return self.set_camera_view(
+            crop_rect={"x": x, "y": y, "width": w, "height": h},
+            aspect=crop_rect.get("aspect", "free"))
 
 
     def _crop_error(self, message: str) -> dict:
@@ -497,36 +470,220 @@ class CameraBase(Module):
 
 
     def _target_scaler_crop(self) -> tuple[int, int, int, int] | None:
-        """The ScalerCrop to apply for the current config: the saved crop,
-        or with none, the default centred view -- in both cases with the
-        output's aspect ratio, so the image is never stretched (see
-        src/modules/crop_geometry.py). None if there's no sensor mode yet."""
+        """The ScalerCrop to apply for the current config: the v3 crop
+        clipped to the mode's field of view (the whole view when none),
+        trimmed to the output's aspect so the image is never stretched (see
+        src/modules/crop_geometry.py). A pre-v3 crop (not migrated yet)
+        keeps its old meaning. None if there's no sensor mode yet."""
         mode = self._crop_mode()
         if not mode or not mode.get("crop_limits"):
             return None
         limits = tuple(int(v) for v in mode["crop_limits"])
-        out_w = self.width or self.config.get("camera.width", 1280)
-        out_h = self.height or self.config.get("camera.height", 720)
+        out_w = self.width or self.config.get("camera.width") or limits[2]
+        out_h = self.height or self.config.get("camera.height") or limits[3]
         aspect = out_w / out_h
         crop = self.config.get("camera.crop_rect")
-        if not crop:
-            return crop_geometry.default_crop(limits, aspect)
-        try:
-            norm = (crop_geometry.legacy_to_normalised(crop, limits)
-                    if "preview_width" in crop else crop)
-            rect = crop_geometry.normalised_to_sensor(norm, limits)
-        except (ValueError, TypeError, KeyError) as e:
-            self.logger.warning(f"Ignoring unusable camera.crop_rect ({e})")
-            return crop_geometry.default_crop(limits, aspect)
-        # A crop saved before the output size followed it, or a resolution
-        # edited by hand since: trim to the output's aspect, never stretch.
-        if abs(rect[2] / rect[3] - aspect) / aspect > 0.005:
+        if not crop_geometry.is_v3(crop):
+            return crop_geometry.legacy_view_rect(crop, limits, aspect)
+        rect = crop_geometry.view_rect(crop, limits)
+        if abs(rect[2] / rect[3] - aspect) / aspect > crop_geometry.ASPECT_TOLERANCE:
             rect = crop_geometry.fit_aspect(rect, aspect, limits)
         return rect
 
+    # ── View model v3: mode -> crop -> scale -> fps ─────────────────────────
+
+    def _write_config_quietly(self, updates: dict) -> None:
+        """Save keys the module derives itself (inside _configure_camera)
+        without Config.set_many, whose configure_module() call would
+        reconfigure the camera from inside its own configure; then tell the
+        controller, which takes the module's config as its target."""
+        with self.config._lock:
+            for key, value in updates.items():
+                parts = key.split(".")
+                node = self.config.config
+                for part in parts[:-1]:
+                    node = node.setdefault(part, {})
+                node[parts[-1]] = value
+        self.config.save_active()
+        self.logger.info(f"Camera view: saved {sorted(updates)}")
+        comm = getattr(self, "communication", None)
+        if comm is not None:
+            try:
+                comm.send_status({"type": "module_config_updated",
+                                  "config": self.config.get_all()})
+            except Exception as e:  # noqa: BLE001 -- not connected yet: sent on reconnect
+                self.logger.debug(f"Camera view: controller not told yet ({e})")
+
+    def _resolve_mode_index(self) -> int:
+        n = len(self.sensor_modes)
+        if self._preview_mode_index is not None:
+            return max(0, min(int(self._preview_mode_index), n - 1))
+        raw = self.config.get("camera.sensor_mode_index")
+        if raw is None or raw == "":
+            idx = crop_geometry.pick_default_mode(self.sensor_modes, self.fps)
+            self.logger.info(f"No sensor mode set: using mode {idx}")
+            self._write_config_quietly({"camera.sensor_mode_index": idx})
+            return idx
+        return max(0, min(int(raw), n - 1))
+
+    def _resolve_view(self) -> None:
+        """Set self.width/height (and the preview size) from the crop and
+        output scale. Migrates a pre-v3 config to the v3 crop of the view it
+        records today; re-derives the stored size only when it no longer
+        suits the crop, so alignment never nudges an existing size."""
+        limits = tuple(int(v) for v in self.mode["crop_limits"])
+        mode_size = tuple(int(v) for v in self.mode["size"])
+        scale = float(self.config.get("camera.output_scale") or 1.0)
+        if self._preview_mode_index is not None:
+            # Editor preview of another mode: its whole view, undistorted,
+            # no wider than 1920 (buffers), nothing saved.
+            s = min(scale, 1920 / mode_size[0])
+            self.width, self.height = crop_geometry.output_size(limits, limits, mode_size, s)
+        else:
+            crop = self.config.get("camera.crop_rect")
+            updates = {}
+            if not crop_geometry.is_v3(crop):
+                crop, scale = crop_geometry.migrate_view(
+                    crop, self.config.get("camera.width"), self.config.get("camera.height"),
+                    limits, mode_size)
+                updates.update({"camera.crop_rect": crop, "camera.output_scale": scale})
+                self.logger.info(f"Camera view migrated to v3: crop {crop}, scale {scale}")
+            rect = crop_geometry.view_rect(crop, limits)
+            w, h = self.config.get("camera.width"), self.config.get("camera.height")
+            if not crop_geometry.size_fits(w, h, rect, limits, mode_size):
+                w, h = crop_geometry.output_size(rect, limits, mode_size, scale)
+                updates.update({"camera.width": w, "camera.height": h})
+                self.logger.info(f"Output size {w}x{h} (crop {rect[2]}x{rect[3]} at {scale:g})")
+            if updates:
+                self._write_config_quietly(updates)
+            self.width, self.height = int(w), int(h)
+        _ls = min(1.0, 640 / max(self.width, self.height))
+        self.lores_width = max(2, int(self.width * _ls) // 2 * 2)
+        self.lores_height = max(2, int(self.height * _ls) // 2 * 2)
+
+    def _camera_caps(self) -> tuple:
+        """(max pixel rate, max fps) per camera; (None, None) = no caps.
+        dual_camera overrides via _limits()."""
+        limits = getattr(self, "_limits", None)
+        if callable(limits):
+            return limits()
+        return (self.config.get("camera._max_pixel_rate"), self.config.get("camera._max_fps"))
+
+    def _restart_camera_stream(self) -> None:
+        """Reconfigure the camera from config (stopping and restarting the
+        preview stream around it), as a restart-class config change does."""
+        if self.picam2 is None:
+            return
+        if self.is_streaming:
+            self._restarting_stream = True
+            try:
+                self.stop_streaming()
+                time.sleep(0.5)
+                self._configure_camera()
+                self.start_streaming()
+            finally:
+                self._restarting_stream = False
+        else:
+            self._configure_camera()
 
     @command()
-    def set_crop_editing(self, enabled: bool = True) -> dict:
+    def set_camera_view(self, sensor_mode_index=None, crop_rect=None,
+                        output_scale=None, fps=None, aspect: str | None = None) -> dict:
+        """Save the image set in the view editor, all together: sensor mode,
+        crop (``{"x", "y", "width", "height"}`` in sensor pixels, or null /
+        ``{"full": true}`` for the mode's whole view), output scale (0-1],
+        frame rate. Output width/height follow (crop in mode pixels x scale).
+        A FrameSync client keeps its pinned mode and fps. Refused while
+        recording, or over the mode's / this Pi's limits."""
+        if self._recording_active():
+            return self._crop_error("Can't change the view while recording -- stop the recording first")
+        if not self.sensor_modes:
+            return self._crop_error("Sensor modes not available yet")
+        client = self.config.get("camera.sync_mode") == "client"
+        try:
+            idx = int(self.config.get("camera.sensor_mode_index") or 0)
+            if sensor_mode_index is not None and not client:
+                idx = int(sensor_mode_index)
+            if not 0 <= idx < len(self.sensor_modes):
+                return self._crop_error(f"No sensor mode {idx}")
+            mode = self.sensor_modes[idx]
+            limits = tuple(int(v) for v in mode["crop_limits"])
+            mode_size = tuple(int(v) for v in mode["size"])
+
+            aspect_key = aspect or (crop_rect.get("aspect") if isinstance(crop_rect, dict) else None) or "free"
+            if aspect_key not in crop_geometry.ASPECT_PRESETS:
+                aspect_key = "free"
+            if not crop_rect or crop_rect.get("full"):
+                rect = limits
+            else:
+                raw = tuple(float(crop_rect[k]) for k in ("x", "y", "width", "height"))
+                if not all(map(math.isfinite, raw)):
+                    raise ValueError("crop values must be finite")
+                rect = crop_geometry.intersect(tuple(round(v) for v in raw), limits)
+                if rect is None:
+                    return self._crop_error(
+                        f"The crop is outside this mode's view or under "
+                        f"{crop_geometry.MIN_CROP_PX} px")
+            crop = crop_geometry.rect_to_crop(rect, limits, aspect_key)
+
+            scale = float(output_scale if output_scale is not None
+                          else self.config.get("camera.output_scale") or 1.0)
+            if not 0 < scale <= 1:
+                return self._crop_error("Output scale must be over 0 and at most 100 %")
+            out_w, out_h = crop_geometry.output_size(rect, limits, mode_size, scale)
+
+            new_fps = float(self.config.get("camera.fps") or 30)
+            if fps is not None and not client:
+                new_fps = float(fps)
+            if not 0 < new_fps <= float(mode["fps"]) + 0.05:
+                return self._crop_error(
+                    f"{new_fps:g} fps is over sensor mode {idx}'s maximum of {float(mode['fps']):.1f}")
+        except (TypeError, ValueError, KeyError) as e:
+            return self._crop_error(f"Invalid view: {e}")
+        problem = limit_problem(out_w, out_h, new_fps, *self._camera_caps())
+        if problem:
+            return self._crop_error(problem)
+
+        # The camera may be showing a previewed mode: drop that without a
+        # restart when it is the mode being saved (the save restarts it).
+        if self._preview_mode_index is not None and self._preview_mode_index == idx:
+            self._preview_mode_index = None
+            self._crop_editing = False
+            timer, self._crop_editing_timer = self._crop_editing_timer, None
+            if timer is not None:
+                timer.cancel()
+        else:
+            self._end_crop_editing(restore=True)
+
+        fps_value = int(new_fps) if float(new_fps).is_integer() else new_fps
+        changed = self.config.set_many({
+            "camera.sensor_mode_index": idx,
+            "camera.crop_rect": crop,
+            "camera.output_scale": round(scale, 4),
+            "camera.width": out_w,
+            "camera.height": out_h,
+            "camera.fps": fps_value,
+        })
+        if not changed:
+            # Nothing new, but the editor's full-view ScalerCrop must go.
+            target = self._target_scaler_crop()
+            if target is not None and self.picam2 is not None and self.is_streaming:
+                try:
+                    self.picam2.set_controls({"ScalerCrop": target})
+                except Exception as e:  # noqa: BLE001
+                    self.logger.error(f"Could not restore the view: {e}")
+        self.communication.send_status({
+            "type": "camera_crop_updated",
+            "crop_rect": self.config.get("camera.crop_rect"),
+            "width": out_w,
+            "height": out_h,
+            "config": self.config.get_all(),
+        })
+        return {"result": "success", "width": out_w, "height": out_h}
+
+
+    @command()
+    def set_crop_editing(self, enabled: bool = True, mode_index: int | None = None) -> dict:
         """Show the sensor mode's whole field of view on the preview while
         the crop editor is open, so a crop can be drawn anywhere, not just
         inside the current one. The full view is squeezed into the output's
@@ -544,6 +701,19 @@ class CameraBase(Module):
                 "Can't edit the crop while recording -- stop the recording first")
         if self.picam2 is None or not self.is_streaming:
             return self._crop_editing_error("Camera preview isn't running")
+        if mode_index is not None and self.sensor_modes:
+            try:
+                want = int(mode_index)
+            except (TypeError, ValueError):
+                return self._crop_editing_error(f"No sensor mode {mode_index!r}")
+            if not 0 <= want < len(self.sensor_modes):
+                return self._crop_editing_error(f"No sensor mode {want}")
+            saved = int(self.config.get("camera.sensor_mode_index") or 0)
+            preview = None if want == saved else want
+            if preview != self._preview_mode_index:
+                self._preview_mode_index = preview
+                self.logger.info(f"View editor: showing sensor mode {want}")
+                self._restart_camera_stream()
         mode = self._crop_mode()
         if not mode or not mode.get("crop_limits"):
             return self._crop_editing_error("Sensor modes not available yet")
@@ -570,9 +740,20 @@ class CameraBase(Module):
                         {k: crop[k] for k in ("x", "y", "width", "height")})
             except (ValueError, TypeError, KeyError):
                 norm = None
+        sync_mode = self.config.get("camera.sync_mode", "none")
+        max_rate, max_fps = self._camera_caps()
         self.communication.send_status({
             "type": "crop_editing",
             "enabled": True,
+            # View model v3: what the editor edits (sensor pixels).
+            "limits": list(limits),
+            "mode_index": self._active_mode_index,
+            "saved_mode_index": self.config.get("camera.sensor_mode_index"),
+            "crop": self.config.get("camera.crop_rect"),
+            "output_scale": self.config.get("camera.output_scale") or 1.0,
+            "fps": self.config.get("camera.fps"),
+            "sync_mode": sync_mode,
+            "caps": {"max_pixel_rate": max_rate, "max_fps": max_fps},
             "fov": [limits[2], limits[3]],
             "mode_size": list(mode["size"]),
             "output": [self.width, self.height],
@@ -599,6 +780,15 @@ class CameraBase(Module):
         if not self._crop_editing:
             return
         self._crop_editing = False
+        if self._preview_mode_index is not None:
+            # A previewed mode: back to the configured one.
+            self._preview_mode_index = None
+            if restore:
+                try:
+                    self._restart_camera_stream()
+                except Exception as e:  # noqa: BLE001
+                    self.logger.error(f"Could not restore the sensor mode after editing: {e}")
+            return
         if restore and self.picam2 is not None:
             target = self._target_scaler_crop()
             if target is not None:
@@ -925,8 +1115,9 @@ class CameraBase(Module):
             self.monitor_stream.clear_frame()
 
             self.fps = self.config.get("camera.fps", 25)
-            self.width = self.config.get("camera.width", 1280)
-            self.height = self.config.get("camera.height", 720)
+            # Null on a fresh config: _resolve_view derives them below.
+            self.width = self.config.get("camera.width") or 1280
+            self.height = self.config.get("camera.height") or 720
             # Fit the preview stream inside 640x640 at the output's aspect
             # (landscape outputs are unchanged: 1920x1080 -> 640x360); a
             # portrait crop output would otherwise get a 640-wide, very tall
@@ -939,10 +1130,13 @@ class CameraBase(Module):
             # frame (e.g. 25 fps camera with 41.7 ms interval → ~12.5 fps stream).
             self._stream_interval_s = 0.0 if self.fps <= 35 else 1.0 / self._STREAM_FPS
 
-            # Pick sensor mode from config (clamped to valid range)
-            mode_index = self.config.get("camera.sensor_mode_index", 0)
-            mode_index = max(0, min(int(mode_index), len(self.sensor_modes) - 1))
+            # Sensor mode: previewed in the view editor, else configured (a
+            # fresh config has none: pick the widest view reaching the fps).
+            mode_index = self._resolve_mode_index()
             self.mode = self.sensor_modes[mode_index]
+            self._active_mode_index = mode_index
+            # Crop + scale -> output size (plans/camera-mode-crop-model.md).
+            self._resolve_view()
 
             # Clamp fps to the selected mode's maximum
             max_fps = float(self.mode.get("fps", float("inf")))

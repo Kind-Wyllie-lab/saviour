@@ -7,29 +7,12 @@ import LivestreamSelector from "/src/basic/components/LivestreamSelector/Livestr
 import { useConfigForm } from "../useConfigForm";
 import { useHashTab } from "../useHashTab";
 import LoomRoiLineEditorModal from "/src/basic/components/LoomRoiLineEditorModal/LoomRoiLineEditorModal";
-import CropEditorModal from "/src/basic/components/CropEditorModal/CropEditorModal";
+import ViewEditorModal from "/src/basic/components/ViewEditorModal/ViewEditorModal";
+import { cropRect as v3CropRect, capFps, modeLabel, nativeSize, viewRect } from "/src/basic/utils/cameraView";
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigFields from "../ConfigFields";
 import ConfigCardShell from "../ConfigCardShell";
 import { filterPrivateKeys } from "../configUtils";
-
-const HQ_PRESETS = [
-  { key: "1080p30",  label: "1080p",       sub: "30 fps",  width: 1920, height: 1080, fps: 30  },
-  { key: "1080p60",  label: "1080p Fast",  sub: "60 fps",  width: 1920, height: 1080, fps: 60  },
-  { key: "square25", label: "Square",      sub: "25 fps",  width: 1000, height: 1000, fps: 25  },
-  { key: "fast100",  label: "High Speed",  sub: "100 fps", width: 1332, height: 990,  fps: 100 },
-  { key: "4k10",     label: "4K",          sub: "10 fps",  width: 4056, height: 3040, fps: 10  },
-  { key: "custom",   label: "Custom",      sub: null,      width: null, height: null, fps: null },
-];
-
-const CM3_PRESETS = [
-  { key: "cm3_2304p56",  label: "Full FoV",   sub: "56 fps",  width: 2304, height: 1296, fps: 56  },
-  { key: "cm3_1536p120", label: "High Speed", sub: "120 fps", width: 1536, height: 864,  fps: 120 },
-  { key: "1080p30",      label: "1080p",      sub: "30 fps",  width: 1920, height: 1080, fps: 30  },
-  { key: "1080p60",      label: "1080p Fast", sub: "60 fps",  width: 1920, height: 1080, fps: 60  },
-  { key: "square25",     label: "Square",     sub: "25 fps",  width: 1000, height: 1000, fps: 25  },
-  { key: "custom",       label: "Custom",     sub: null,      width: null, height: null, fps: null },
-];
 
 const BASE_TABS = [
   { key: "basic",   label: "Basic"   },
@@ -104,17 +87,6 @@ const TAB_COPY_SECTION = {
   export:   { key: "export",         label: "Export"   },
 };
 
-function bestSensorMode(sensorModes, width, height, fps) {
-  if (!sensorModes.length || !width || !height || !fps) return null;
-  const candidates = sensorModes.filter(
-    m => m.size[0] >= width && m.size[1] >= height && m.fps >= fps
-  );
-  if (!candidates.length) return null;
-  return candidates.reduce((best, m) =>
-    m.size[0] * m.size[1] > best.size[0] * best.size[1] ? m : best
-  );
-}
-
 // Per-camera load caps a camera type reports in its config (dual_camera:
 // camera._max_pixel_rate = width x height x fps, camera._max_fps), or null.
 // The module refuses a save over them; this only greys options and explains.
@@ -125,23 +97,6 @@ function cameraLimits(config) {
   return rate || fps ? { rate, fps } : null;
 }
 
-function overLimit(limits, width, height, fps) {
-  if (!limits || !width || !height || !fps) return false;
-  if (limits.fps && Number(fps) > limits.fps) return true;
-  return !!limits.rate && Number(width) * Number(height) * Number(fps) > limits.rate;
-}
-
-function maxFpsAtSize(limits, width, height) {
-  if (!limits || !width || !height) return null;
-  const caps = [];
-  if (limits.rate) caps.push(Math.floor(limits.rate / (Number(width) * Number(height))));
-  if (limits.fps) caps.push(Math.floor(limits.fps));
-  return caps.length ? Math.max(1, Math.min(...caps)) : null;
-}
-
-function detectPreset(presetList, width, height, fps) {
-  return presetList.find(p => p.width === width && p.height === height && p.fps === fps)?.key ?? "custom";
-}
 
 // APA shock-zone colour is stored as [r, g, b] (base config) or {r, g, b}
 // (after a save); the colour input wants hex.
@@ -323,10 +278,10 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const [sensorModes, setSensorModes] = useState([]);
   const [sensorModel, setSensorModel] = useState("");
   const [hasAutofocus, setHasAutofocus] = useState(false);
+  const [pixelArray, setPixelArray] = useState(null);
   // true / false from the sensor model name (official NoIR Camera Module 3s
   // say so); null when the model can't tell (HQ etc.); undefined = no reply yet.
   const [irFilterRemoved, setIrFilterRemoved] = useState(undefined);
-  const [activePreset, setActivePreset] = useState("custom");
   const [activeTab, setActiveTab] = useHashTab("basic", ALL_TAB_KEYS);
   const [showLoomRoiEditor, setShowLoomRoiEditor] = useState(false);
   const [roiInfo, setRoiInfo] = useState(null);
@@ -340,8 +295,6 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const hefMetaInputRef = useRef(null);
   const [hefMetaStatus, setHefMetaStatus] = useState(null); // null | { text } | { error }
 
-  const presets = hasAutofocus ? CM3_PRESETS : HQ_PRESETS;
-
   useEffect(() => {
     socket.emit("get_module_config", { module_id: module.id });
     socket.emit("send_command", { module_id: module.id, type: "get_sensor_modes", params: {} });
@@ -351,34 +304,12 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         if (data.sensor_model !== undefined) setSensorModel(data.sensor_model);
         if (data.has_autofocus !== undefined) setHasAutofocus(data.has_autofocus);
         if (data.ir_filter_removed !== undefined) setIrFilterRemoved(data.ir_filter_removed);
+        if (data.pixel_array !== undefined) setPixelArray(data.pixel_array);
       }
     };
     socket.on("sensor_modes_response", onSensorModes);
     return () => socket.off("sensor_modes_response", onSensorModes);
   }, [module.id]);
-
-  useEffect(() => {
-    if (!sensorModes.length || !formData?.camera) return;
-    const { width, height, fps } = formData.camera;
-    if (!width || !height || !fps) return;
-    const best = bestSensorMode(sensorModes, width, height, fps);
-    if (best && best.index !== formData.camera.sensor_mode_index) {
-      setFormData(prev => {
-        const cloned = structuredClone(prev);
-        cloned.camera.sensor_mode_index = best.index;
-        return cloned;
-      });
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sensorModes]);
-
-  useEffect(() => {
-    if (formData?.camera) {
-      const { width, height, fps } = formData.camera;
-      setActivePreset(detectPreset(presets, width, height, fps));
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData?.camera?.width, formData?.camera?.height, formData?.camera?.fps, presets]);
 
   useEffect(() => {
     if (module.type !== "apa_camera" && module.type !== "hailo_camera") return;
@@ -451,38 +382,8 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
     return () => { cancelled = true; };
   }, [module.type, module.ip, showLoomRoiEditor]);
 
-  const handlePresetSelect = (preset) => {
-    setActivePreset(preset.key);
-    if (preset.key === "custom") return;
-    const best = bestSensorMode(sensorModes, preset.width, preset.height, preset.fps);
-    setFormData(prev => {
-      const cloned = structuredClone(prev);
-      cloned.camera.width  = preset.width;
-      cloned.camera.height = preset.height;
-      cloned.camera.fps    = preset.fps;
-      if (best) cloned.camera.sensor_mode_index = best.index;
-      return cloned;
-    });
-  };
-
   const handleTriggerAutofocus = () => {
     socket.emit("send_command", { module_id: module.id, type: "trigger_autofocus", params: {} });
-  };
-
-  const handleCustomChange = (field, rawValue) => {
-    const value = rawValue === "" ? "" : Number(rawValue);
-    setFormData(prev => {
-      const cloned = structuredClone(prev);
-      cloned.camera[field] = value;
-      const w = field === "width"  ? value : cloned.camera.width;
-      const h = field === "height" ? value : cloned.camera.height;
-      const f = field === "fps"    ? value : cloned.camera.fps;
-      if (w && h && f && sensorModes.length) {
-        const best = bestSensorMode(sensorModes, w, h, f);
-        if (best) cloned.camera.sensor_mode_index = best.index;
-      }
-      return cloned;
-    });
   };
 
   const handlePaste = () => {
@@ -501,23 +402,17 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
   const currentHeight    = cam.height;
   const currentFps       = cam.fps;
   const selectedMode     = sensorModes[cam.sensor_mode_index ?? 0];
-  const maxFps           = selectedMode?.fps ?? null;
-  const fpsOverMax       = maxFps != null && currentFps != null && Number(currentFps) > maxFps;
-  const maxWidth         = sensorModes.length ? Math.max(...sensorModes.map(m => m.size[0])) : 9999;
-  const maxHeight        = sensorModes.length ? Math.max(...sensorModes.map(m => m.size[1])) : 9999;
-  const maxFpsAll        = sensorModes.length ? Math.max(...sensorModes.map(m => m.fps)) : 999;
   const limits           = cameraLimits(module.config);
-  const limitFps         = maxFpsAtSize(limits, currentWidth, currentHeight);
-  const isOverLimit      = overLimit(limits, currentWidth, currentHeight, currentFps);
+  // View model v3 (plans/camera-mode-crop-model.md): what the editor saved.
+  const viewCrop         = cam.crop_rect ?? null;
+  const viewRectSensor   = selectedMode ? viewRect(v3CropRect(viewCrop), selectedMode.crop_limits) : null;
+  const viewIsFull       = !v3CropRect(viewCrop) || (selectedMode && String(viewRectSensor) === String(selectedMode.crop_limits));
+  const viewNative       = selectedMode && viewRectSensor ? nativeSize(viewRectSensor, selectedMode) : null;
+  const limitFps         = capFps(limits, currentWidth, currentHeight);
   const overlayTimestamp = cam.overlay_timestamp ?? true;
   const brightness       = cam.brightness ?? 0;
   const bitrateMb        = cam.bitrate_mb ?? 0;
   const gbPerHour        = (bitrateMb * 3600 / 8 / 1000).toFixed(2);
-
-  const cropRect         = cam.crop_rect ?? null;
-  // Pre-2026-10 crops were pixel rectangles on the preview; the module still
-  // applies them (trimmed to the output's shape), but re-saving converts them.
-  const cropLegacy       = cropRect != null && cropRect.preview_width != null;
 
   const currentSyncMode  = cam.sync_mode ?? "none";
   const framesyncEnabled = cam.framesync_enabled ?? true;
@@ -659,16 +554,9 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
             <LivestreamCard module={module} />
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", marginTop: "8px" }}>
               <button type="button" className="copy-btn" onClick={() => setShowCropEditor(true)}
-                disabled={isRecording} title={isRecording ? "Stop recording to change the crop" : ""}>
-                {cropRect ? "Edit Crop" : "Set Crop / Zoom"}
+                disabled={isRecording} title={isRecording ? "Stop recording to change the view" : ""}>
+                Edit view
               </button>
-              {cropRect && (
-                <div className="fov-label fov-cropped">
-                  {cropLegacy
-                    ? "Crop saved in the old format: open the editor and save it again so the recording isn't trimmed to fit."
-                    : `Cropped: output follows the crop${cropRect.base_width ? ` (uncropped ${cropRect.base_width}×${cropRect.base_height})` : ""}.`}
-                </div>
-              )}
             </div>
             {module.type === "loom_camera" && (
               <div style={{ display: "flex", justifyContent: "center", marginTop: "8px" }}>
@@ -707,77 +595,37 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         {/* IMAGE */}
         {activeTab === "image" && (
           <>
-            {currentSyncMode !== "client" && (
-              <div className="form-field">
-                <label>Mode:</label>
-                <select value={activePreset}
-                  onChange={e => {
-                    const preset = presets.find(p => p.key === e.target.value);
-                    if (preset) handlePresetSelect(preset);
-                  }}>
-                  {presets.map(p => {
-                    const over = overLimit(limits, p.width, p.height, p.fps);
-                    return (
-                      <option key={p.key} value={p.key} disabled={over}>
-                        {p.label}{p.sub ? ` - ${p.sub}` : ""}{over ? " (over this Pi's limit)" : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-            )}
-            {(activePreset === "custom" || currentSyncMode === "client") ? (
-              <>
-                <div className="form-field">
-                  <label>Width (px):</label>
-                  <input type="number" min="64" max={maxWidth} step="2"
-                    value={currentWidth ?? ""}
-                    onChange={e => handleCustomChange("width", e.target.value)} />
-                </div>
-                <div className="form-field">
-                  <label>Height (px):</label>
-                  <input type="number" min="64" max={maxHeight} step="2"
-                    value={currentHeight ?? ""}
-                    onChange={e => handleCustomChange("height", e.target.value)} />
-                </div>
-                <div className="form-field">
-                  <label>FPS:</label>
-                  <input type="number" min="1" max={limitFps != null ? Math.min(maxFpsAll, limitFps) : maxFpsAll} step="1"
-                    value={currentFps ?? ""}
-                    disabled={currentSyncMode === "client"}
-                    onChange={e => handleCustomChange("fps", e.target.value)} />
-                </div>
-              </>
-            ) : (
-              currentWidth != null && (
-                <div className="camera-output-summary">
-                  {currentWidth} × {currentHeight} &middot; {currentFps} fps
-                </div>
-              )
-            )}
+            <div className="camera-view-summary">
+              {selectedMode ? (
+                <>
+                  <div className="camera-output-summary">
+                    {currentWidth ?? "–"} × {currentHeight ?? "–"} &middot; {currentFps} fps
+                  </div>
+                  <div className="sensor-mode-info">
+                    Sensor mode {cam.sensor_mode_index}: {modeLabel(selectedMode)}
+                  </div>
+                  <div className="sensor-mode-info sensor-mode-info--muted">
+                    {viewIsFull ? "Full view of the mode" : `Crop ${viewRectSensor[2]}×${viewRectSensor[3]} sensor px`}
+                    {viewNative ? `, ${Math.round((cam.output_scale ?? 1) * 100)} % of ${Math.round(viewNative[0])}×${Math.round(viewNative[1])}` : ""}
+                  </div>
+                </>
+              ) : (
+                <div className="sensor-mode-info sensor-mode-info--muted">Sensor modes not yet loaded</div>
+              )}
+              <button type="button" className="copy-btn" onClick={() => setShowCropEditor(true)}
+                disabled={isRecording || !selectedMode}
+                title={isRecording ? "Stop recording to change the view" : ""}>
+                Edit view…
+              </button>
+            </div>
             {currentSyncMode === "client" && serverFps != null && (
               <div className="sensor-mode-info">
-                FPS locked to {serverFps} fps via frame sync - resolution can be changed freely.
-              </div>
-            )}
-            {selectedMode && currentSyncMode !== "client" && (
-              <div className="sensor-mode-info">Sensor mode: {selectedMode.label}</div>
-            )}
-            {!selectedMode && currentSyncMode !== "client" && (
-              <div className="sensor-mode-info sensor-mode-info--muted">
-                Sensor modes not yet loaded
-              </div>
-            )}
-            {fpsOverMax && (
-              <div className="fov-label fov-cropped">
-                {currentFps} fps exceeds mode max ({maxFps} fps) - will be clamped on apply
+                Frame sync client: sensor mode and frame rate follow the server ({serverFps} fps); the crop and scale are this camera&apos;s own.
               </div>
             )}
             {limits && (
-              <div className={isOverLimit ? "fov-label fov-cropped" : "sensor-mode-info sensor-mode-info--muted"}>
-                {isOverLimit
-                  ? `Over this Pi's per-camera limit: at ${currentWidth} × ${currentHeight} the most is ${limitFps} fps. The camera will refuse this save.`
-                  : `Two cameras share this Pi: up to ${limitFps ?? "–"} fps at this size${limits.fps ? `, ${limits.fps} fps at most` : ""}.`}
+              <div className="sensor-mode-info sensor-mode-info--muted">
+                {`Two cameras share this Pi: up to ${limitFps ?? "–"} fps at this size${limits.fps ? `, ${limits.fps} fps at most` : ""}.`}
               </div>
             )}
             {module.type === "loom_camera" && roiInfo?.hasPolygon && roiInfo.width && roiInfo.height &&
@@ -1968,11 +1816,14 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         onClose={() => setShowLoomRoiEditor(false)}
       />
 
-      <CropEditorModal
+      <ViewEditorModal
         moduleIp={module.ip}
         moduleId={module.id}
         open={showCropEditor}
         onClose={closeCropEditor}
+        sensorModes={sensorModes}
+        pixelArray={pixelArray}
+        caps={limits}
       />
     </>
   );

@@ -49,6 +49,23 @@ const FLOWS = [
     ["walk", ".quick-setup__foot .quick-setup__btn--primary", "Done"],
     ["close"],
   ] },
+  { page: "settings", name: "camera-view", steps: [
+    // Pick a dual camera in the "Configuring" dropdown (React-controlled).
+    ["eval", `() => {
+      const sel = document.querySelector("select.settings-device-select");
+      const opt = sel && [...sel.options].find(o => /dual_camera|camera/.test(o.value));
+      if (!opt) return;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, opt.value);
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }`],
+    ["click", ".config-card button:has-text('Edit view')"],
+    ["shoot"],
+    ["click", ".view-editor__mode:has-text('Mode 0')"],
+    ["click", ".view-editor__chip:has-text('1:1')"],
+    ["click", ".view-editor__chip:has-text('50 %')"],
+    ["shoot", "cropped"],
+    ["close", ".view-editor button:has-text('Cancel')"],
+  ] },
   { page: "recording", name: "new-session", steps: [
     ["click", "button:has-text('New Session')"],
     ["shoot"],

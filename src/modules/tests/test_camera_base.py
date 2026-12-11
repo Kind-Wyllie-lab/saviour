@@ -68,6 +68,8 @@ class TestGetSensorModes:
         full, partial = result["sensor_modes"]
         assert full["label"].endswith("Full FoV")
         assert partial["label"] == "Mode 1: 1280×720 @ 60fps — Partial FoV (50%)"
+        assert (full["fov_pct"], partial["fov_pct"]) == (100, 50)
+        assert result["pixel_array"] == []
 
 
 class TestGetWallMonoOffsetNs:
@@ -703,7 +705,7 @@ class TestConfigureModuleSpecialNoHardware:
 
 _FULL_FOV = (0, 0, 4056, 3040)
 # IMX477 mode 2 as reproduced on hardware 2026-10-09: 4:3 mode, 16:9 output.
-_MODE2 = {"crop_limits": _FULL_FOV, "size": (2028, 1520)}
+_MODE2 = {"crop_limits": _FULL_FOV, "size": (2028, 1520), "fps": 40.0}
 _BAND_16_9 = default_crop(_FULL_FOV, 1920 / 1080)
 
 
@@ -797,58 +799,134 @@ class TestConfigureModuleSpecialCrop:
         assert "ScalerCrop" not in applied
 
 
-class TestSetCameraCrop:
-    def test_square_crop_sets_a_square_output_and_keeps_the_base(self):
+class TestSetCameraView:
+    """View model v3: mode -> crop (sensor px) -> scale -> fps, saved together."""
+
+    def test_full_view_at_half_scale(self):
         cam = _crop_cam()
-        h_n = 0.5 * 4056 / 3040          # square in sensor pixels
-        assert cam.set_camera_crop(
-            {"x": 0.25, "y": 0.1, "width": 0.5, "height": h_n, "aspect": "1:1"}
-        )["result"] == "success"
+        out = cam.set_camera_view(sensor_mode_index=0, crop_rect=None,
+                                  output_scale=0.5, fps=30)
+        assert out["result"] == "success"
         (updates,) = cam.config.set_many_calls
-        w, h = updates["camera.width"], updates["camera.height"]
-        assert abs(w / h - 1.0) < 0.03
-        crop = updates["camera.crop_rect"]
-        assert crop["v"] == 2 and crop["aspect"] == "1:1"
-        assert (crop["base_width"], crop["base_height"]) == (1920, 1080)
+        assert updates["camera.crop_rect"] == {"v": 3, "full": True}
+        # 2028x1520 mode at 50 %: 1014 -> 992 (x32), 4:3 -> 744
+        assert (updates["camera.width"], updates["camera.height"]) == (992, 744)
+        assert updates["camera.output_scale"] == 0.5 and updates["camera.fps"] == 30
         (status,) = _sent(cam, "camera_crop_updated")
-        assert status["width"] == w and "config" in status
+        assert status["width"] == 992 and "config" in status
 
-    def test_recropping_keeps_the_original_base(self):
-        cam = _crop_cam({"camera.width": 1088, "camera.height": 1088,
-                         "camera.crop_rect": {"v": 2, "x": 0, "y": 0, "width": 0.5,
-                                              "height": 0.5, "base_width": 1920,
-                                              "base_height": 1080}})
-        cam.set_camera_crop({"x": 0, "y": 0, "width": 1.0, "height": 1.0})
+    def test_square_crop_in_sensor_pixels(self):
+        cam = _crop_cam()
+        cam.set_camera_view(crop_rect={"x": 1000, "y": 500, "width": 2000,
+                                       "height": 2000, "aspect": "1:1"}, output_scale=1)
+        (updates,) = cam.config.set_many_calls
+        crop = updates["camera.crop_rect"]
+        assert crop == {"v": 3, "x": 1000, "y": 500, "width": 2000, "height": 2000,
+                        "aspect": "1:1"}
+        w, h = updates["camera.width"], updates["camera.height"]
+        assert abs(w / h - 1) < 0.02 and w <= 1000   # never upscaled (2000 sensor px = 1000 mode px)
+
+    def test_crop_is_clipped_to_the_view(self):
+        cam = _crop_cam()
+        cam.set_camera_view(crop_rect={"x": 3000, "y": 0, "width": 2000, "height": 1000})
         crop = cam.config.set_many_calls[0]["camera.crop_rect"]
-        assert (crop["base_width"], crop["base_height"]) == (1920, 1080)
+        assert crop["x"] + crop["width"] <= 4056
 
-    def test_clear_restores_the_base_resolution(self):
-        cam = _crop_cam({"camera.width": 1088, "camera.height": 1088,
-                         "camera.crop_rect": {"v": 2, "x": 0, "y": 0, "width": 0.5,
-                                              "height": 0.5, "base_width": 1920,
-                                              "base_height": 1080}})
+    def test_refused_over_the_mode_fps_or_while_recording(self):
+        cam = _crop_cam()
+        assert cam.set_camera_view(fps=60)["result"] == "error"
+        assert cam.config.set_many_calls == []
+        cam = _crop_cam(recording=True)
+        assert cam.set_camera_view(fps=30)["result"] == "error"
+        assert cam.config.set_many_calls == []
+
+    def test_refused_over_the_pi_caps(self):
+        cam = _crop_cam({"camera._max_pixel_rate": 1920 * 1080 * 30, "camera._max_fps": 60})
+        out = cam.set_camera_view(crop_rect=None, output_scale=1, fps=40)
+        assert out["result"] == "error"
+        assert "limit" in _sent(cam, "camera_crop_updated")[0]["error"]
+
+    def test_client_keeps_its_pinned_mode_and_fps(self):
+        cam = _crop_cam({"camera.sync_mode": "client", "camera.fps": 25,
+                         "camera.sensor_mode_index": 0})
+        cam.set_camera_view(sensor_mode_index=0, fps=10, output_scale=0.5)
+        assert cam.config.set_many_calls[0]["camera.fps"] == 25
+
+    def test_old_crop_call_maps_onto_the_view(self):
+        cam = _crop_cam({"camera.output_scale": 0.5})
+        assert cam.set_camera_crop({"x": 0.25, "y": 0.25, "width": 0.5,
+                                    "height": 0.5})["result"] == "success"
+        crop = cam.config.set_many_calls[0]["camera.crop_rect"]
+        assert crop["v"] == 3 and crop["x"] == 1014 and crop["width"] == 2028
         cam.set_camera_crop(None)
-        assert cam.config.set_many_calls == [{
-            "camera.crop_rect": None, "camera.width": 1920, "camera.height": 1080}]
+        assert cam.config.set_many_calls[1]["camera.crop_rect"] == {"v": 3, "full": True}
 
     def test_legacy_shape_is_accepted(self):
         cam = _crop_cam()
         cam.set_camera_crop({"x": 0, "y": 0, "width": 640, "height": 360,
                              "preview_width": 640, "preview_height": 360})
         updates = cam.config.set_many_calls[0]
-        assert updates["camera.crop_rect"]["v"] == 2
+        assert updates["camera.crop_rect"]["v"] == 3
         assert abs(updates["camera.width"] / updates["camera.height"] - 16 / 9) < 0.03
-
-    def test_refused_while_recording(self):
-        cam = _crop_cam(recording=True)
-        assert cam.set_camera_crop({"x": 0, "y": 0, "width": 0.5, "height": 0.5})["result"] == "error"
-        assert cam.config.set_many_calls == []
-        assert "error" in _sent(cam, "camera_crop_updated")[0]
 
     def test_invalid_crop_is_rejected(self):
         cam = _crop_cam()
         assert cam.set_camera_crop({"x": 0.9, "y": 0, "width": 0.5, "height": 0.5})["result"] == "error"
+        assert cam.set_camera_view(crop_rect={"x": 0, "y": 0, "width": 10, "height": 10})["result"] == "error"
         assert cam.config.set_many_calls == []
+
+
+class TestResolveView:
+    """Startup: pick a mode, migrate a pre-v3 crop, keep or re-derive the size."""
+
+    def _cam(self, values):
+        cam = _crop_cam(values)
+        cam._write_config_quietly = MagicMock(
+            side_effect=lambda u: cam.config.values.update(u))
+        cam.fps = 30
+        return cam
+
+    def test_old_band_config_keeps_its_view_and_size(self):
+        cam = self._cam({})       # 1920x1080, no crop: the centred 16:9 band
+        cam._resolve_view()
+        (updates,) = [c.args[0] for c in cam._write_config_quietly.call_args_list]
+        crop = updates["camera.crop_rect"]
+        assert (crop["x"], crop["y"], crop["width"], crop["height"]) == _BAND_16_9
+        assert "camera.width" not in updates            # size kept
+        assert (cam.width, cam.height) == (1920, 1080)
+        # and the ScalerCrop is the same band as before
+        assert cam._target_scaler_crop() == _BAND_16_9
+
+    def test_fresh_config_is_the_full_view(self):
+        cam = self._cam({"camera.width": None, "camera.height": None})
+        cam._resolve_view()
+        assert cam.config.values["camera.crop_rect"] == {"v": 3, "full": True}
+        assert abs(cam.width / cam.height - 4 / 3) < 0.01
+        assert cam._target_scaler_crop() == _FULL_FOV
+
+    def test_v3_size_that_no_longer_fits_is_rederived(self):
+        cam = self._cam({"camera.crop_rect": {"v": 3, "full": True},
+                         "camera.output_scale": 0.5})   # 1920x1080 on a 4:3 view
+        cam._resolve_view()
+        assert (cam.width, cam.height) == (992, 744)
+
+    def test_missing_mode_is_picked_and_saved(self):
+        modes = [
+            {"crop_limits": (0, 0, 4056, 3040), "size": (2028, 1520), "fps": 40.0},
+            {"crop_limits": (0, 0, 4056, 3040), "size": (4056, 3040), "fps": 10.0},
+            {"crop_limits": (696, 528, 2664, 1980), "size": (1332, 990), "fps": 120.0},
+        ]
+        cam = self._cam({"camera.sensor_mode_index": None})
+        cam.sensor_modes = modes
+        assert cam._resolve_mode_index() == 0
+        cam._write_config_quietly.assert_called_with({"camera.sensor_mode_index": 0})
+
+    def test_preview_mode_saves_nothing(self):
+        cam = self._cam({"camera.crop_rect": {"v": 3, "full": True}})
+        cam._preview_mode_index = 0
+        cam._resolve_view()
+        cam._write_config_quietly.assert_not_called()
+        assert cam.width <= 1920
 
 
 class TestCropEditing:
@@ -888,6 +966,27 @@ class TestCropEditing:
         cam.set_crop_editing(True)
         cam.set_camera_crop({"x": 0, "y": 0, "width": 0.5, "height": 0.5})
         assert cam._crop_editing is False
+
+    def test_reports_the_view_in_sensor_pixels(self):
+        cam = _crop_cam({"camera.crop_rect": {"v": 3, "full": True}, "camera.output_scale": 0.5})
+        cam.set_crop_editing(True)
+        try:
+            (status,) = _sent(cam, "crop_editing")
+            assert status["limits"] == list(_FULL_FOV)
+            assert status["crop"] == {"v": 3, "full": True} and status["output_scale"] == 0.5
+        finally:
+            cam._end_crop_editing(restore=False)
+
+    def test_previewing_another_mode_and_putting_it_back(self):
+        cam = _crop_cam({"camera.sensor_mode_index": 0})
+        cam._restart_camera_stream = MagicMock()
+        cam.sensor_modes = [_MODE2, {**_MODE2, "size": (4056, 3040), "fps": 10.0}]
+        cam.set_crop_editing(True, mode_index=1)
+        assert cam._preview_mode_index == 1
+        cam._restart_camera_stream.assert_called_once()
+        cam.set_crop_editing(False)
+        assert cam._preview_mode_index is None
+        assert cam._restart_camera_stream.call_count == 2
 
 
 # ---------------------------------------------------------------------------

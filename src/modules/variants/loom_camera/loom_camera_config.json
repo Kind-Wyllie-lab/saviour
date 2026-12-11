@@ -6,6 +6,7 @@
     "monochrome": false,
     "rotation": 0,
     "crop_rect": null,
+    "output_scale": 1.0,
     "sensor_mode_index": 0,
     "width": 1080,
     "height": 1080,

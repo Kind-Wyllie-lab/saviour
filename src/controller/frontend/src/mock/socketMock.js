@@ -19,6 +19,16 @@ import { placementRoutes } from "./placementMock";
 import { ephysRoutes } from "./ephysMock";
 import { lightingCommand, lightingSave } from "./lightingMock";
 
+// Camera Module 3 sensor modes as get_sensor_modes reports them.
+const MOCK_SENSOR_MODES = [
+  { index: 0, size: [1536, 864], fps: 120.1, bit_depth: 10, crop_limits: [768, 432, 3072, 1728],
+    format: "SRGGB10_CSI2P", fov_pct: 44, binning: 2, label: "Mode 0: 1536×864 @ 120fps — Partial FoV (44%)" },
+  { index: 1, size: [2304, 1296], fps: 56.0, bit_depth: 10, crop_limits: [0, 0, 4608, 2592],
+    format: "SRGGB10_CSI2P", fov_pct: 100, binning: 2, label: "Mode 1: 2304×1296 @ 56fps — Full FoV" },
+  { index: 2, size: [4608, 2592], fps: 14.4, bit_depth: 10, crop_limits: [0, 0, 4608, 2592],
+    format: "SRGGB10_CSI2P", fov_pct: 100, binning: 1, label: "Mode 2: 4608×2592 @ 14fps — Full FoV" },
+];
+
 const mockExperimentName = (md) =>
   ["experiment", "rat_id", "stage", "trial"].map((k) => String(md?.[k] ?? "").trim())
     .filter(Boolean).join("-") || null;
@@ -848,6 +858,52 @@ const ROUTER = {
           ack("done", `${oldId} is now ${newId}`);
           this._fire("modules_update", clone(state.modules));
         }, 4000);
+        break;
+      }
+      case "get_sensor_modes": {
+        // Camera Module 3 (IMX708): a cropped fast mode, two full-view modes.
+        setTimeout(() => this._fire("sensor_modes_response", {
+          module_id: payload.module_id, sensor_model: "imx708_wide_noir", has_autofocus: true,
+          ir_filter_removed: true, pixel_array: [4608, 2592], sensor_modes: MOCK_SENSOR_MODES,
+        }), 100);
+        break;
+      }
+      case "set_crop_editing": {
+        const m = state.modules[payload.module_id];
+        const p = payload.params ?? {};
+        if (!m || !p.enabled) break;
+        const cam = m.config?.camera ?? {};
+        const idx = p.mode_index ?? cam.sensor_mode_index ?? 1;
+        const mode = MOCK_SENSOR_MODES[idx] ?? MOCK_SENSOR_MODES[1];
+        setTimeout(() => this._fire("module_status", {
+          module_id: m.id, type: "crop_editing", enabled: true,
+          limits: mode.crop_limits, mode_index: mode.index,
+          saved_mode_index: cam.sensor_mode_index ?? 1, crop: cam.crop_rect ?? { v: 3, full: true },
+          output_scale: cam.output_scale ?? 1, fps: cam.fps ?? 30, sync_mode: cam.sync_mode ?? "none",
+          caps: { max_pixel_rate: cam._max_pixel_rate ?? null, max_fps: cam._max_fps ?? null },
+          fov: [mode.crop_limits[2], mode.crop_limits[3]], mode_size: mode.size,
+        }), p.mode_index != null ? 700 : 150);
+        break;
+      }
+      case "set_camera_view": {
+        const m = state.modules[payload.module_id];
+        const p = payload.params ?? {};
+        if (!m) break;
+        const mode = MOCK_SENSOR_MODES[p.sensor_mode_index ?? 1];
+        const L = mode.crop_limits;
+        const r = p.crop_rect ? [p.crop_rect.x, p.crop_rect.y, p.crop_rect.width, p.crop_rect.height] : L;
+        const s = Math.min(1, p.output_scale ?? 1);
+        const w = Math.max(64, Math.floor((r[2] * mode.size[0] / L[2]) * s / 32) * 32);
+        const h = Math.max(64, Math.floor(Math.round(w * r[3] / r[2]) / 2) * 2);
+        const crop = p.crop_rect ? { v: 3, x: r[0], y: r[1], width: r[2], height: r[3],
+          ...(p.aspect && p.aspect !== "free" ? { aspect: p.aspect } : {}) } : { v: 3, full: true };
+        m.config = { ...m.config, camera: { ...(m.config?.camera ?? {}), sensor_mode_index: mode.index,
+          crop_rect: crop, output_scale: s, width: w, height: h, fps: p.fps } };
+        setTimeout(() => {
+          this._fire("module_status", { module_id: m.id, type: "camera_crop_updated", width: w,
+            height: h, crop_rect: crop, config: m.config });
+          this._fire("modules_update", clone(state.modules));
+        }, 400);
         break;
       }
       default: console.debug("[mock] send_command ignored:", payload);

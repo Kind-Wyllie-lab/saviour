@@ -13,6 +13,25 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Camera view: sensor mode → crop → scale → fps** (`plans/camera-mode-crop-model.md`).
+  The crop editor is now the **view editor**, the one place a camera's image
+  is set: pick a sensor mode from the camera's list (size, max fps, share of
+  the sensor drawn on a thumbnail, binning; previewed live before saving),
+  crop it (Full view, aspect presets, typed size in mode pixels, drag, 3 × 3
+  alignment), scale the output down (100/75/50/25 %, or fit a width), set the
+  frame rate (up to the mode's and this Pi's limit). Saved together by the
+  new `set_camera_view` command; width/height follow (crop in mode pixels ×
+  scale, never upscaled). The crop is stored in sensor pixels
+  (`crop_rect` v3, or `{"v": 3, "full": true}`), so it survives a mode change
+  and the full view is always one click away. The card's Custom resolution
+  and presets are gone (it shows a summary and **Edit view…**), and it no
+  longer re-picks the sensor mode behind your back. Existing configs are
+  migrated at module start to the v3 crop of the view they record today
+  (the centred band for a 16:9 output on a 4:3 mode, or their crop), keeping
+  width/height; a fresh `camera` / `dual_camera` / `habitat_camera` /
+  `hailo_camera` config starts at the widest full-view mode that reaches its
+  fps, full view, 100 %. `set_camera_crop` still works (maps onto the view).
+
 - **System page: a dual_camera Pi's cameras fold under its row**, collapsed by
   default (arrow on the Pi row; open/closed remembered per browser).
 

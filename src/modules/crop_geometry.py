@@ -157,3 +157,145 @@ def output_size_for_crop(sensor_rect: Rect, limits: Rect, mode_size: tuple[int, 
     out_w = max(MIN_OUTPUT_DIM, int(w) // WIDTH_ALIGN * WIDTH_ALIGN)
     out_h = max(MIN_OUTPUT_DIM, int(round(out_w / aspect)) // HEIGHT_ALIGN * HEIGHT_ALIGN)
     return out_w, min(out_h, mode_h // HEIGHT_ALIGN * HEIGHT_ALIGN)
+
+
+# ── View model v3 (plans/camera-mode-crop-model.md) ──────────────────────────
+# sensor mode → crop in sensor pixels → output scale → fps. A v3 crop is
+# {"v": 3, "x", "y", "width", "height"} in sensor (ScalerCrop) pixels, the
+# same space every mode's crop_limits use, so it survives a mode change; or
+# {"v": 3, "full": True} for the mode's whole field of view.
+
+VIEW_VERSION = 3
+FULL_VIEW = {"v": VIEW_VERSION, "full": True}
+MIN_CROP_PX = 64
+# Output aspect may differ from the crop's by this much (alignment) before
+# the size is re-derived / the ScalerCrop trimmed.
+ASPECT_TOLERANCE = 0.005
+
+
+def is_v3(crop) -> bool:
+    return isinstance(crop, dict) and crop.get("v") == VIEW_VERSION
+
+
+def crop_is_full(crop) -> bool:
+    return is_v3(crop) and not all(
+        isinstance(crop.get(k), (int, float)) for k in ("x", "y", "width", "height"))
+
+
+def intersect(rect: Rect, limits: Rect) -> Rect | None:
+    """The part of `rect` inside `limits`, even-sized; None if too small."""
+    x, y, w, h = rect
+    lx, ly, lw, lh = limits
+    x0, y0 = max(x, lx), max(y, ly)
+    x1, y1 = min(x + w, lx + lw), min(y + h, ly + lh)
+    if x1 - x0 < MIN_CROP_PX or y1 - y0 < MIN_CROP_PX:
+        return None
+    return (int(x0), int(y0), _even(x1 - x0), _even(y1 - y0))
+
+
+def view_rect(crop, limits: Rect) -> Rect:
+    """Sensor rectangle a v3 crop records in a mode with `limits`: the crop
+    clipped to what the mode sees, or the whole view (full, or nothing of
+    the crop is visible in this mode)."""
+    if crop_is_full(crop) or not is_v3(crop):
+        return tuple(int(v) for v in limits)
+    rect = (round(crop["x"]), round(crop["y"]), round(crop["width"]), round(crop["height"]))
+    return intersect(rect, limits) or tuple(int(v) for v in limits)
+
+
+def native_size(rect: Rect, limits: Rect, mode_size: tuple[int, int]) -> tuple[float, float]:
+    """Pixels the mode reads for `rect` (its size at 100 % scale)."""
+    return (rect[2] * mode_size[0] / limits[2], rect[3] * mode_size[1] / limits[3])
+
+
+def output_size(rect: Rect, limits: Rect, mode_size: tuple[int, int],
+                scale: float) -> tuple[int, int]:
+    """Recorded size for a crop at `scale` (0 < scale <= 1, never upscaled):
+    the crop's aspect, width a multiple of WIDTH_ALIGN, height even, inside
+    the mode."""
+    nw, nh = native_size(rect, limits, mode_size)
+    s = min(1.0, max(0.01, float(scale)))
+    aspect = rect[2] / rect[3]
+    out_w = max(MIN_OUTPUT_DIM, int(nw * s) // WIDTH_ALIGN * WIDTH_ALIGN)
+    out_w = min(out_w, mode_size[0] // WIDTH_ALIGN * WIDTH_ALIGN)
+    out_h = max(MIN_OUTPUT_DIM, _even(out_w / aspect))
+    out_h = min(out_h, mode_size[1] // HEIGHT_ALIGN * HEIGHT_ALIGN)
+    return out_w, out_h
+
+
+def size_fits(width, height, rect: Rect, limits: Rect, mode_size) -> bool:
+    """Whether a stored output size still suits `rect`: same aspect (within
+    ASPECT_TOLERANCE) and no bigger than the mode reads for it."""
+    try:
+        w, h = float(width), float(height)
+    except (TypeError, ValueError):
+        return False
+    if w <= 0 or h <= 0:
+        return False
+    aspect = rect[2] / rect[3]
+    nw, nh = native_size(rect, limits, mode_size)
+    return (abs(w / h - aspect) / aspect <= ASPECT_TOLERANCE
+            and w <= nw * 1.01 + 2 and h <= nh * 1.01 + 2)
+
+
+def legacy_view_rect(crop, limits: Rect, aspect: float) -> Rect:
+    """What a pre-v3 config records: no crop = the centred band of the
+    output's aspect; a v2 / legacy crop = its rectangle, trimmed to the
+    output's aspect (the old _target_scaler_crop)."""
+    if not crop:
+        return default_crop(limits, aspect)
+    try:
+        norm = (legacy_to_normalised(crop, limits)
+                if "preview_width" in crop else crop)
+        rect = normalised_to_sensor(norm, limits)
+    except (ValueError, TypeError, KeyError):
+        return default_crop(limits, aspect)
+    if abs(rect[2] / rect[3] - aspect) / aspect > ASPECT_TOLERANCE:
+        rect = fit_aspect(rect, aspect, limits)
+    return rect
+
+
+def rect_to_crop(rect: Rect, limits: Rect, aspect_key: str = "free") -> dict:
+    """v3 crop dict for a sensor rectangle (full view when it is the mode's
+    whole field of view)."""
+    if tuple(int(v) for v in rect) == tuple(int(v) for v in limits):
+        crop = dict(FULL_VIEW)
+    else:
+        crop = {"v": VIEW_VERSION, "x": int(rect[0]), "y": int(rect[1]),
+                "width": int(rect[2]), "height": int(rect[3])}
+    if aspect_key and aspect_key != "free":
+        crop["aspect"] = aspect_key
+    return crop
+
+
+def migrate_view(crop, width, height, limits: Rect,
+                 mode_size: tuple[int, int]) -> tuple[dict, float]:
+    """(v3 crop, output_scale) recording the same view as a pre-v3 config.
+    width/height null (a fresh config) = the mode's full view at 100 %."""
+    try:
+        w, h = float(width), float(height)
+    except (TypeError, ValueError):
+        w = h = 0.0
+    if w <= 0 or h <= 0:
+        return dict(FULL_VIEW), 1.0
+    rect = legacy_view_rect(crop, limits, w / h)
+    aspect_key = crop.get("aspect", "free") if isinstance(crop, dict) else "free"
+    nw, _nh = native_size(rect, limits, mode_size)
+    scale = round(min(1.0, w / nw), 4) if nw > 0 else 1.0
+    return rect_to_crop(rect, limits, aspect_key), scale
+
+
+def pick_default_mode(modes: list[dict], fps: float) -> int:
+    """Index of a sensible starting mode: the widest field of view; among
+    those, the largest size that reaches `fps`, else the fastest."""
+    if not modes:
+        return 0
+    def area(m):
+        cl = m["crop_limits"]
+        return cl[2] * cl[3]
+    widest = max(area(m) for m in modes)
+    full = [(i, m) for i, m in enumerate(modes) if area(m) >= widest * 0.98]
+    fast = [(i, m) for i, m in full if float(m.get("fps", 0)) >= float(fps or 0) - 0.5]
+    if fast:
+        return max(fast, key=lambda im: im[1]["size"][0] * im[1]["size"][1])[0]
+    return max(full, key=lambda im: float(im[1].get("fps", 0)))[0]

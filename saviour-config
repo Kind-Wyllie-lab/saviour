@@ -1832,6 +1832,18 @@ configure_firewall() {
     _fw_build_family ip6tables "$allow_ssh"
 
     run_logged netfilter-persistent save
+    disable_rpcbind
+}
+
+# rpcbind (NFS portmapper) ships enabled on Raspberry Pi OS and listens on
+# :111 on every interface. SAVIOUR exports over Samba and never needs it
+# (docs/NETWORK_FIREWALL.md; found still running on a controller by
+# validation R5, 2026-12-11), so it goes with the firewall step.
+disable_rpcbind() {
+    systemctl list-unit-files rpcbind.service rpcbind.socket 2>/dev/null \
+        | grep -q rpcbind || return 0
+    log "Disabling rpcbind (not used; listens on :111 on every interface)"
+    run_logged systemctl disable --now rpcbind.socket rpcbind.service || true
 }
 
 disable_firewall() {

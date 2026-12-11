@@ -143,6 +143,6 @@ sudo ip6tables -S SAVIOUR-WLAN-IN
 curl -m 3 http://<controller-wlan0-ip>:5000/   ; echo $?
 nc -vz -w3 <controller-wlan0-ip> 445 5555
 
-# rpcbind: nothing here needs it — disable if present
+# rpcbind: nothing here needs it; configure_firewall disables it (2026-12-11)
 sudo ss -tulpnH | grep -E ':111|rpcbind' && sudo systemctl disable --now rpcbind.socket rpcbind.service
 ```

@@ -66,6 +66,52 @@ type system as action parameters (one vocabulary for both):
   new types. Migrate opportunistically (RFID first: it's on the generic card
   already).
 
+## Cards: from schema alone to fully custom, in layers
+
+The schema alone gives a correct card, but camera, sound and TTL show what
+real cards add (~5,400 lines between camera, sound, TTL and mic today).
+Surveyed 2026-12-11, the recurring patterns:
+
+| Pattern | Seen in | Layer |
+|---|---|---|
+| Typed fields, units, ranges, help | all | schema |
+| Fields shown only for a mode (`when`) | TTL per-pin mode settings (`_mode_settings_schema`), camera tabs per type (Tracking, Shock Zone, AI) | schema |
+| **Collections**: a table of like items, add/remove, per-row schema | TTL pins and LED strips, sound outputs, mic AudioMoths | schema |
+| Items found by the module, not typed in (pins on this Pi, detected outputs, attached AudioMoths) | TTL, sound, mic | schema (`options_from: "status.<key>"`) |
+| Buttons that run an action (Test line, Test output, Reboot, sync self-test) | TTL, sound, mic | layout → manifest action |
+| Live values beside fields (levels, detected card, line confirmed) | mic, sound, TTL | layout → status key |
+| A preview pane beside the fields | camera, mic monitor | layout (`preview: stream / spectrogram`) |
+| Uploads into a module-owned file list | camera (.hef), sound library | schema (`type: file`, `upload: true`) |
+| Rich editors: crop/view on the image, zone and mask drawing, sound generator, protocol remap, sync wiring guide | camera, sound, TTL | custom component |
+
+So four layers, each usable without the next:
+
+1. **Schema only**: tabs from sections, typed fields, `when` conditions,
+   collections, module-supplied options, validation, lock while recording.
+   Enough for RFID, DMX's settings, the template module, most new types.
+2. **Schema + layout** (`_layout` in the config, data not code): tab order
+   and grouping, a preview pane, action buttons bound to manifest actions
+   (with their parameters as a small form and the result shown), live status
+   values bound to heartbeat keys, collection display (table vs cards).
+   Target: the **mic and TTL cards are expressible at this layer** apart
+   from the TTL sync guide.
+3. **Schema + layout + custom field editors**: a field or tab whose editor
+   is a registered component (`"editor": "camera-view"`, `"zone-polygons"`,
+   `"sound-generator"`), from the `rigs/` folder or the core library. The
+   card around it stays generic. Shared editors (polygon zones on a
+   snapshot is wanted by APA, Loom, habitat masks and the trigger plan's
+   zones) live in the core so every rig gets them.
+4. **Fully custom card**, registered by type, which can still embed
+   `<SchemaTab>` / `<SchemaFields>` for its ordinary parts.
+
+The test of the design is migrating our own cards down the layers: mic to
+layer 2, TTL to 2-3, sound to 3 (library + generator as editors), camera to 3
+(view editor, zones, mask, AI upload as editors). Where one can't go lower,
+that's a missing pattern, added to the layout vocabulary only if a second
+card wants it, otherwise left as a custom editor. Don't grow the layout
+language into a UI framework: past a handful of patterns, React is the
+better layout language.
+
 ## Rig-specific cards and widgets
 
 Custom React code is sometimes right (the habitat map, a lever-press
@@ -109,7 +155,8 @@ which exercises triggered recording too.)
 
 1. Manifest (`@action`, `@trigger`) and settings schema share one type
    vocabulary: design them together, build the schema first (it's useful
-   alone and smallest).
+   alone and smallest): layer 1, then layer 2 with the mic card migrated as
+   its proof, then layer 3 editors as cards move down.
 2. Event triggers (`event-triggers.md`), templates
    (`frontend-rig-templates.md`), card registration.
 3. Conformance test, then the worked example and guide; the example's diff

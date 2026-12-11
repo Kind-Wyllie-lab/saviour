@@ -13,6 +13,17 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Stock stimulus sounds in every sound library.** The controller adds 15
+  presets on first start (`src/controller/sound_presets.py`), as recipes so
+  modules render them at any protocol step's length: tones at 2, 4, 8, 12,
+  16 and 20 kHz, an 8 kHz tone pulsed at 10 Hz, up and down 2-20 kHz
+  sweeps, broadband white noise, quiet pink background noise, a 40 ms
+  startle burst with a 0.5 ms rise and a 20 ms prepulse 20 dB below it, and
+  a 100 us click. Each is offered once (a deleted preset stays deleted, a
+  user's sound of the same name is kept). Levels are dBFS, not dB SPL,
+  until an output is calibrated; nothing above 21.6 kHz at the 48 kHz
+  output rate.
+
 - **dual_camera previews capped at 15 fps.** Watching both cameras'
   previews during a 2304x1296@30 recording took the Pi from ~64 % to ~90 %
   CPU (JPEG + overlays, ~4 ms a frame per camera) and dropped 0.5-1.5 % of

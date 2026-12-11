@@ -186,6 +186,8 @@ class Controller(ABC):
             get_modules=self.modules.get_modules,
             send_command=self.communication.send_command,
             controller_url=self._own_url, logger=self.logger)
+        threading.Thread(target=self._seed_sound_presets, daemon=True,
+                         name="sound-presets").start()
         # TTL lines confirmed on the acquisition system (Open Ephys etc.) and
         # the last alignment that proved them (plans/ttl-applications-ephys-sync.md).
         self.ttl_lines = TTLLineStore()
@@ -838,6 +840,19 @@ class Controller(ABC):
             "username": str(section.get("username", "") or "").strip(),
             "password": str(section.get("password", "") or ""),
         }
+
+    def _seed_sound_presets(self) -> None:
+        """Add the stock stimulus sounds not offered before (rendering them
+        takes a few seconds, so off the startup path) and tell the sound
+        modules."""
+        try:
+            added = self.sound_library.seed_presets()
+        except Exception as e:  # noqa: BLE001 -- never take startup down for presets
+            self.logger.warning(f"Sound presets not added: {e}")
+            return
+        if added:
+            self.logger.info(f"Sound library: added {len(added)} preset(s)")
+            self.push_sound_library()
 
     def _own_url(self) -> str:
         """Where modules reach this controller's web server."""

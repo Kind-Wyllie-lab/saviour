@@ -61,6 +61,22 @@ Checked 2026-11-24 from the overlays shipped with Raspberry Pi OS (Bookworm,
 - Nothing in `setup.sh` / `saviour-config` writes an audio overlay yet: it
   is set by hand in `/boot/firmware/config.txt`.
 
+### Sound output timing (DAC8x, desk rig 2026-12-11)
+
+- **Pi 5 pipes take data in bursts.** With 16 KB pages the pipe into
+  `aplay` is one buffer that only accepts data once empty, so 5 ms block
+  writes return four at a time and then wait ~20 ms. Timing blocks from each
+  write's return made sounds up to ~20 ms late in a sawtooth (the card runs
+  62.5 ppm off the PTP clock, walking cues through the cycle). Fixed by a
+  fitted play clock in `SoundStream`.
+- **Measured onset** (21 kHz 50 ms tone, two AudioMoths at 1 m, travel
+  2.9 ms removed, TTL pulse at the scheduled time as reference): a constant
+  +5.6 ms after the fix, p5-p95 spread 0.9 ms, no drift over 30 min (890
+  cues). With `sound.output_latency_offset_ms = 5.6` on `sound_96d1`:
+  -0.14 ms median (A1), +0.33 ms (A2), p5-p95 within ±0.5 ms (150 cues).
+  The offset is per output chain (card + amp + speaker); re-measure for each
+  rig with a mic at a known distance.
+
 ## Addressable LED strips ("NeoPixels") on a Pi 5 (`ttl` module)
 
 Bench test 2026-12-05 on a bare Pi 5 (not a SAVIOUR module), strip powered

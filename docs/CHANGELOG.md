@@ -13,6 +13,18 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Validation scripts for the paper** (`tools/validation/`, tracking in
+  `plans/validation-tests.md`): `data_integrity.py` (D1 files decode, D2
+  timestamps, D3 session metadata) and `ptp_offsets.py` (T2/H5 clock sync,
+  H10 thermal) over any share root. Desk rig: worst module clock-error
+  bound p99 7.1 µs (criterion 1 ms), no steps, no throttling.
+- **Session metadata records versions and modules** (validation D3):
+  `session_metadata.json` now has `software_version` (controller) and
+  `modules` (id, type, name, group, IP, version of each module the session
+  targeted). Before, the version was only in health CSVs.
+- **Sound output latency calibrated on the desk rig**: offset 5.6 ms, onset
+  now -0.14 ms from schedule (`docs/HARDWARE_NOTES.md`).
+
 - **Stock stimulus sounds in every sound library.** The controller adds 15
   presets on first start (`src/controller/sound_presets.py`), as recipes so
   modules render them at any protocol step's length: tones at 2, 4, 8, 12,

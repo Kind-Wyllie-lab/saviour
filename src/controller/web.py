@@ -1027,6 +1027,26 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             f"NAS may be permanently unavailable"
         )
 
+    def _session_provenance(self, target: str) -> dict:
+        """The software versions and module list a session started with
+        (validation D3): the controller's version and, per module bound to
+        *target*, its id, type, name, group, IP and version."""
+        try:
+            from src.__version__ import __version__ as version
+        except Exception:
+            version = "unknown"
+        modules = []
+        try:
+            bound = self.facade.get_modules_by_target(target) or {}
+        except Exception as e:
+            self.logger.warning(f"Session metadata: module list unavailable: {e}")
+            bound = {}
+        for mid, m in sorted(bound.items()):
+            m = m if isinstance(m, dict) else {}
+            modules.append({k: m.get(k) for k in ("type", "name", "group", "ip", "version")}
+                           | {"id": mid})
+        return {"software_version": version or "unknown", "modules": modules}
+
     def _write_session_metadata(self, session_name: str, target: str) -> None:
         """Write session_metadata.json to the NAS or local share (with the
         session's protocol, when it has one).
@@ -1057,6 +1077,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         quick_setup = self.facade.get_session_quick_setup(session_name)
         if quick_setup:
             metadata["quick_setup"] = quick_setup
+        metadata.update(self._session_provenance(target))
 
         if not self._try_write_metadata(session_name, metadata):
             self.logger.warning(

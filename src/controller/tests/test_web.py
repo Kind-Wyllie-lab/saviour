@@ -3373,3 +3373,32 @@ class TestRunControllerMend:
         events, _ = self._emit(run_result=busy)
         status = next(d for n, d in events if n == "controller_mend_status")
         assert status["ok"] is False and "already running" in status["message"]
+
+
+class TestSessionProvenance:
+    """session_metadata.json records the software versions and the module
+    list a session started with (validation D3)."""
+
+    def test_versions_and_modules(self):
+        from src.controller.web import Web
+        web = Web.__new__(Web)
+        web.logger = MagicMock()
+        web.facade = MagicMock()
+        web.facade.get_modules_by_target.return_value = {
+            "ttl_1": {"type": "ttl", "name": "TTL", "group": "g", "ip": "10.0.0.5",
+                      "version": "v0.11-1-gabc", "status": "READY"},
+            "cam_2": {"type": "camera", "name": "Cam", "group": "g", "ip": "10.0.0.6",
+                      "version": "v0.11-2-gdef"}}
+        p = web._session_provenance("g")
+        assert p["software_version"]
+        assert [m["id"] for m in p["modules"]] == ["cam_2", "ttl_1"]
+        assert p["modules"][1] == {"id": "ttl_1", "type": "ttl", "name": "TTL", "group": "g",
+                                   "ip": "10.0.0.5", "version": "v0.11-1-gabc"}
+
+    def test_module_lookup_failure_still_writes(self):
+        from src.controller.web import Web
+        web = Web.__new__(Web)
+        web.logger = MagicMock()
+        web.facade = MagicMock()
+        web.facade.get_modules_by_target.side_effect = RuntimeError("boom")
+        assert web._session_provenance("all")["modules"] == []

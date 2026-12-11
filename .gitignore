@@ -18,6 +18,7 @@ pyvenv.cfg
 .venv
 env/
 env-nwb/
+env-val/
 venv/
 ENV/
 env.bak/

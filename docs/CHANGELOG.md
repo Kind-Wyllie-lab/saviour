@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Over-limit frame rates are clamped, not refused.** A dual_camera config
+  push (card, REST PATCH) over the per-camera limit now runs at the highest
+  fps the limit allows at that size (the module tells the controller the
+  value used, so it doesn't read as a failed sync); `set_camera_view` clamps
+  to the mode's maximum and the Pi's limit (`clamped_from_fps` in the reply);
+  the view editor shows "Clamped to N fps" and saves instead of disabling Save.
+
 - **Camera view: sensor mode → crop → scale → fps** (`plans/camera-mode-crop-model.md`).
   The crop editor is now the **view editor**, the one place a camera's image
   is set: pick a sensor mode from the camera's list (size, max fps, share of

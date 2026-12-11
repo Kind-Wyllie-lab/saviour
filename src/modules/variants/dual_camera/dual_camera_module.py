@@ -55,19 +55,30 @@ class DualCameraModule(CameraBase):
             self.fps = fps
 
     def set_config(self, config: dict, persist: bool = True):
-        """Refuse a camera size / frame rate over the caps, with the reason
-        (the controller marks the card's save as failed and shows it)."""
+        """A frame rate over the caps is clamped to them (not refused), and
+        the controller is told the value used so it doesn't read as a failed
+        sync."""
         cam = config.get("camera") if isinstance(config, dict) else None
+        clamped = None
         if isinstance(cam, dict) and {"width", "height", "fps"} & cam.keys():
             width = cam.get("width", self.config.get("camera.width"))
             height = cam.get("height", self.config.get("camera.height"))
             fps = cam.get("fps", self.config.get("camera.fps"))
-            problem = limit_problem(width, height, fps, *self._limits())
-            if problem:
-                self.logger.warning(f"set_config refused: {problem}")
-                return {"result": problem}
-        return super().set_config(config, persist=persist)
-
+            if limit_problem(width, height, fps, *self._limits()):
+                clamped = capped_fps(width, height, float(fps), *self._limits())
+                clamped = int(clamped) if float(clamped).is_integer() else clamped
+                self.logger.warning(
+                    f"{width}x{height} at {fps} fps is over the dual-camera limit; "
+                    f"clamped to {clamped} fps")
+                config = {**config, "camera": {**cam, "fps": clamped}}
+        result = super().set_config(config, persist=persist)
+        if clamped is not None:
+            try:
+                self.communication.send_status({"type": "module_config_updated",
+                                                "config": self.config.get_all()})
+            except Exception as e:  # noqa: BLE001 -- the next get_config carries it
+                self.logger.debug(f"Clamped fps not reported yet: {e}")
+        return result
 
 def main():
     camera = DualCameraModule()

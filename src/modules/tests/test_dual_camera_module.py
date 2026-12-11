@@ -32,6 +32,9 @@ class _Cfg:
             cur = cur[part]
         return cur
 
+    def get_all(self):
+        return self.config
+
 
 def _dual(index=1, camera=None):
     m = DualCameraModule.__new__(DualCameraModule)
@@ -79,12 +82,16 @@ class TestLimits:
 # ── DualCameraModule ────────────────────────────────────────────────────────
 
 class TestDualCameraModule:
-    def test_refuses_config_over_cap_with_reason(self, monkeypatch):
+    def test_clamps_config_over_cap(self, monkeypatch):
         parent = MagicMock(return_value={"result": "success"})
         monkeypatch.setattr(_MODULE_BASE, "set_config", parent)
-        result = _dual().set_config({"camera": {"fps": 60}})
-        assert "most is 43 fps" in result["result"]
-        parent.assert_not_called()
+        m = _dual()
+        m.communication = MagicMock()
+        assert m.set_config({"camera": {"fps": 60}}) == {"result": "success"}
+        sent = parent.call_args.args[0]
+        assert sent["camera"]["fps"] == 43          # 2304x1296x30 / 1920x1080
+        m.communication.send_status.assert_called_once()
+        assert m.communication.send_status.call_args.args[0]["type"] == "module_config_updated"
 
     def test_passes_config_within_cap(self, monkeypatch):
         parent = MagicMock(return_value={"result": "success"})

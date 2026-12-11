@@ -44,7 +44,7 @@ from picamera2 import MappedArray, Picamera2  # noqa: E402 -- after apply_log_le
 from picamera2.encoders import H264Encoder  # noqa: E402
 from picamera2.outputs import PyavOutput, SplittableOutput  # noqa: E402
 
-from modules.camera_limits import limit_problem
+from modules.camera_limits import capped_fps
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from src.modules import crop_geometry, exposure_check
@@ -635,14 +635,19 @@ class CameraBase(Module):
             new_fps = float(self.config.get("camera.fps") or 30)
             if fps is not None and not client:
                 new_fps = float(fps)
-            if not 0 < new_fps <= float(mode["fps"]) + 0.05:
-                return self._crop_error(
-                    f"{new_fps:g} fps is over sensor mode {idx}'s maximum of {float(mode['fps']):.1f}")
+            if not new_fps > 0:
+                return self._crop_error("The frame rate must be over 0")
         except (TypeError, ValueError, KeyError) as e:
             return self._crop_error(f"Invalid view: {e}")
-        problem = limit_problem(out_w, out_h, new_fps, *self._camera_caps())
-        if problem:
-            return self._crop_error(problem)
+        # Over the mode's maximum or this Pi's per-camera limit: clamp to it.
+        asked = new_fps
+        new_fps = min(new_fps, math.floor(float(mode["fps"]) * 10) / 10)
+        new_fps = capped_fps(out_w, out_h, new_fps, *self._camera_caps())
+        clamped = new_fps < asked
+        if clamped:
+            self.logger.warning(
+                f"View: {asked:g} fps is over the limit at {out_w}x{out_h}; "
+                f"clamped to {new_fps:g} fps")
 
         # The camera may be showing a previewed mode: drop that without a
         # restart when it is the mode being saved (the save restarts it).
@@ -679,7 +684,10 @@ class CameraBase(Module):
             "height": out_h,
             "config": self.config.get_all(),
         })
-        return {"result": "success", "width": out_w, "height": out_h}
+        out = {"result": "success", "width": out_w, "height": out_h, "fps": fps_value}
+        if clamped:
+            out["clamped_from_fps"] = asked
+        return out
 
 
     @command()

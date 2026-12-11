@@ -338,11 +338,14 @@ export default function ViewEditorModal({
   const out = mode && effRect ? outputSize(effRect, mode, scale) : null;
   const capAtOut = out ? capFps(effCaps, out[0], out[1]) : null;
   const maxFps = mode ? Math.min(Math.floor(mode.fps), capAtOut ?? Infinity) : null;
-  const fpsProblem = !mode ? null
-    : fps > mode.fps + 0.05 ? `Mode ${modeIdx} runs at up to ${Math.floor(mode.fps)} fps.`
-      : capAtOut != null && fps > capAtOut
-        ? `Over this Pi's per-camera limit: at ${out[0]}×${out[1]} the most is ${capAtOut} fps. Lower the scale or the frame rate.`
-        : null;
+  // Over the mode's maximum or this Pi's per-camera limit: recorded at the
+  // limit (the module clamps the same way). The typed value is kept, so a
+  // smaller scale or crop gives it back.
+  const recFps = maxFps != null && fps > maxFps ? maxFps : fps;
+  const fpsNote = !mode || recFps === fps ? null
+    : capAtOut != null && capAtOut < Math.floor(mode.fps)
+      ? `Clamped to ${recFps} fps: this Pi's per-camera limit at ${out[0]}×${out[1]}. A smaller scale or crop allows more.`
+      : `Clamped to ${recFps} fps: mode ${modeIdx}'s maximum.`;
   const extent = sensorExtent(sensorModes, pixelArray);
   const pct = (v) => `${(v * 100).toFixed(3)}%`;
   const handles = ratio ? CORNERS : [...CORNERS, ...EDGES];
@@ -359,7 +362,7 @@ export default function ViewEditorModal({
         crop_rect: isFull ? null : { x: effRect[0], y: effRect[1], width: effRect[2], height: effRect[3] },
         aspect: aspectKey,
         output_scale: scale,
-        fps,
+        fps: recFps,
       },
     });
   };
@@ -522,21 +525,21 @@ export default function ViewEditorModal({
             <div className="view-editor__footer">
             {out && (
               <div className="view-editor__summary">
-                <strong>Records {out[0]}×{out[1]} at {fps} fps</strong>
+                <strong>Records {out[0]}×{out[1]} at {recFps} fps</strong>
                 <span>
                   {isFull ? "Full view" : `Crop ${effRect[2]}×${effRect[3]} sensor px`} of mode {modeIdx},
                   {" "}{Math.round(scale * 100)} % of {Math.round(native[0])}×{Math.round(native[1])}
                 </span>
               </div>
             )}
-            {fpsProblem && <div className="fov-label fov-cropped">{fpsProblem}</div>}
+            {fpsNote && <div className="sensor-mode-info">{fpsNote}</div>}
 
             <div className="view-editor__actions">
               <button className="copy-btn" type="button" onClick={() => setSnapshotKey((n) => n + 1)}>
                 Refresh snapshot
               </button>
               <button className="save-button" type="button" onClick={save}
-                disabled={!info || !mode || busy || switching || !!fpsProblem}>
+                disabled={!info || !mode || busy || switching}>
                 Save view
               </button>
               <button className="copy-btn" type="button" onClick={onClose}>

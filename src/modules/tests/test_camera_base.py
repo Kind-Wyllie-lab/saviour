@@ -832,19 +832,24 @@ class TestSetCameraView:
         crop = cam.config.set_many_calls[0]["camera.crop_rect"]
         assert crop["x"] + crop["width"] <= 4056
 
-    def test_refused_over_the_mode_fps_or_while_recording(self):
+    def test_over_the_mode_fps_is_clamped(self):
         cam = _crop_cam()
-        assert cam.set_camera_view(fps=60)["result"] == "error"
-        assert cam.config.set_many_calls == []
+        out = cam.set_camera_view(fps=60)
+        assert out["result"] == "success" and out["clamped_from_fps"] == 60
+        assert cam.config.set_many_calls[0]["camera.fps"] == 40
+
+    def test_refused_while_recording(self):
         cam = _crop_cam(recording=True)
         assert cam.set_camera_view(fps=30)["result"] == "error"
         assert cam.config.set_many_calls == []
 
-    def test_refused_over_the_pi_caps(self):
+    def test_over_the_pi_caps_is_clamped(self):
         cam = _crop_cam({"camera._max_pixel_rate": 1920 * 1080 * 30, "camera._max_fps": 60})
         out = cam.set_camera_view(crop_rect=None, output_scale=1, fps=40)
-        assert out["result"] == "error"
-        assert "limit" in _sent(cam, "camera_crop_updated")[0]["error"]
+        assert out["result"] == "success"
+        updates = cam.config.set_many_calls[0]
+        w, h, f = updates["camera.width"], updates["camera.height"], updates["camera.fps"]
+        assert w * h * f <= 1920 * 1080 * 30 and f < 40
 
     def test_client_keeps_its_pinned_mode_and_fps(self):
         cam = _crop_cam({"camera.sync_mode": "client", "camera.fps": 25,

@@ -13,6 +13,20 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Protocol sounds land on their sample (sound stream timing).** On the
+  rig (TTL + sound protocol, two AudioMoths 1 m from the speaker) sounds
+  started up to ~20 ms late in a sawtooth: `late_ms` +0.125 ms every 2 s cue,
+  and the AudioMoths heard the same walk. Cause: on a Pi 5 (16 KB pages) the
+  pipe into `aplay` is one buffer that only takes data once empty, so writes
+  return four at a time and then wait ~20 ms; each block was timed from its
+  own write, so a sound due in the wait slipped to the next burst, and the
+  card's 62.5 ppm rate offset walked the cues through the cycle.
+  `SoundStream` now times blocks from a line fitted to the last second of
+  write returns, through the writes that waited for the pipe to drain (its
+  slope is the card's real rate), so consecutive blocks are exactly one
+  block apart. Still to measure on the rig: the remaining offset
+  (`sound.output_latency_offset_ms`) and jitter.
+
 - **Monochrome is done by the ISP.** `camera.monochrome` converted every
   frame to grey in Python (two full-frame `cvtColor`s on the recorded frame,
   ~8 ms at 2304x1296, plus the preview). On the dual-camera Pi that was the

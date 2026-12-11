@@ -125,3 +125,60 @@ def test_stop_without_start_is_safe():
     s, _ = _stream()
     s.stop()
     assert not s.running
+
+
+def _bursty_returns(n_blocks, block_s=0.005, buffer_s=0.02, burst=4, ppm=-62.5,
+                    t0=1000.0):
+    """A card playing block j at t0 + j*block_s*(1-ppm/1e6) behind a pipe that
+    only takes data when empty (Pi 5, 16 KB pages): writes come back `burst`
+    at a time, the first of each burst when the pipe drained, i.e. when the
+    block just written will play after the ALSA buffer. (k, return, truth)."""
+    dur = block_s * (1 - ppm / 1e6)
+    play = lambda j: t0 + j * dur                     # noqa: E731
+    out = []
+    for j in range(n_blocks):
+        first = j - j % burst
+        out.append((j, play(first) - buffer_s, play(j)))
+    return out, dur
+
+
+def test_play_clock_follows_the_card_through_burst_writes():
+    from src.modules.variants.sound.sound_stream import _PlayClock
+    pts, dur = _bursty_returns(1000)
+    clock = _PlayClock(0.005, drained_latency_s=0.02)
+    worst_new = worst_old = 0.0
+    for i, (k, ret, _truth) in enumerate(pts[:-1]):
+        clock.add(k, ret)
+        nxt = pts[i + 1]
+        est = clock.at(nxt[0])
+        if est is None:
+            continue
+        worst_new = max(worst_new, abs(est - nxt[2]))
+        # the old estimate: the previous write's return + the whole queue
+        worst_old = max(worst_old, abs(ret + 0.02 + 0.005 * 4 - nxt[2]))
+    assert worst_new < 1e-4          # within 0.1 ms on every block
+    assert worst_old > 5e-3          # where the old one was off by ms
+
+
+def test_play_clock_needs_history():
+    from src.modules.variants.sound.sound_stream import _PlayClock
+    clock = _PlayClock(0.005, 0.02)
+    for k in range(10):
+        clock.add(k, 1000 + k * 0.005)
+    assert clock.at(10) is None
+
+
+def test_play_clock_tolerates_wakeup_jitter():
+    """Returns land up to 0.3 ms late at random (scheduling): still within
+    half a millisecond."""
+    from src.modules.variants.sound.sound_stream import _PlayClock
+    rng = np.random.default_rng(1)
+    pts, _ = _bursty_returns(1000)
+    clock = _PlayClock(0.005, drained_latency_s=0.02)
+    errs = []
+    for i, (k, ret, _truth) in enumerate(pts[:-1]):
+        clock.add(k, ret + rng.uniform(0, 3e-4))
+        est = clock.at(pts[i + 1][0])
+        if est is not None:
+            errs.append(abs(est - pts[i + 1][2]))
+    assert max(errs) < 5e-4

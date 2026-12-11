@@ -468,6 +468,9 @@ row; a table view of the steps alongside (dataviz rules).
 3. **Event rules on the controller**, with APA automated shocking moved onto
    them as the first real case (already built and validated on the rig, so
    it shows whether the rule model is enough).
+   Worked out in `plans/event-triggers.md` (v0.13): state vs event triggers,
+   local rules on the module (Loom) beside routed ones, rules enabled per
+   block, shared named zones.
 4. **Recording spans and triggered recording** (`record` windows,
    `record_clip`), with liveness reading the spans; then habitat recording
    plans and the motion trigger migrated onto the same model.

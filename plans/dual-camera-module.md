@@ -80,6 +80,18 @@ camera and later the Hailo camera; the APA and Loom cameras don't need it.
   267 ms stall at 63.5 s (7 frames; CPU ~45%, no throttling, PTP within
   200 ns, nothing in the journals; the client kept running through it).
   Both exported to their own folders. Two *clients* on one Pi still untested.
+- **But the client doesn't hold phase.** 15 min session
+  `dualcamstall15m-105620Z` (same rig, c1 server, c0 client, 1920x1080@30):
+  no stalls on any camera (~27,030 frames each, none lost), yet c0 slid
+  steadily from +0.85 ms to +2.08 ms against c1, a straight line at ~0.08
+  ms/min (1.4 us/s) with identical median frame periods and no correction
+  (would be ~5 ms after an hour). `framesync_live` warned at +1062 us, then
+  reported "recovered ... locked again" 30 s later although the slide just
+  continued (it read the drift as a step). Open: whether the same drift
+  shows between Pis (no multi-Pi sync session on the desk share to
+  compare), whether libcamera's client corrects only at the sync point,
+  and whether `framesync_live` should treat a steady slope as drift, not a
+  re-lock.
 
 ### Frame timestamps
 Better, not worse: both cameras' `SensorTimestamp`s come from one kernel

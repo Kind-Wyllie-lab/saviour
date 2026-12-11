@@ -587,6 +587,8 @@ hardware_scan() {
     hailo=$(lspci 2>/dev/null | grep -i hailo | sed -E 's/.*Hailo Technologies Ltd\.? //' | head -1 || true)
     if [ -n "$cams" ]; then
         _hw_line "CSI camera" "$cams"
+        # Two connectors in use: one module process per camera (dual_camera)
+        case "$cams" in *,*) _hw_suggest dual_camera ;; esac
         [ -n "$hailo" ] && _hw_suggest hailo_camera apa_camera
         _hw_suggest camera habitat_camera loom_camera
     else

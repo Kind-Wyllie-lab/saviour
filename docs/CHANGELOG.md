@@ -11,6 +11,13 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-11
+
+- **Hardware scan suggests `dual_camera`** when `rpicam-hello --list-cameras`
+  lists two or more CSI cameras, first in the Change type dialog's "Matches
+  this Pi's hardware" group (the scan only ever suggested single-camera
+  types). Test: `test_hardware_scan_suggests_dual_camera_only_with_two_cameras`.
+
 ## 2026-12-10
 
 - **Dual-camera bench (plans/dual-camera-module.md step 0)** on a Pi 5 with

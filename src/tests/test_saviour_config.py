@@ -259,3 +259,36 @@ def test_modules_turn_off_background_update_jobs():
     assert "disable --now apt-daily.timer apt-daily-upgrade.timer" in body
     run_cfg = _extract(src, "run_configuration")
     assert '[ "$DEVICE_ROLE" = "module" ] && quiet_background_jobs' in run_cfg
+
+
+def _scan_suggestions(camera_lines: str) -> list[str]:
+    """Run hardware_scan with every probe stubbed; return HW_SUGGEST."""
+    src = SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")
+    harness = f"""set -uo pipefail
+rpicam-hello() {{ printf '%b' {camera_lines!r}; }}
+lspci() {{ :; }}
+lsusb() {{ :; }}
+aplay() {{ :; }}
+udevadm() {{ :; }}
+timeout() {{ shift; "$@"; }}
+{_extract(src, "_hw_suggest")}
+{_extract(src, "_hw_line")}
+{_extract(src, "hardware_scan")}
+hardware_scan
+echo "SUGGEST=$HW_SUGGEST"
+"""
+    out = subprocess.run([BASH, "-s"], input=harness, capture_output=True, text=True,
+                         timeout=30).stdout
+    return out.rsplit("SUGGEST=", 1)[1].split()
+
+
+def test_hardware_scan_suggests_dual_camera_only_with_two_cameras():
+    two = ("0 : imx708_wide_noir [4608x2592 10-bit RGGB] (/base/axi/pcie@1000120000/rp1/i2c@88000/imx708@1a)\n"
+           "1 : imx708_wide_noir [4608x2592 10-bit RGGB] (/base/axi/pcie@1000120000/rp1/i2c@80000/imx708@1a)\n")
+    one = two.split("\n")[0] + "\n"
+    with_two = _scan_suggestions(two)
+    assert with_two[0] == "dual_camera"
+    assert "camera" in with_two
+    with_one = _scan_suggestions(one)
+    assert "dual_camera" not in with_one and "camera" in with_one
+    assert _scan_suggestions("") == []

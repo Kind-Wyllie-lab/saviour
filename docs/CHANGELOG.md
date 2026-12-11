@@ -13,6 +13,14 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Run mend on the controller from the System page** (controller Actions
+  → Run mend): Socket.IO `run_controller_mend` starts `mend.sh` in its own
+  `saviour-mend` systemd unit, as modules do (as a child of
+  `saviour.service`, mend's restart step would kill it mid-run). Refused
+  while a session is active; the answer (`controller_mend_status`) says
+  started / already running / why not. Before, mend on the controller meant
+  SSH. Tests: `TestRunControllerMend`.
+
 - **Export traffic shaping on a `dual_camera` Pi: camera 0 only.** Both
   camera processes rebuilt eth0's egress `tc` qdisc at start and collided
   (`dual_camera_2904`: "Exclusivity flag on" / "File exists"), leaving the

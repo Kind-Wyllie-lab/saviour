@@ -240,6 +240,8 @@ export default function System() {
     if (controllerActionTarget === "restart_service") {
       socket.emit("restart_saviour_controller_service");
       setDeviceStatuses({ controller: "restarting" });
+    } else if (controllerActionTarget === "mend") {
+      socket.emit("run_controller_mend");
     } else if (controllerActionTarget === "reboot") {
       socket.emit("reboot_controller");
     } else if (controllerActionTarget === "shutdown") {
@@ -250,6 +252,16 @@ export default function System() {
     }
     setControllerActionTarget(null);
   };
+
+  // run_controller_mend's answer: started, or why not (session active, already running)
+  useEffect(() => {
+    const onMend = (d) => {
+      if (d?.ok) setDeviceStatuses(prev => ({ ...prev, controller: "restarting" }));
+      window.alert(d?.message ?? (d?.ok ? "Mend started" : "Mend failed"));
+    };
+    socket.on("controller_mend_status", onMend);
+    return () => socket.off("controller_mend_status", onMend);
+  }, []);
 
   // ── Set controller time ───────────────────────────────────────────────────
   const [showClockModal, setShowClockModal] = useState(false);
@@ -705,6 +717,12 @@ export default function System() {
               </button>
               <button type="button" className="actions-modal__item" disabled={!loggedIn}
                 title={loggedIn ? undefined : "Login required for this action"}
+                onClick={() => { setControllerActionTarget("mend"); setShowControllerActions(false); }}>
+                <span>Run mend</span>
+                <span className="actions-modal__hint">Repairs packages, Python env and service file, rebuilds the web UI, then restarts - a few minutes</span>
+              </button>
+              <button type="button" className="actions-modal__item" disabled={!loggedIn}
+                title={loggedIn ? undefined : "Login required for this action"}
                 onClick={() => { setControllerActionTarget("reboot"); setShowControllerActions(false); }}>
                 <span>Reboot</span>
                 <span className="actions-modal__hint">Reboots the controller Pi - reconnects automatically</span>
@@ -731,6 +749,10 @@ export default function System() {
               <p>Restart the controller service?</p>
               <p className="modal-subtext">The SAVIOUR program will restart. The controller will briefly disconnect then reconnect automatically.</p>
             </>}
+            {controllerActionTarget === "mend" && <>
+              <p>Run mend on the controller?</p>
+              <p className="modal-subtext">Runs mend.sh: installs missing packages, rebuilds the Python environment and the web UI, rewrites the service file, then restarts the SAVIOUR program. Takes a few minutes; this page reconnects when it's back. Refused while a session is active. If a reboot is needed (NVMe / PoE power settings) the log says so.</p>
+            </>}
             {controllerActionTarget === "reboot" && <>
               <p>Reboot the controller?</p>
               <p className="modal-subtext">The controller Pi will reboot. It will reconnect automatically after restart. Any active recording sessions will be interrupted.</p>
@@ -752,6 +774,7 @@ export default function System() {
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleControllerActionConfirm}>
                 {controllerActionTarget === "restart_service" ? "Restart"
+                  : controllerActionTarget === "mend" ? "Run mend"
                   : controllerActionTarget === "reboot" ? "Reboot"
                   : controllerActionTarget === "revert" ? "Revert"
                   : "Shutdown"}

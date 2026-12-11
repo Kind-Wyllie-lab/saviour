@@ -3325,3 +3325,51 @@ class TestDmxLighting:
         ev = [e for e in client.get_received() if e["name"] == "lighting_state"]
         assert ev[0]["args"][0]["error"] == "unknown compartment(s): Z9"
         assert ev[0]["args"][0]["command"] == "set_override"
+
+
+class TestRunControllerMend:
+    """System page → controller Actions → Run mend: mend.sh in its own
+    systemd unit, refused while a session is active."""
+
+    def _emit(self, sessions_active=0, run_result=None, logged_in=True):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            web, facade = _make_web_with_facade()
+            facade.get_system_state = MagicMock(
+                return_value={"sessions_active": sessions_active})
+            client = _connected_client(web)
+            if logged_in:
+                _login(web, client, tmpdir)
+                client.get_received()
+            with patch("src.controller.web.subprocess.run",
+                       return_value=run_result or MagicMock(returncode=0, stdout="", stderr="")
+                       ) as run:
+                client.emit("run_controller_mend")
+            events = [(m["name"], m["args"][0] if m["args"] else None)
+                      for m in client.get_received()]
+            return events, run
+
+    def test_blocked_without_login(self):
+        events, run = self._emit(logged_in=False)
+        assert events[0][0] == "auth_required"
+        run.assert_not_called()
+
+    def test_refused_while_a_session_is_active(self):
+        events, run = self._emit(sessions_active=1)
+        run.assert_not_called()
+        status = [d for n, d in events if n == "controller_mend_status"]
+        assert status and status[0]["ok"] is False
+
+    def test_starts_mend_in_its_own_systemd_unit(self):
+        events, run = self._emit()
+        argv = run.call_args.args[0]
+        assert argv[:3] == ["sudo", "systemd-run", "--unit=saviour-mend"]
+        assert argv[-1].endswith("/mend.sh")
+        status = [d for n, d in events if n == "controller_mend_status"]
+        assert status and status[0]["ok"] is True
+
+    def test_reports_already_running(self):
+        busy = MagicMock(returncode=1, stdout="",
+                         stderr="Unit saviour-mend.service was already loaded")
+        events, _ = self._emit(run_result=busy)
+        status = next(d for n, d in events if n == "controller_mend_status")
+        assert status["ok"] is False and "already running" in status["message"]

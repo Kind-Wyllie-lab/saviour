@@ -74,6 +74,7 @@ export function confirmIfOtherAdmins(action) {
 // (ControllerActionsMenu, System page), keyed by their confirm target.
 export const CONTROLLER_ACTIONS = {
   restart_service: "Restart the controller service",
+  mend: "Run mend on the controller",
   reboot: "Reboot the controller",
   shutdown: "Shut down the controller",
   revert: "Revert the controller update",

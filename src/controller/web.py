@@ -202,6 +202,9 @@ def _prune_dir_backups(backup_dir: str, keep: int) -> list[str]:
 # Written by saviour-config's run_configuration() when a device becomes a
 # controller or its controller type changes; removed by the web UI once the
 # operator has completed first-run setup (name / location / variant confirm).
+# Transient systemd unit for mend.sh on the controller (run_controller_mend);
+# the same name modules use, so a second request finds it running.
+CONTROLLER_MEND_UNIT = "saviour-mend"
 _FIRST_RUN_SENTINEL = "/var/lib/saviour/first_run"
 # The web UI admin password a new controller starts with (saviour-config
 # writes it too when its first-time prompt is left blank). Documented, like a
@@ -3859,6 +3862,49 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 time.sleep(1)
                 subprocess.Popen(['sudo', 'systemctl', 'restart', 'saviour.service'])
             threading.Thread(target=_restart, daemon=True).start()
+
+
+        @self.socketio.on('run_controller_mend')
+        def handle_run_controller_mend(data=None):
+            """Run mend.sh on the controller (System page → controller
+            Actions → Run mend): packages, venv, frontend rebuild, service
+            file, then a service restart. In its own transient systemd unit,
+            as modules do (Module.run_mend): as a child of saviour.service
+            its restart step would kill mend mid-run. Refused while a
+            session is active, since the restart would interrupt it.
+            Outcome in /var/log/saviour-mend.log."""
+            if not self._require_auth("auth_required"):
+                return
+            active = self.facade.get_system_state().get("sessions_active", 0)
+            if active:
+                self.socketio.emit("controller_mend_status", {
+                    "ok": False,
+                    "message": f"{active} session(s) active: stop them before mending "
+                               "(mend restarts the controller)."})
+                return
+            mend_script = os.path.join(su.SRC_ROOT, "mend.sh")
+            argv = ["sudo", "systemd-run", f"--unit={CONTROLLER_MEND_UNIT}", "--collect",
+                    "--quiet", "--setenv=HOME=/root", "bash", mend_script]
+            self.logger.info(f"Controller mend requested (systemd unit {CONTROLLER_MEND_UNIT})")
+            try:
+                run = subprocess.run(argv, capture_output=True, text=True,
+                                     timeout=30, check=False)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                run = None
+                err = str(e)
+            if run is not None and run.returncode == 0:
+                self.socketio.emit("controller_mend_status", {
+                    "ok": True,
+                    "message": "Mend started: the controller rebuilds and restarts in "
+                               "a few minutes (log: /var/log/saviour-mend.log)."})
+                return
+            if run is not None:
+                err = (run.stderr or run.stdout or "").strip()
+                if "already" in err.lower():
+                    err = "mend is already running on the controller"
+            self.logger.error(f"Controller mend failed to start: {err}")
+            self.socketio.emit("controller_mend_status", {
+                "ok": False, "message": f"Could not start mend: {err[-500:]}"})
 
 
         @self.socketio.on('reboot_controller')

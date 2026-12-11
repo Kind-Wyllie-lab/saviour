@@ -72,8 +72,14 @@ camera and later the Hailo camera; the APA and Loom cameras don't need it.
   Unknown until tested. If it fails, a dual-camera Pi can only be local server
   + local client (or `none`), so a rig can have one dual-camera Pi at most and
   the election (`facade.py` `reconcile_framesync`) must know.
-- Local server + local client on one Pi should work (multicast loops back to
-  the sending host by default). Test it anyway.
+- Local server + local client on one Pi **works** (first rig session
+  `dualcamerabench-104637Z`, 2026-12-11, `dual_camera_2904`, 1920x1080@30,
+  70 s, election made c1 server and c0 client): c0's frames sit a median
+  0.12 ms after c1's (p5-p95 0.08-0.16 ms), drifting ~0.06 ms over the run;
+  an unsynced camera on another Pi wandered +/-15 ms. c0 0 drops, c1 one
+  267 ms stall at 63.5 s (7 frames; CPU ~45%, no throttling, PTP within
+  200 ns, nothing in the journals; the client kept running through it).
+  Both exported to their own folders. Two *clients* on one Pi still untested.
 
 ### Frame timestamps
 Better, not worse: both cameras' `SensorTimestamp`s come from one kernel

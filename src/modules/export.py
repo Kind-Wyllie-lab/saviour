@@ -104,7 +104,9 @@ class _ExportProgress:
 
 class Export:
     """Manages Samba based file exports"""
-    def __init__(self, module_id: str, config: Config):
+    shape_traffic = True  # see __init__
+
+    def __init__(self, module_id: str, config: Config, shape_traffic: bool = True):
         self.module_id = module_id
         self.config = config
         self.logger = logging.getLogger(__name__)
@@ -134,6 +136,11 @@ class Export:
         # the egress qdisc leaves a trace, rather than the save just reporting
         # success. Kept as an attribute for a future health/readiness surface.
         self.tc_last_error: str | None = None
+        # eth0's egress qdisc is Pi-wide: on a dual_camera Pi only camera 0
+        # shapes it (its filter matches all SMB traffic to the share, so both
+        # cameras share one limit). Two processes rebuilding it at once
+        # collided and left it unshaped.
+        self.shape_traffic = shape_traffic
         self._update_samba_settings()
 
         self.exporting = False # Flag to indicate whether export in progress
@@ -744,6 +751,8 @@ class Export:
 
 
     def _clear_traffic_control_filter(self):
+        if not self.shape_traffic:
+            return
         self.logger.info("Clearing traffic control filters")
         try:
             # Check if the qdisc exists
@@ -793,6 +802,9 @@ class Export:
         set and logged loudly -- otherwise a config push that changed the rate
         would report a successful save while the OS-level shaping never changed.
         """
+        if not self.shape_traffic:
+            self.tc_last_error = None
+            return True
         self.logger.info(f"Applying new traffic control filter for {self.samba_share_ip} on samba port 445")
 
         if not self.samba_share_ip:

@@ -673,6 +673,18 @@ class TestTrafficControl:
                 run.assert_not_called()
             assert exp.tc_last_error is not None
 
+    def test_secondary_camera_leaves_tc_alone(self):
+        """Camera 1+ of a dual_camera Pi: eth0's qdisc is camera 0's."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            exp = _make_export(tmpdir)
+            exp.shape_traffic = False
+            with patch.object(exp, "_run_shell_command") as run, \
+                 patch("subprocess.run") as sp:
+                exp._samba_settings_changed()
+                run.assert_not_called()
+                sp.assert_not_called()
+            assert exp.tc_last_error is None
+
 
 # ---------------------------------------------------------------------------
 # Date folder from the filename, not the clock (desk soak 2026-09-30)

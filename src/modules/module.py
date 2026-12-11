@@ -188,7 +188,8 @@ class Module(ABC):
             )
             self.config.set("module.group", self.module_type)
 
-        self.export = Export(module_id=self.module_id, config=self.config) # Export object - exports to samba share
+        self.export = Export(module_id=self.module_id, config=self.config,
+                             shape_traffic=self.is_primary_instance)  # Samba share export
         if not self.is_primary_instance:
             # Its own mount: the readiness check mounts the share and unmounts
             # it after, which would pull it from under camera 0's export.

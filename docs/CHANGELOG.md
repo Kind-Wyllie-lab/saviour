@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Export traffic shaping on a `dual_camera` Pi: camera 0 only.** Both
+  camera processes rebuilt eth0's egress `tc` qdisc at start and collided
+  (`dual_camera_2904`: "Exclusivity flag on" / "File exists"), leaving the
+  Pi's exports **not rate-limited**. `Export(shape_traffic=...)` is now
+  false for camera 1+; camera 0's filter matches all SMB traffic from the
+  Pi to the share, so both cameras share one `export.max_bitrate_mb` limit.
+
 - **Both cameras of a `dual_camera` Pi stay listed.** The controller evicts
   an older module at the same IP as a newly discovered one (a re-typed or
   re-imaged Pi); `dual_camera_<mac4>c0` and `...c1` share an IP, so the

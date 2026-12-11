@@ -525,8 +525,11 @@ export default function ViewEditorModal({
             <div className="view-editor__footer">
             {out && (
               <div className="view-editor__summary">
-                <strong>Records {out[0]}×{out[1]} at {recFps} fps</strong>
-                <span>
+                <span className="view-editor__summary-label">Records</span>
+                <strong className="view-editor__summary-main">
+                  {out[0]} × {out[1]} <span className="view-editor__summary-sep">·</span> {recFps} fps
+                </strong>
+                <span className="view-editor__summary-detail">
                   {isFull ? "Full view" : `Crop ${effRect[2]}×${effRect[3]} sensor px`} of mode {modeIdx},
                   {" "}{Math.round(scale * 100)} % of {Math.round(native[0])}×{Math.round(native[1])}
                 </span>

@@ -265,7 +265,27 @@
   font-size: 0.82rem;
 }
 
-.view-editor__summary span {
+.view-editor__summary-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+
+/* What gets recorded: the headline of the editor. */
+.view-editor__summary-main {
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.view-editor__summary-sep {
+  opacity: 0.5;
+  font-weight: 400;
+}
+
+.view-editor__summary-detail {
   opacity: 0.75;
 }
 

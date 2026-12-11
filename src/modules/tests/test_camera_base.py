@@ -1272,6 +1272,18 @@ class TestSyncRoleSwitch:
         assert cam._restart_service_for_sync_role.called is restarts
         assert cam.picam2.stop.called is (not restarts)
 
+    def test_first_role_survives_init(self):
+        """__init__ runs the first _configure_camera; nothing after it in
+        __init__ may reset the roles it recorded."""
+        import inspect
+
+        from src.modules import camera_base
+        src = inspect.getsource(camera_base.CameraBase.__init__)
+        assert "_sync_roles_used" not in src
+        cam = self._cam((), "client")
+        cam._sync_roles_used = cam._sync_roles_used | {"client"}
+        assert camera_base.CameraBase._sync_roles_used == frozenset()
+
     def test_never_mid_recording(self):
         cam = self._cam(("client",), "server", recording=True)
         cam._configure_camera()

@@ -105,6 +105,12 @@ class CameraBase(Module):
         "analogue_gain", "colour_gain_r", "colour_gain_b",
     ]
 
+    # libcamera FrameSync roles (server/client) this process has run. Set by
+    # _configure_camera, whose first call is inside __init__: never assign it
+    # in __init__ (that wiped the first role, 2026-12-11). Rebinding with |
+    # keeps this shared default empty.
+    _sync_roles_used: frozenset = frozenset()
+
     # Config keys that require a full camera stop/reconfigure/restart.
     _CAMERA_RESTART_KEYS = {
         "camera.sensor_mode_index", "camera.width", "camera.height",
@@ -253,8 +259,6 @@ class CameraBase(Module):
         # Restart-class config keys received while recording, applied once it
         # stops (see configure_module_special / on_recording_stopped).
         self._deferred_restart_keys: set = set()
-        # libcamera FrameSync roles (server/client) this process has run.
-        self._sync_roles_used: set[str] = set()
         self._crop_editing = False
         self._crop_editing_timer: threading.Timer | None = None
         self.is_streaming = False
@@ -863,7 +867,7 @@ class CameraBase(Module):
         role = self.config.get("camera.sync_mode", "none")
         if role not in ("server", "client") or self._recording_active():
             return False
-        return bool(getattr(self, "_sync_roles_used", set()) - {role})
+        return bool(self._sync_roles_used - {role})
 
     def _restart_service_for_sync_role(self) -> None:
         """Exit for a systemd restart (~13 s); the new role is already saved,
@@ -1007,7 +1011,7 @@ class CameraBase(Module):
                     if sync_mode_str == "server"
                     else lc.rpi.SyncModeEnum.Client
                 )
-                self._sync_roles_used = getattr(self, "_sync_roles_used", set()) | {sync_mode_str}
+                self._sync_roles_used = self._sync_roles_used | {sync_mode_str}
                 self.logger.info(f"Camera sync mode: {sync_mode_str}")
                 if self.config.get("camera.sync_lock_exposure", False):
                     controls["AeEnable"] = False

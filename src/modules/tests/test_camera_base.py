@@ -1408,3 +1408,43 @@ class TestSplitOrientation:
     ])
     def test_split(self, hflip, vflip, rotation, expected):
         assert CameraBase._split_orientation(hflip, vflip, rotation) == expected
+
+
+class TestPreviewIdleThrottle:
+    """No preview viewer: the JPEG preview is encoded about once a second
+    (snapshots stay fresh) instead of every frame."""
+
+    def _cam(self, clients, idle_fps=1.0):
+        stream = MagicMock()
+        stream.client_count.return_value = clients
+        cam = _make_camera(is_streaming=True, monitor_stream=stream,
+                           _stream_interval_s=0.0, _last_stream_encode_time=0.0,
+                           _PREVIEW_IDLE_FPS=idle_fps)
+        cam.config = MagicMock()
+        cam.config.get.side_effect = lambda key, default=None: default
+        return cam
+
+    @staticmethod
+    def _frames(cam, n, dt=1 / 30):
+        """Feed n frames dt apart; count those that reached make_array."""
+        req = MagicMock()
+        req.make_array.side_effect = RuntimeError("stop here")
+        t = [1000.0]
+        with patch("time.monotonic", side_effect=lambda: t[0]):
+            for _ in range(n):
+                cam._stream_post_callback(req)
+                t[0] += dt
+        return req.make_array.call_count
+
+    def test_no_viewer_encodes_about_once_a_second(self):
+        assert self._frames(self._cam(clients=0), 90) == 3   # 3 s at 30 fps
+
+    def test_viewer_gets_every_frame(self):
+        assert self._frames(self._cam(clients=1), 90) == 90
+
+    def test_subclass_can_opt_out(self):
+        assert self._frames(self._cam(clients=0, idle_fps=None), 90) == 90
+
+    def test_hailo_opts_out(self):
+        from src.modules.variants.hailo_camera.hailo_camera_module import HailoCameraModule
+        assert HailoCameraModule._PREVIEW_IDLE_FPS is None

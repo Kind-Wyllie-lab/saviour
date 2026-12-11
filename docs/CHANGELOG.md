@@ -13,6 +13,14 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Preview encoded once a second when nobody watches it.** Every camera
+  JPEG-encoded its preview on every frame (`is_streaming` only meant the
+  server was up), viewer or not. With two 2304x1296@30 cameras on one Pi
+  that pushed the CPU to 95 % and camera 0 down to 24 fps in the 24 h cap
+  run. With no viewer it now encodes about once a second (`/snapshot.jpg`
+  stays under a second old); a viewer gets the full rate as before.
+  `hailo_camera` keeps every frame (its detector is fed from that callback).
+
 - **Dual camera on the cards and in `saviour-status`.** A dual_camera
   camera's Settings header reads "Camera 1 of 2 on Pi dual_camera_xxxx"; its
   Actions menu says which actions reach the whole Pi, and the Update, Run

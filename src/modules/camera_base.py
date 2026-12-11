@@ -108,6 +108,12 @@ class CameraBase(Module):
     # Crop-editing full view reverts after this unless the editor refreshes it.
     CROP_EDITING_TIMEOUT_S = 90
     _STREAM_FPS = 24  # cap for high-fps cameras; low-fps cameras pass every frame
+    # With nobody watching the preview, JPEG-encode it this often (so
+    # /snapshot.jpg is never more than a second old) instead of every frame:
+    # two 2304x1296@30 cameras on one Pi dropped frames from the CPU it took.
+    # None = every frame regardless (a subclass whose per-frame work hangs off
+    # the preview callback, e.g. hailo detection).
+    _PREVIEW_IDLE_FPS: float | None = 1.0
 
     BASE_CSV_COLUMNS = [
         "frame_id", "timestamp_ns", "timestamp_utc", "wall_mono_offset_s",
@@ -2388,9 +2394,14 @@ class CameraBase(Module):
             return
         try:
             now = time.monotonic()
-            if now - self._last_stream_encode_time < self._stream_interval_s:
+            interval = self._stream_interval_s
+            idle = bool(self._PREVIEW_IDLE_FPS) and self.monitor_stream.client_count() == 0
+            if idle:
+                interval = max(interval, 1.0 / self._PREVIEW_IDLE_FPS)
+            if now - self._last_stream_encode_time < interval:
                 return
-            self._note_preview_encode(now - self._last_stream_encode_time)
+            # Idle encodes don't count towards the preview fps overlay.
+            self._note_preview_encode(0.0 if idle else now - self._last_stream_encode_time)
             self._last_stream_encode_time = now
 
             high_quality = self.config.get("camera.livestream_quality", "normal") == "high"

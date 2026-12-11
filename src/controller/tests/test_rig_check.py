@@ -311,3 +311,15 @@ class TestConditionalItems:
         clock.t += 10
         m.tick()
         alert.assert_not_called()  # conditional items never alert live
+
+
+def test_dual_camera_pi_counts_as_two_cameras():
+    """A dual_camera Pi runs one module per camera, each of type dual_camera,
+    so "*camera" counts it twice (plans/dual-camera-module.md step 4)."""
+    expected = validate_profile([{"types": ["*camera"], "min": 2}])
+    modules = {
+        "dual_camera_2904c0": {"type": "dual_camera", "online": True, "status": "READY"},
+        "dual_camera_2904c1": {"type": "dual_camera", "online": True, "status": "READY"},
+    }
+    item = evaluate(expected, modules)["items"][0]
+    assert item["count"] == 2 and item["status"] == "ok"

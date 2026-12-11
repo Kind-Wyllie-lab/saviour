@@ -38,10 +38,8 @@ Open:
 - Accept tests below (24 h at the cap, kill camera 1, compose/NWB).
 - Camera 1 shows a rare 100-270 ms capture stall (one per session, 3
   sessions); camera 0 none. Cause not found.
-- Cards: "camera 1 of 2 on <Pi>" on the Settings card, and reboot / update
-  confirmations naming both cameras; Quick setup previews; rig profiles
-  counting a dual_camera Pi as two cameras (check).
-- `saviour-status` shows only camera 0's waiting recordings.
+- Quick setup previews for a dual_camera Pi (cards, confirmations,
+  rig profile count and `saviour-status` done 2026-12-11).
 - 1536x864 above 60 fps untested (cap stays 60 until it is).
 
 ## Goal

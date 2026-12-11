@@ -8,6 +8,7 @@ import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleAct
 import ControllerActionsMenu from "/src/basic/components/ControllerActionsMenu/ControllerActionsMenu";
 import { moduleKindLabel } from "/src/basic/utils/ttlApplications";
 import QuickSetupButton from "/src/basic/components/QuickSetup/QuickSetupButton";
+import { piInstance } from "/src/basic/utils/piInstances";
 
 // Hash format is "#<deviceId>/<tab>" — the tab half is owned by each config
 // card's useHashTab, this only ever reads/writes the device half so a tab
@@ -157,6 +158,12 @@ function Settings() {
             </div>
             {(infoIp || infoVersion) && (
               <div className="settings-card-deviceinfo">
+                {!isController && piInstance(selectedId) && (
+                  <span>
+                    Camera {piInstance(selectedId).index}
+                    {selectedModule?.type === "dual_camera" ? " of 2" : ""} on Pi {piInstance(selectedId).pi}
+                  </span>
+                )}
                 {infoIp && <span>IP: {infoIp}</span>}
                 {infoVersion && <span>{infoVersion}</span>}
               </div>

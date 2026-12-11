@@ -7,6 +7,7 @@ import { filterPrivateKeys, checkClipboardCompatibility, configLockReason } from
 import CopyActionsBar from "./CopyActionsBar";
 import ConfigActionBar, { HeaderSaveButton } from "./ConfigActionBar";
 import ModuleActionsMenu from "/src/basic/components/ModuleActionsMenu/ModuleActionsMenu";
+import { piInstance } from "/src/basic/utils/piInstances";
 
 /**
  * ConfigCardShell — shared boilerplate wrapper for all module config cards.
@@ -114,6 +115,11 @@ function ConfigCardShell({
           </div>
         </div>
         <div className="device-info">
+          {piInstance(id) && (
+            <span className="device-info__pi">
+              Camera {piInstance(id).index}{module.type === "dual_camera" ? " of 2" : ""} on Pi {piInstance(id).pi}
+            </span>
+          )}
           {typeof module.ip === "string" && module.ip && <span>IP: {module.ip}</span>}
           {typeof module.version === "string" && module.version && <span>{module.version}</span>}
           {deviceInfoExtras.map((extra, i) =>

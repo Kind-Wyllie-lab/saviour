@@ -94,3 +94,22 @@ def test_render_controller_without_api(ss, monkeypatch):
     text = "\n".join(ss.render_controller(
         {"TYPE": "basic"}, {"api_error": "API unreachable"}))
     assert "API unreachable" in text and "failed" in text
+
+
+def test_queues_cover_every_camera_folder(ss, tmp_path, monkeypatch):
+    """A dual_camera Pi's camera 1 records to recordings_c1: counted too."""
+    rec = tmp_path / "recordings"
+    for root, n in ((rec, 1), (tmp_path / "recordings_c1", 2)):
+        (root / "to_export").mkdir(parents=True)
+        for i in range(n):
+            (root / "to_export" / f"f{i}.ts").write_bytes(b"x" * 10)
+    monkeypatch.setattr(ss, "RECORDINGS", rec)
+    total, by_root = ss.gather_queues(ss.recording_roots())
+    assert total["to_export"] == (3, 30) and total["pending"] == (0, 0)
+    assert by_root["recordings_c1"]["to_export"] == (2, 20)
+
+
+def test_queues_single_folder_has_no_breakdown(ss, tmp_path, monkeypatch):
+    monkeypatch.setattr(ss, "RECORDINGS", tmp_path / "recordings")
+    total, by_root = ss.gather_queues(ss.recording_roots())
+    assert total["to_export"] == (0, 0) and by_root == {}

@@ -127,3 +127,9 @@
   margin: 6px 0 0;
   color: var(--warning-color, #d9822b);
 }
+
+/* Pi-wide action on a dual_camera Pi: names every camera it reaches. Same
+   look as the System page's warning subtext (this menu is used elsewhere). */
+.actions-confirm-modal .modal-subtext--warn {
+  color: #cc3333;
+}

@@ -66,6 +66,21 @@ const FLOWS = [
     ["shoot", "cropped"],
     ["close", ".view-editor button:has-text('Cancel')"],
   ] },
+  { page: "settings", name: "dual-camera-reboot", steps: [
+    // Camera 1 of the mock dual_camera Pi: the Pi-wide confirm names both.
+    ["eval", `() => {
+      const sel = document.querySelector("select.settings-device-select");
+      const opt = sel && [...sel.options].find(o => /dual_camera_\\w+c1$/.test(o.value));
+      if (!opt) return;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, opt.value);
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }`],
+    ["click", ".settings-card-titlebar-actions button.action-menu-btn"],
+    ["shoot", "menu"],
+    ["click", ".actions-modal__item:has-text('Reboot')"],
+    ["shoot", "confirm"],
+    ["close", ".actions-confirm-modal button:has-text('Cancel')"],
+  ] },
   { page: "recording", name: "new-session", steps: [
     ["click", "button:has-text('New Session')"],
     ["shoot"],

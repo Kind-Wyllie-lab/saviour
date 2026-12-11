@@ -469,6 +469,25 @@ def count_files(d: Path) -> tuple[int, int]:
     return n, size
 
 
+def recording_roots() -> list[Path]:
+    """Camera 0's recordings folder plus camera 1+ of a dual_camera Pi
+    (``recordings_c<N>``, Module._instance_recording_folder)."""
+    extra = sorted(RECORDINGS.parent.glob(f"{RECORDINGS.name}_c[0-9]*"))
+    return [RECORDINGS, *[p for p in extra if p.is_dir()]]
+
+
+def gather_queues(roots: list[Path]) -> tuple[dict, dict]:
+    """Totals per queue over every root, and per root when there are several."""
+    total = {q: (0, 0) for q in ("to_export", "pending")}
+    by_root: dict = {}
+    for root in roots:
+        for q in total:
+            n, size = count_files(root / q)
+            total[q] = (total[q][0] + n, total[q][1] + size)
+            by_root.setdefault(root.name, {})[q] = (n, size)
+    return total, (by_root if len(roots) > 1 else {})
+
+
 def gather_module(cfg: dict[str, str]) -> dict:
     ctrl = DEFAULT_CONTROLLER_IP
     active = REPO / "src" / "modules" / "config" / "active_config.json"
@@ -483,8 +502,7 @@ def gather_module(cfg: dict[str, str]) -> dict:
                "ptp4l": parse_ptp4l(journal_tail("ptp4l")),
                "phc2sys": parse_phc2sys(journal_tail("phc2sys")),
                "queues": {}}
-    for q in ("to_export", "pending"):
-        d["queues"][q] = count_files(RECORDINGS / q)
+    d["queues"], d["queues_by_folder"] = gather_queues(recording_roots())
     try:
         du = shutil.disk_usage(RECORDINGS if RECORDINGS.exists() else "/")
         d["disk"] = {"free": du.free, "total": du.total}
@@ -532,6 +550,9 @@ def render_module(cfg: dict[str, str], d: dict) -> list[str]:
     te, pe = d["queues"]["to_export"], d["queues"]["pending"]
     out.append(row("export", f"to_export {te[0]} file(s) {fmt_gb(te[1])} · "
                              f"pending {pe[0]} file(s) {fmt_gb(pe[1])}"))
+    for folder, qs in (d.get("queues_by_folder") or {}).items():
+        te, pe = qs["to_export"], qs["pending"]
+        out.append(row("", dim(f"{folder}: to_export {te[0]} · pending {pe[0]}")))
     return out
 
 

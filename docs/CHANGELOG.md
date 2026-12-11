@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Dual camera on the cards and in `saviour-status`.** A dual_camera
+  camera's Settings header reads "Camera 1 of 2 on Pi dual_camera_xxxx"; its
+  Actions menu says which actions reach the whole Pi, and the Update, Run
+  mend, Change type, Reboot and Shutdown confirmations name both cameras
+  (Update now asks first on such a Pi). Restart on camera 1 restarts only
+  it; on camera 0 it says it takes both. `saviour-status` counts camera 1's
+  `recordings_c1` queues too (total plus a line per camera). Rig profiles
+  already counted a dual_camera Pi as two cameras (now tested).
+
 - **Over-limit frame rates are clamped, not refused.** A dual_camera config
   push (card, REST PATCH) over the per-camera limit now runs at the highest
   fps the limit allows at that size (the module tells the controller the

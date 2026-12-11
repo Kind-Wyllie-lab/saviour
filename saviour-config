@@ -1539,6 +1539,33 @@ disable_samba_share() {
     systemctl disable smbd nmbd 2>/dev/null || true
 }
 
+dhcp_router_lines() {
+    # dnsmasq lines for the default gateway (DHCP option 3) given to clients.
+    # $1 = gateway IP ("" = advertise none), $2 = GATEWAY_CLIENTS (pi | all).
+    #
+    # "pi" (default): only Raspberry Pis (by their makers' MAC prefixes) get
+    # the gateway; anything else on the rig network (a laptop) gets an
+    # address but no router, so it keeps its own internet instead of routing
+    # everything through the controller (a Windows laptop on eduroam did,
+    # 2026-12-11: wired beats Wi-Fi in OS route order). "all" = every client,
+    # the old behaviour -- for a Pi whose prefix isn't listed here yet.
+    local gw="$1" clients="${2:-pi}" p
+    if [ -z "$gw" ]; then
+        echo "dhcp-option=3"
+        return
+    fi
+    if [ "$clients" = "all" ]; then
+        echo "dhcp-option=3,${gw}"
+        return
+    fi
+    # Raspberry Pi Foundation / Raspberry Pi Ltd OUIs (98:fe:54 = recent Pi 5s).
+    for p in b8:27:eb dc:a6:32 e4:5f:01 28:cd:c1 d8:3a:dd 2c:cf:67 88:a2:9e 98:fe:54; do
+        echo "dhcp-mac=set:pi,${p}:*:*:*"
+    done
+    echo "dhcp-option=tag:pi,3,${gw}"
+    echo "dhcp-option=tag:!pi,3"
+}
+
 configure_dhcp_server() {
     # Requires: OCTET_A/B/C (set by set_own_ip), GATEWAY_MODE, GATEWAY
     progress "Configuring DHCP server (dnsmasq)…"
@@ -1546,12 +1573,12 @@ configure_dhcp_server() {
 
     [ -f /etc/dnsmasq.conf ] && cp /etc/dnsmasq.conf /etc/dnsmasq.conf.backup
 
-    local dhcp_option
+    local gw="" dhcp_option
     case "$GATEWAY_MODE" in
-        external)   dhcp_option="dhcp-option=3,${GATEWAY}" ;;
-        controller) dhcp_option="dhcp-option=3,${OCTET_A}.${OCTET_B}.${OCTET_C}.1" ;;
-        *)          dhcp_option="dhcp-option=3" ;;
+        external)   gw="${GATEWAY}" ;;
+        controller) gw="${OCTET_A}.${OCTET_B}.${OCTET_C}.1" ;;
     esac
+    dhcp_option=$(dhcp_router_lines "$gw" "$(read_config_value "$CONFIG_FILE" GATEWAY_CLIENTS)")
 
     tee /etc/dnsmasq.conf > /dev/null <<EOF
 # dnsmasq configuration for SAVIOUR local network
@@ -1561,7 +1588,8 @@ bind-interfaces
 # DHCP range — .128 to .255 in the controller's /24, /16 subnet mask
 dhcp-range=${OCTET_A}.${OCTET_B}.${OCTET_C}.128,${OCTET_A}.${OCTET_B}.${OCTET_C}.255,255.255.0.0,12h
 
-# Default gateway advertised to DHCP clients
+# Default gateway advertised to DHCP clients (Raspberry Pis only unless
+# GATEWAY_CLIENTS=all in /etc/saviour/config)
 ${dhcp_option}
 
 # saviour.local resolves to the controller — prevents Windows from flagging

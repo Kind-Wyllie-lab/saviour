@@ -75,6 +75,8 @@ untrusted interface(s) only** — it never touches `eth0`, `lo` or
 - **Untrusted interfaces** = `wlan0` always (the rule is inert if `wlan0`
   is absent) plus `WAN_INTERFACE` when this controller shares internet from
   something other than `eth0` (`GATEWAY_MODE=controller`).
+  Only Raspberry Pis (by MAC prefix) are given the controller as their
+  router; set `GATEWAY_CLIENTS=all` to give it to every DHCP client.
 - A chain `SAVIOUR-WLAN-IN` is hooked as the first `INPUT` rule for each
   untrusted interface, for both IPv4 and IPv6 (`ip6tables` is skipped, with
   a log line, on a kernel where it is unusable).

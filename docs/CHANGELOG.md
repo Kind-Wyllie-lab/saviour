@@ -13,6 +13,17 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **The controller's gateway goes to Raspberry Pis only.** With
+  `GATEWAY_MODE=controller` dnsmasq gave every DHCP client on the rig
+  network 10.0.0.1 as router, so a laptop plugged into the rig sent all its
+  traffic through the controller's eduroam Wi-Fi (wired beats Wi-Fi in the
+  OS's route order). dnsmasq now tags clients by Raspberry Pi MAC prefix
+  (incl. `98:fe:54`, recent Pi 5s) and only those get the router; anything
+  else gets an address but no gateway and keeps its own internet.
+  `GATEWAY_CLIENTS=all` in `/etc/saviour/config` restores the old behaviour
+  (a Pi with an unlisted prefix). Applied by `saviour-config --apply` / mend;
+  the System → Network tab reads the tagged option.
+
 - **Preview encoded once a second when nobody watches it.** Every camera
   JPEG-encoded its preview on every frame (`is_streaming` only meant the
   server was up), viewer or not. With two 2304x1296@30 cameras on one Pi

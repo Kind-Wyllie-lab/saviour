@@ -70,6 +70,14 @@ class TestParsers:
         assert conf["lease_time"] == "1h"
         assert conf["gateway"] == "192.168.1.1"
 
+    def test_conf_gateway_for_pis_only(self):
+        """saviour-config's GATEWAY_CLIENTS=pi: the Pis' router is the gateway."""
+        conf = no.parse_dnsmasq_conf(
+            "dhcp-mac=set:pi,2c:cf:67:*:*:*\n"
+            "dhcp-option=tag:pi,3,10.0.0.1\n"
+            "dhcp-option=tag:!pi,3\n")
+        assert conf["gateway"] == "10.0.0.1"
+
     def test_neigh_ipv4_only(self):
         neigh = no.parse_neigh(NEIGH)
         assert neigh["10.0.0.212"] == {"mac": None, "state": "FAILED"}

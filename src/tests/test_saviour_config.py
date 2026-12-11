@@ -292,3 +292,29 @@ def test_hardware_scan_suggests_dual_camera_only_with_two_cameras():
     with_one = _scan_suggestions(one)
     assert "dual_camera" not in with_one and "camera" in with_one
     assert _scan_suggestions("") == []
+
+
+def _router_lines(tmp_path, gw, clients):
+    src = SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")
+    script = tmp_path / "r.sh"
+    script.write_text(_extract(src, "dhcp_router_lines")
+                      + f'dhcp_router_lines "{gw}" "{clients}"\n', encoding="utf-8")
+    out = subprocess.run([BASH, script.as_posix()], capture_output=True, text=True,
+                         timeout=10)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.splitlines()
+
+
+def test_gateway_only_for_raspberry_pis_by_default(tmp_path):
+    lines = _router_lines(tmp_path, "10.0.0.1", "")
+    assert "dhcp-mac=set:pi,98:fe:54:*:*:*" in lines      # recent Pi 5
+    assert "dhcp-mac=set:pi,2c:cf:67:*:*:*" in lines
+    assert lines[-2:] == ["dhcp-option=tag:pi,3,10.0.0.1", "dhcp-option=tag:!pi,3"]
+
+
+def test_gateway_for_every_client_when_asked(tmp_path):
+    assert _router_lines(tmp_path, "10.0.0.1", "all") == ["dhcp-option=3,10.0.0.1"]
+
+
+def test_no_gateway_mode_advertises_none(tmp_path):
+    assert _router_lines(tmp_path, "", "pi") == ["dhcp-option=3"]

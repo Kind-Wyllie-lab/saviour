@@ -103,6 +103,12 @@ def parse_dnsmasq_conf(text: str) -> dict:
             if rest:
                 conf["lease_time"] = rest[-1]
         elif key == "dhcp-option":
+            # "tag:pi,3,10.0.0.1" = the gateway for tagged clients (Pis);
+            # "tag:!pi,3" (nobody else gets one) doesn't override it.
+            if val.startswith("tag:!"):
+                continue
+            while val.startswith("tag:"):
+                val = val.partition(",")[2]
             opt, _, v = val.partition(",")
             opt = opt.replace("option:", "")
             if opt in ("3", "router"):

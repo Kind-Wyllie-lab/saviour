@@ -173,8 +173,15 @@ both recording at once, software H.264 at 5 Mbit/s each:
   recording camera's card.
 - Camera 0's ribbon came loose once (`Camera frontend has timed out!` on
   that camera only, `rpicam-vid` too); re-seating fixed it.
-- Not yet tested: framesync with two clients on one Pi (plan step 0.2),
-  1536x864 above 60 fps, Hailo on two cameras, PoE power.
+- Framesync on one Pi (rig, 2026-12-11, 1920x1080@30, 10 min): server and
+  client on the same Pi hold -37 us (p5-p95 -69..+36 us, drift -0.4 us/min);
+  both cameras as clients of a server on another Pi hold -192 us and agree
+  with each other to a few us. Earlier "same-Pi drift" (+85, -488 us/min)
+  was a server that sent nothing: **libcamera keeps the sync socket of a
+  camera's first role**, so a client re-elected as server in place logs
+  "Send packet" but no packet leaves (seen with `RPiSync:DEBUG`, on 0.7.1 and
+  0.8.0). Camera processes now restart on a role change.
+- Not yet tested: 1536x864 above 60 fps, Hailo on two cameras, PoE power.
 
 ## Camera crop vs hflip / vflip (2026-12-09)
 

@@ -26,6 +26,11 @@ cameras on one Pi 5"; what was built: `docs/CHANGELOG.md` 2026-12-10.
 
 ## Still to do
 
+- Framesync resolved 2026-12-11 (see HARDWARE_NOTES): the same-Pi drift was
+  libcamera's role-switch socket bug, fixed by restarting on a role change;
+  fresh same-Pi lock -37 us over 10 min. Left: c1 shows a rare 100-270 ms
+  capture stall (one per session, 3 sessions), cause not found.
+
 - Step 0.2 / 3: framesync, two clients on one Pi, and local server + client.
   Until tested, don't run a rig with two dual-camera Pis with sync on.
 - Step 4 rest: group the two cameras by Pi on cards ("camera 1 of 2"), and

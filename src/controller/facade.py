@@ -9,12 +9,24 @@ Created: 20/01/2026
 """
 
 import logging
+import re
 import threading
 import time
 from dataclasses import asdict
 
 from src.controller.modules import ConfigSyncStatus
 
+# "<type>_<mac4>c<N>": one module process per camera connector on a
+# dual_camera Pi (Module.generate_module_id).
+_CAMERA_INSTANCE_ID = re.compile(r"^(.+_[0-9a-fA-F]{4})c\d+$")
+
+
+def same_pi_cameras(id_a: str, id_b: str) -> bool:
+    """True when two module IDs are camera instances of one Pi (same type
+    and MAC, different camera index), so they share an IP legitimately."""
+    a = _CAMERA_INSTANCE_ID.match(id_a or "")
+    b = _CAMERA_INSTANCE_ID.match(id_b or "")
+    return bool(a and b and a.group(1) == b.group(1))
 
 class ControllerFacade:
     def __init__(self, controller):
@@ -888,16 +900,18 @@ class ControllerFacade:
         # can only be one thing at a time, so evict the old entry — the new mDNS
         # announcement is proof the old identity is gone. _remove_module cleans up
         # both modules and health tracking in one call.
+        # The exception is a dual_camera Pi: one module per camera at one IP
+        # (dual_camera_2904c0 / ...c1), which stand side by side.
         if module.ip:
             for existing_id, existing in list(self.controller.modules._modules.items()):
-                if existing.ip == module.ip and existing_id != module.id:
+                if (existing.ip == module.ip and existing_id != module.id
+                        and not same_pi_cameras(existing_id, module.id)):
                     self.logger.info(
                         f"New module {module.id} at {module.ip} displacing "
                         f"{'online' if existing.online else 'offline'} "
                         f"{existing_id} — auto-removing"
                     )
                     self.controller._remove_module(existing_id)
-                    break
 
         self.controller.modules.module_discovery(module)
         self.controller.health.module_discovery(module)

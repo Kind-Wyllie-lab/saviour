@@ -13,6 +13,14 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Both cameras of a `dual_camera` Pi stay listed.** The controller evicts
+  an older module at the same IP as a newly discovered one (a re-typed or
+  re-imaged Pi); `dual_camera_<mac4>c0` and `...c1` share an IP, so the
+  second to register removed the first (seen on `dual_camera_2904`, only
+  `c0` listed). IDs differing only in the `c<N>` camera index now coexist
+  (`facade.same_pi_cameras`), and every older entry at the IP is evicted,
+  not just the first (a dual Pi re-typed to `camera` leaves neither behind).
+
 - **Hardware scan suggests `dual_camera`** when `rpicam-hello --list-cameras`
   lists two or more CSI cameras, first in the Change type dialog's "Matches
   this Pi's hardware" group (the scan only ever suggested single-camera

@@ -457,3 +457,37 @@ class TestFramesyncOrderedRestarts:
         facade.reconcile_framesync()
 
         controller.communication.send_command.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# module_discovery: a new ID at a known IP evicts the old one, except the
+# camera instances of one dual_camera Pi
+# ---------------------------------------------------------------------------
+
+class TestDiscoverySameIp:
+    def _discover(self, existing_ids, new_id, ip="10.0.0.177"):
+        controller = MagicMock()
+        controller.modules._modules = {
+            mid: Module(id=mid, name=mid, type=mid.rsplit("_", 1)[0], version="", ip=ip)
+            for mid in existing_ids}
+        facade = ControllerFacade(controller)
+        facade.module_discovery(
+            Module(id=new_id, name=new_id, type=new_id.rsplit("_", 1)[0], version="", ip=ip))
+        return [c.args[0] for c in controller._remove_module.call_args_list]
+
+    def test_second_camera_of_same_pi_is_kept(self):
+        assert self._discover(["dual_camera_2904c1"], "dual_camera_2904c0") == []
+
+    def test_retyped_pi_still_evicts_old_identity(self):
+        assert self._discover(["ttl_2904"], "dual_camera_2904c0") == ["ttl_2904"]
+
+    def test_both_cameras_evicted_when_pi_becomes_single_camera(self):
+        removed = self._discover(["dual_camera_2904c0", "dual_camera_2904c1"],
+                                 "camera_2904")
+        assert sorted(removed) == ["dual_camera_2904c0", "dual_camera_2904c1"]
+
+    def test_other_pi_camera_instances_not_siblings(self):
+        from src.controller.facade import same_pi_cameras
+        assert same_pi_cameras("dual_camera_2904c0", "dual_camera_2904c1")
+        assert not same_pi_cameras("dual_camera_2904c0", "dual_camera_5e4fc1")
+        assert not same_pi_cameras("camera_2904", "dual_camera_2904c1")

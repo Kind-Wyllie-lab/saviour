@@ -33,11 +33,16 @@ from typing import Any
 import cv2
 import numpy as np
 from flask import request
-from picamera2 import MappedArray, Picamera2
-from picamera2.encoders import H264Encoder
-from picamera2.outputs import PyavOutput, SplittableOutput
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+from src.shared.libcamera_log import apply_log_levels  # noqa: E402
+
+apply_log_levels()  # must run before libcamera loads (picamera2 import)
+
+from picamera2 import MappedArray, Picamera2  # noqa: E402 -- after apply_log_levels
+from picamera2.encoders import H264Encoder  # noqa: E402
+from picamera2.outputs import PyavOutput, SplittableOutput  # noqa: E402
+
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
 from src.modules import crop_geometry, exposure_check

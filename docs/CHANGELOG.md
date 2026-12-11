@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **libcamera log levels per camera** (debugging): `camera.libcamera_log_levels`
+  (e.g. `RPiSync:DEBUG`) PATCHed into a camera's config sets
+  `LIBCAMERA_LOG_LEVELS` before libcamera loads, at the next service start
+  (`src/shared/libcamera_log.py`, called from `camera_base` before the
+  picamera2 import; variants that import picamera2 first, apa/habitat, are not
+  covered). Not in any default config, so a web UI config save drops it again.
+
 - **No module updates mid-session.** A deploy sent from the web UI 10 s
   before a session start (`syncdrift10m-111540Z`) was still downloading when
   recording began; each module then installed it and restarted 12 s into

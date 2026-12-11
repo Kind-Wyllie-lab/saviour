@@ -124,8 +124,29 @@
   font-weight: 500;
 }
 
-.system-table__pi-row td {
+.system-table__pi-row--open td {
   border-bottom: none;
+}
+
+.system-table__pi-row td:first-child {
+  white-space: nowrap;
+}
+
+.system-table__pi-name {
+  display: inline-flex;
+  flex-direction: column;
+  vertical-align: middle;
+}
+
+.system-table__pi-toggle {
+  vertical-align: middle;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.9em;
+  padding: 0 6px 0 0;
+  width: 18px;
 }
 
 /* A camera on the Pi row above: indented under it, with a guide line */

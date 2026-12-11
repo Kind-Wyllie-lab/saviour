@@ -258,6 +258,18 @@ export default function System() {
   };
 
   // ── Controller actions ────────────────────────────────────────────────────
+  // Pis (dual_camera) whose camera rows are shown; collapsed by default,
+  // remembered in this browser.
+  const [expandedPis, setExpandedPis] = useState(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("system.expandedPis") ?? "[]")); }
+    catch { return new Set(); }
+  });
+  const togglePi = (key) => setExpandedPis((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    try { localStorage.setItem("system.expandedPis", JSON.stringify([...next])); } catch { /* private mode */ }
+    return next;
+  });
   const [showControllerActions, setShowControllerActions] = useState(false);
   const [controllerActionTarget, setControllerActionTarget] = useState(null); // "restart_service" | "reboot" | "shutdown"
 
@@ -580,11 +592,19 @@ export default function System() {
     const connStatus = !anyOnline ? "offline"
       : online.length < members.length ? "suspected" : (p.status ?? "online");
     return (
-      <tr key={`pi-${key}`} className={`system-table__pi-row${anyOnline ? "" : " system-table__offline-row"}`}>
+      <tr key={`pi-${key}`} className={`system-table__pi-row${expandedPis.has(key) ? " system-table__pi-row--open" : ""}${anyOnline ? "" : " system-table__offline-row"}`}>
         <td>
-          <span className="device-name">{key}</span>
-          <span className="cell--muted" style={{ marginLeft: 6 }}>
-            Pi · {members.length} cameras{anyOnline && online.length < members.length ? ` (${online.length} online)` : ""}
+          <button type="button" className="system-table__pi-toggle"
+            aria-expanded={expandedPis.has(key)}
+            title={expandedPis.has(key) ? "Hide this Pi's cameras" : "Show this Pi's cameras"}
+            onClick={() => togglePi(key)}>
+            {expandedPis.has(key) ? "▾" : "▸"}
+          </button>
+          <span className="system-table__pi-name">
+            <span className="device-name">{key}</span>
+            <span className="cell--muted">
+              Pi · {members.length} cameras{anyOnline && online.length < members.length ? ` (${online.length} online)` : ""}
+            </span>
           </span>
         </td>
         <td>{connectionCell(connStatus)}</td>
@@ -758,7 +778,8 @@ export default function System() {
               </tr>,
               ...items.flatMap((item) => item.kind === "module"
                 ? [moduleRow(item.row)]
-                : [piRow(item), ...item.members.map((row) => moduleRow(row, item))]),
+                : [piRow(item), ...(expandedPis.has(item.key)
+                  ? item.members.map((row) => moduleRow(row, item)) : [])]),
             ])}
           </tbody>
         </table>

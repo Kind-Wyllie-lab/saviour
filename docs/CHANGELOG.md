@@ -13,6 +13,9 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **System page: a dual_camera Pi's cameras fold under its row**, collapsed by
+  default (arrow on the Pi row; open/closed remembered per browser).
+
 - **FrameSync role change restarts the camera process.** libcamera (0.7.1 and
   0.8.0) keeps the sync socket it opened for a camera's first role: a client
   re-elected as server in place logs "Send packet" every second but nothing

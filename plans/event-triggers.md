@@ -80,13 +80,35 @@ inside the action, whoever calls it. **Dry run** generalises: every rule can
 be set to log what it would have done without doing it, which is how APA's
 `dry_run` works today and how a new rule should be checked on a rig first.
 
-**6. Is a general rule engine worth it for two rigs?** Only if it costs us
-less than the next one-off. Arguments for: "enter zone → sound" is a real
-ask with no home today; habitat motion → clip and RFID gate → anything are
-the same shape; and the timeline view gets one source for "what triggered
-what". Argument against: APA shocking works and is validated. Hence the
-migration order below, with the old code kept until the rule version matches
-it on the rig.
+**6. Why build it: adoption, not these two rigs** (decided 2026-12-11). The
+case isn't APA and Loom, which work; it's that SAVIOUR already gives
+centralised protocols across distributed hardware, and experimental logic
+on top of that is what would make it usable by labs whose rigs we've never
+seen. That changes what the first cut must get right:
+
+- **A third-party module can add triggers and actions without touching the
+  controller or the frontend.** `@trigger` / `@action` in the template
+  module, a versioned manifest schema, and a module author's guide in
+  `docs/readthedocs/`. The editor builds everything from the manifest.
+- **Protocols are portable files.** A rule names a module *role* (e.g.
+  "tracking camera", "shocker"), bound to real modules when the protocol is
+  picked for a session, so a protocol can be shared between labs and rigs.
+  (Role targets are already an open item in `session-protocol.md`.)
+- **More complex logic, without a general state machine.** The common
+  step past single rules is "after 10 entries, or 5 min in block A, move to
+  block B" (criterion-based training, reversal). So blocks become the
+  states: a rule's action can be `next_block` / `go_to_block`, and blocks
+  can end on a time or a count. That covers acquisition → extinction,
+  reversal and staircase-like designs, and stays drawable on the Gantt.
+  Variables and arbitrary code stay out; pyControl (or an exported
+  protocol run by it) is the answer beyond that.
+- **Mistakes are cheap to find before an animal is involved**: dry run per
+  rule, a simulated trigger source in the designer (`dev:mock` tracked rat,
+  manual "fire trigger" buttons), and validation against the manifest.
+
+APA is still migrated first, side by side in dry run until the two logs
+agree, so the general version is proven against a validated one before the
+old code goes.
 
 ## Model
 
@@ -141,7 +163,9 @@ for one release). The session timeline draws rule rows from it.
 4. **Editor**: rules on the Protocols page beside timed steps, menus from the
    manifest, local/routed and expected latency shown, enabled spans on the
    Gantt preview; `dev:mock` with a simulated tracked rat.
-5. Later: `ttl.edge` and `rfid.read` triggers, habitat motion → `record_clip`
+5. **Block transitions** (`next_block` / `go_to_block`, blocks ending on
+   time or count), role-based targets, module author's guide and template.
+6. Later: `ttl.edge` and `rfid.read` triggers, habitat motion → `record_clip`
    (waits on recording spans, session-protocol phase 4).
 
 ## Open questions

@@ -228,8 +228,7 @@ for one release). The session timeline draws rule rows from it.
    `ttl.edge` as the first event trigger, liveness for armed cameras.
 6. **Block transitions** (`next_block` / `go_to_block`, blocks ending on
    time or count), role-based targets, module author's guide and template.
-7. Later: `rfid.read` triggers, habitat motion → `record_clip`
-   (waits on recording spans, session-protocol phase 4).
+7. Later: `rfid.read` triggers; hardware-wired camera triggers.
 
 ## Open questions
 

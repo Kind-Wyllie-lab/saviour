@@ -1,1 +1,1 @@
-__version__ = "v0.11-51-g42e9f1f3"
+__version__ = "v0.11-52-g9ea8841f"

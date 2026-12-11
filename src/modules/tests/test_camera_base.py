@@ -809,11 +809,11 @@ class TestSetCameraView:
         assert out["result"] == "success"
         (updates,) = cam.config.set_many_calls
         assert updates["camera.crop_rect"] == {"v": 3, "full": True}
-        # 2028x1520 mode at 50 %: 1014 -> 992 (x32), 4:3 -> 744
-        assert (updates["camera.width"], updates["camera.height"]) == (992, 744)
+        # 2028x1520 mode at 50 %: 1014 -> 1024 (nearest x32), 4:3 -> 766
+        assert (updates["camera.width"], updates["camera.height"]) == (1024, 766)
         assert updates["camera.output_scale"] == 0.5 and updates["camera.fps"] == 30
         (status,) = _sent(cam, "camera_crop_updated")
-        assert status["width"] == 992 and "config" in status
+        assert status["width"] == 1024 and "config" in status
 
     def test_square_crop_in_sensor_pixels(self):
         cam = _crop_cam()
@@ -908,7 +908,7 @@ class TestResolveView:
         cam = self._cam({"camera.crop_rect": {"v": 3, "full": True},
                          "camera.output_scale": 0.5})   # 1920x1080 on a 4:3 view
         cam._resolve_view()
-        assert (cam.width, cam.height) == (992, 744)
+        assert (cam.width, cam.height) == (1024, 766)
 
     def test_missing_mode_is_picked_and_saved(self):
         modes = [

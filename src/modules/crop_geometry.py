@@ -216,8 +216,11 @@ def output_size(rect: Rect, limits: Rect, mode_size: tuple[int, int],
     nw, nh = native_size(rect, limits, mode_size)
     s = min(1.0, max(0.01, float(scale)))
     aspect = rect[2] / rect[3]
-    out_w = max(MIN_OUTPUT_DIM, int(nw * s) // WIDTH_ALIGN * WIDTH_ALIGN)
-    out_w = min(out_w, mode_size[0] // WIDTH_ALIGN * WIDTH_ALIGN)
+    # Nearest multiple of WIDTH_ALIGN (a scale saved as 0.9467 of 2028 is
+    # 1919.9: 1920, not 1888), but never more than the mode reads.
+    out_w = max(MIN_OUTPUT_DIM, round(nw * s / WIDTH_ALIGN) * WIDTH_ALIGN)
+    out_w = min(out_w, int(nw + 0.5) // WIDTH_ALIGN * WIDTH_ALIGN or MIN_OUTPUT_DIM,
+                mode_size[0] // WIDTH_ALIGN * WIDTH_ALIGN)
     out_h = max(MIN_OUTPUT_DIM, _even(out_w / aspect))
     out_h = min(out_h, mode_size[1] // HEIGHT_ALIGN * HEIGHT_ALIGN)
     return out_w, out_h

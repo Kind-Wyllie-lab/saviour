@@ -45,8 +45,10 @@ export function outputSize(rect, mode, scale) {
   const [nw] = nativeSize(rect, mode);
   const s = Math.min(1, Math.max(0.01, Number(scale) || 1));
   const aspect = rect[2] / rect[3];
-  let w = Math.max(MIN_OUTPUT_DIM, Math.floor((nw * s) / WIDTH_ALIGN) * WIDTH_ALIGN);
-  w = Math.min(w, Math.floor(mode.size[0] / WIDTH_ALIGN) * WIDTH_ALIGN);
+  // Nearest multiple of WIDTH_ALIGN, never more than the mode reads.
+  let w = Math.max(MIN_OUTPUT_DIM, Math.round((nw * s) / WIDTH_ALIGN) * WIDTH_ALIGN);
+  w = Math.min(w, Math.floor((nw + 0.5) / WIDTH_ALIGN) * WIDTH_ALIGN || MIN_OUTPUT_DIM,
+    Math.floor(mode.size[0] / WIDTH_ALIGN) * WIDTH_ALIGN);
   let h = Math.max(MIN_OUTPUT_DIM, even(w / aspect));
   h = Math.min(h, Math.floor(mode.size[1] / 2) * 2);
   return [w, h];

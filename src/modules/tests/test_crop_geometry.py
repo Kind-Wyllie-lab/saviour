@@ -167,3 +167,10 @@ def test_size_fits():
     assert cg.size_fits(1920, 1080, _L, _L, _M)
     assert not cg.size_fits(1080, 1080, _L, _L, _M)     # aspect
     assert not cg.size_fits(4000, 2250, _L, _L, _M)     # bigger than the mode reads
+
+
+def test_output_size_rounds_to_the_nearest_alignment():
+    """A migrated 1920-wide view (scale 0.9467 of 2028) comes back 1920x1080."""
+    lim = (0, 0, 4056, 3040)
+    band = (8, 395, 4056, 2282)
+    assert cg.output_size(band, lim, (2028, 1520), 0.9467) == (1920, 1080)

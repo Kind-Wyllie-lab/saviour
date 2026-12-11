@@ -124,6 +124,26 @@
   font-weight: 500;
 }
 
+.system-table__pi-row td {
+  border-bottom: none;
+}
+
+/* A camera on the Pi row above: indented under it, with a guide line */
+.system-table__pi-member-row td:first-child {
+  padding-left: 30px;
+  position: relative;
+}
+.system-table__pi-member-row td:first-child::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: 0;
+  bottom: 50%;
+  width: 8px;
+  border-left: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
 .system-table__offline-row td {
   opacity: 0.5;
 }

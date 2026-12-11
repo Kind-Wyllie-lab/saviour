@@ -15,6 +15,8 @@ import useRigCheck from "/src/hooks/useRigCheck";
 import { RigCheckSummary } from "../../components/RigCheck/RigCheckList";
 import "./System.css";
 import { moduleKindLabel } from "/src/basic/utils/ttlApplications";
+import { piInstance } from "/src/basic/utils/piInstances";
+import { cameraPort } from "/src/basic/utils/streamUrls";
 import QuickSetupButton from "/src/basic/components/QuickSetup/QuickSetupButton";
 import { formatUtc } from "/src/basic/utils/time";
 
@@ -168,7 +170,9 @@ export default function System() {
     return () => clearInterval(id);
   }, [refresh]);
 
-  // Build rows grouped by group (defaults to type), then sorted by name within each group
+  // Build rows grouped by group (defaults to type), then sorted by name within
+  // each group. Modules sharing one Pi (a dual_camera Pi's per-camera
+  // modules) become one Pi item: the Pi row, then a row per camera.
   const groupedModuleRows = useMemo(() => {
     const rows = Object.entries(modules)
       .map(([id, m]) => ({
@@ -176,16 +180,39 @@ export default function System() {
         name: m.name ?? id,
         group: m.group || m.type || id,
         ...moduleHealth[id],
-      }))
-      .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+      }));
 
-    // Build [{group, rows:[]}] structure
-    const groups = [];
+    const pis = new Map();
     for (const row of rows) {
-      if (!groups.length || groups[groups.length - 1].group !== row.group) {
-        groups.push({ group: row.group, rows: [] });
+      const inst = piInstance(row.id);
+      if (!inst) continue;
+      if (!pis.has(inst.pi)) pis.set(inst.pi, []);
+      pis.get(inst.pi).push({ ...row, index: inst.index });
+    }
+    const items = [];
+    for (const row of rows) {
+      const inst = piInstance(row.id);
+      if (!inst) { items.push({ kind: "module", key: row.id, group: row.group, name: row.name, row }); continue; }
+      const members = pis.get(inst.pi);
+      if (!members) continue;                 // already added
+      pis.delete(inst.pi);
+      members.sort((a, b) => a.index - b.index);
+      // Pi-wide figures and actions come from camera 0 while it's online
+      // (it handles PTP, updates, mend, type changes), else any online camera.
+      const primary = members.find(r => modules[r.id]?.online) ?? members[0];
+      const lead = members.find(r => r.index === 0) ?? members[0];
+      const target = modules[lead.id]?.online ? lead : primary;
+      items.push({ kind: "pi", key: inst.pi, group: lead.group, name: inst.pi, members, primary, target });
+    }
+    items.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+
+    // Build [{group, items:[]}] structure
+    const groups = [];
+    for (const item of items) {
+      if (!groups.length || groups[groups.length - 1].group !== item.group) {
+        groups.push({ group: item.group, items: [] });
       }
-      groups[groups.length - 1].rows.push(row);
+      groups[groups.length - 1].items.push(item);
     }
     return groups;
   }, [moduleHealth, modules]);
@@ -416,6 +443,107 @@ export default function System() {
     setTimeout(() => setMendAllStatus(null), 5000);
   };
 
+  const dash = <span className="cell--muted">-</span>;
+
+  // One module's row. With `pi`, it's one camera on a shared Pi: the Pi-wide
+  // columns (IP, version, CPU, temp, memory, disk, time sync) are on the Pi
+  // row above, so this row shows the camera's own preview port instead of
+  // the IP, and its version only when it differs from the Pi's.
+  const moduleRow = (row, pi = null) => {
+    const isOnline = modules[row.id]?.online ?? false;
+    const connStatus = isOnline ? (row.status ?? "online") : "offline";
+    const moduleStatus = modules[row.id]?.status ?? null;
+    const version = modules[row.id]?.version ?? "-";
+    const piVersion = pi ? modules[pi.primary.id]?.version : null;
+    const classes = [!isOnline && "system-table__offline-row", pi && "system-table__pi-member-row"]
+      .filter(Boolean).join(" ");
+    return (
+      <tr key={row.id} className={classes}>
+        <td>
+          <span className="device-name">{row.name}</span>
+          {pi && <span className="cell--muted" style={{ marginLeft: 6 }}>camera {row.index}</span>}
+          {moduleKindLabel(modules[row.id]) && (
+            <span className="cell--muted" style={{ marginLeft: 6 }}>{moduleKindLabel(modules[row.id])}</span>
+          )}
+          {isOnline && row.audio_clip_pct != null && row.audio_clip_pct >= 0.5 && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title="Audio is clipping on the loudest AudioMoth — lower the gain">
+              CLIP {row.audio_clip_pct.toFixed(1)}%
+            </span>
+          )}
+          {isOnline && row.frame_clip_pct != null && row.frame_clip_pct >= 5 && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title="Frame is over/under-exposed — check exposure and gain">
+              EXPOSURE {row.frame_clip_pct.toFixed(0)}%
+            </span>
+          )}
+          {isOnline && restartingBadge(row.supervised_threads)}
+          {isOnline && row.hardware_fault && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title={row.hardware_fault}>
+              NO HARDWARE
+            </span>
+          )}
+          <span className="device-id">{row.id}</span>
+        </td>
+        <td>{connectionCell(connStatus)}</td>
+        <td>{isOnline ? activityCell(moduleStatus) : dash}</td>
+        {pi ? <>
+          <td className="cell--muted" title="This camera's preview port">:{cameraPort(row.id)}</td>
+          <td className="cell--muted">{version !== piVersion ? version : ""}</td>
+          <td /><td /><td /><td /><td />
+        </> : <>
+          <td className="cell--muted">{modules[row.id]?.ip ?? "-"}</td>
+          <td className="cell--muted">{version}</td>
+          <td>{isOnline ? cpuCell(row.cpu_usage) : dash}</td>
+          <td>{isOnline ? tempCell(row.cpu_temp, row.throttled) : dash}</td>
+          <td>{isOnline ? memoryCell(row.memory_usage, row.memory_total_gb) : dash}</td>
+          <td>{isOnline ? diskCell(row.disk_space, row.disk_used_gb, row.disk_total_gb) : dash}</td>
+          <td>{isOnline ? ptpPairCell(row.ptp4l_offset_ns, row.phc2sys_offset_ns) : dash}</td>
+        </>}
+        <td className="cell--muted">{timeAgo(row.last_heartbeat)}</td>
+        <td>
+          <ModuleActionsMenu id={row.id} name={row.name} isOnline={isOnline}
+            scope={pi ? "camera" : "module"} />
+        </td>
+      </tr>
+    );
+  };
+
+  // The Pi a set of per-camera modules runs on: its health once, and the
+  // Pi-wide actions (sent to camera 0 while it's online).
+  const piRow = ({ key, members, primary, target }) => {
+    const online = members.filter(r => modules[r.id]?.online);
+    const anyOnline = online.length > 0;
+    const p = primary;
+    const connStatus = !anyOnline ? "offline"
+      : online.length < members.length ? "suspected" : (p.status ?? "online");
+    return (
+      <tr key={`pi-${key}`} className={`system-table__pi-row${anyOnline ? "" : " system-table__offline-row"}`}>
+        <td>
+          <span className="device-name">{key}</span>
+          <span className="cell--muted" style={{ marginLeft: 6 }}>
+            Pi · {members.length} cameras{anyOnline && online.length < members.length ? ` (${online.length} online)` : ""}
+          </span>
+        </td>
+        <td>{connectionCell(connStatus)}</td>
+        <td>{dash}</td>
+        <td className="cell--muted">{modules[p.id]?.ip ?? "-"}</td>
+        <td className="cell--muted">{modules[p.id]?.version ?? "-"}</td>
+        <td>{anyOnline ? cpuCell(p.cpu_usage) : dash}</td>
+        <td>{anyOnline ? tempCell(p.cpu_temp, p.throttled) : dash}</td>
+        <td>{anyOnline ? memoryCell(p.memory_usage, p.memory_total_gb) : dash}</td>
+        <td>{anyOnline ? diskCell(p.disk_space, p.disk_used_gb, p.disk_total_gb) : dash}</td>
+        <td>{anyOnline ? ptpPairCell(p.ptp4l_offset_ns, p.phc2sys_offset_ns) : dash}</td>
+        <td className="cell--muted">{timeAgo(Math.max(...members.map(r => r.last_heartbeat ?? 0)) || null)}</td>
+        <td>
+          <ModuleActionsMenu id={target.id} name={`${key} (Pi, ${members.length} cameras)`}
+            isOnline={modules[target.id]?.online ?? false} scope="pi" />
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <main className="system-page">
       <div className="system-header">
@@ -563,58 +691,13 @@ export default function System() {
                   No module health data yet - waiting for first heartbeat
                 </td>
               </tr>
-            ) : groupedModuleRows.map(({ group, rows }) => [
+            ) : groupedModuleRows.map(({ group, items }) => [
               <tr key={`group-${group}`} className="system-table__group-header">
                 <td colSpan={12}>{group}</td>
               </tr>,
-              ...rows.map((row) => {
-                const isOnline = modules[row.id]?.online ?? false;
-                const connStatus = isOnline ? (row.status ?? "online") : "offline";
-                const moduleStatus = modules[row.id]?.status ?? null;
-                return (
-                  <tr key={row.id} className={!isOnline ? "system-table__offline-row" : ""}>
-                    <td>
-                      <span className="device-name">{row.name}</span>
-                      {moduleKindLabel(modules[row.id]) && (
-                        <span className="cell--muted" style={{ marginLeft: 6 }}>{moduleKindLabel(modules[row.id])}</span>
-                      )}
-                      {isOnline && row.audio_clip_pct != null && row.audio_clip_pct >= 0.5 && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title="Audio is clipping on the loudest AudioMoth — lower the gain">
-                          CLIP {row.audio_clip_pct.toFixed(1)}%
-                        </span>
-                      )}
-                      {isOnline && row.frame_clip_pct != null && row.frame_clip_pct >= 5 && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title="Frame is over/under-exposed — check exposure and gain">
-                          EXPOSURE {row.frame_clip_pct.toFixed(0)}%
-                        </span>
-                      )}
-                      {isOnline && restartingBadge(row.supervised_threads)}
-                      {isOnline && row.hardware_fault && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title={row.hardware_fault}>
-                          NO HARDWARE
-                        </span>
-                      )}
-                      <span className="device-id">{row.id}</span>
-                    </td>
-                    <td>{connectionCell(connStatus)}</td>
-                    <td>{isOnline ? activityCell(moduleStatus) : <span className="cell--muted">-</span>}</td>
-                    <td className="cell--muted">{modules[row.id]?.ip ?? "-"}</td>
-                    <td className="cell--muted">{modules[row.id]?.version ?? "-"}</td>
-                    <td>{isOnline ? cpuCell(row.cpu_usage)    : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? tempCell(row.cpu_temp, row.throttled) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? memoryCell(row.memory_usage, row.memory_total_gb) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? diskCell(row.disk_space, row.disk_used_gb, row.disk_total_gb) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? ptpPairCell(row.ptp4l_offset_ns, row.phc2sys_offset_ns) : <span className="cell--muted">-</span>}</td>
-                    <td className="cell--muted">{timeAgo(row.last_heartbeat)}</td>
-                    <td>
-                      <ModuleActionsMenu id={row.id} name={row.name} isOnline={isOnline} />
-                    </td>
-                  </tr>
-                );
-              }),
+              ...items.flatMap((item) => item.kind === "module"
+                ? [moduleRow(item.row)]
+                : [piRow(item), ...item.members.map((row) => moduleRow(row, item))]),
             ])}
           </tbody>
         </table>

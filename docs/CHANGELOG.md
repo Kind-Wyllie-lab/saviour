@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **System page groups a dual_camera Pi's modules under one Pi row.** The
+  Pi row shows IP, version, CPU, temp, memory, disk and time sync once (from
+  camera 0 while online) and holds the Pi-wide actions (Update, Mend, Change
+  type, Restart all, Reboot, Shutdown), sent to camera 0; each camera's row
+  under it shows its connection, status, preview port and last seen, with
+  only "Restart this camera" (or Remove once offline). `ModuleActionsMenu`
+  takes `scope` (`module` / `pi` / `camera`); `utils/piInstances.js` is the
+  frontend twin of `facade.same_pi_cameras`. Checked in the mock's
+  dual-camera Pi; not yet viewed on the rig.
+
 - **Run mend on the controller from the System page** (controller Actions
   → Run mend): Socket.IO `run_controller_mend` starts `mend.sh` in its own
   `saviour-mend` systemd unit, as modules do (as a child of

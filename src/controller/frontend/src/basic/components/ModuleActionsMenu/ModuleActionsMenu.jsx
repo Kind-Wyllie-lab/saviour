@@ -16,7 +16,12 @@ const SCAN_TIMEOUT_MS = 75000;
  * row and each module's config card header, so both places drive the same
  * commands through the same UI instead of maintaining separate copies.
  */
-function ModuleActionsMenu({ id, name, isOnline }) {
+// scope: "module" (an ordinary module: every action), "pi" (a Pi running one
+// module per camera; Pi-wide actions, sent to camera 0, which handles them and
+// whose restart takes the other cameras along) or "camera" (one camera
+// process on such a Pi: restart just it, or remove it once offline).
+function ModuleActionsMenu({ id, name, isOnline, scope = "module" }) {
+  const piWide = scope !== "camera";
   const loggedIn = useIsLoggedIn();
   const [showActions, setShowActions] = useState(false);
   const [stagedMeta, setStagedMeta] = useState(null);
@@ -227,38 +232,44 @@ function ModuleActionsMenu({ id, name, isOnline }) {
             <p className="actions-modal__title">{name}</p>
             <div className="actions-modal__list">
               {isOnline ? (<>
-                {stagedMeta && (
+                {piWide && stagedMeta && (
                   <button type="button" className="actions-modal__item" onClick={handleUpdate}>
                     <span>Update</span>
                     <span className="actions-modal__hint">Deploy staged package {stagedMeta.version ?? ""} to this module only</span>
                   </button>
                 )}
-                <button type="button" className="actions-modal__item"
+                {piWide && <button type="button" className="actions-modal__item"
                   onClick={() => { setMendTarget(true); setShowActions(false); }}>
                   <span>Run mend</span>
                   <span className="actions-modal__hint">Repairs dependencies/config and regenerates the service file, then restarts - takes a few minutes</span>
-                </button>
-                <button type="button" className="actions-modal__item" onClick={openTypeChange}>
+                </button>}
+                {piWide && <button type="button" className="actions-modal__item" onClick={openTypeChange}>
                   <span>Change type</span>
                   <span className="actions-modal__hint">Reprovision this Pi as another module type (e.g. camera → RFID) - resets its settings</span>
-                </button>
+                </button>}
                 <button type="button" className="actions-modal__item"
                   onClick={() => { setRestartTarget(true); setShowActions(false); }}>
-                  <span>Restart service</span>
-                  <span className="actions-modal__hint">Restarts the SAVIOUR program - module does not reboot, reconnects automatically</span>
+                  <span>{scope === "camera" ? "Restart this camera" : "Restart service"}</span>
+                  <span className="actions-modal__hint">
+                    {scope === "pi" ? "Restarts the SAVIOUR program for every camera on this Pi - reconnects automatically"
+                      : scope === "camera" ? "Restarts only this camera's process - the Pi's other cameras keep running"
+                      : "Restarts the SAVIOUR program - module does not reboot, reconnects automatically"}
+                  </span>
                 </button>
-                <button type="button" className="actions-modal__item"
+                {piWide && <button type="button" className="actions-modal__item"
                   onClick={() => { setRebootTarget(true); setShowActions(false); }}>
                   <span>Reboot</span>
-                  <span className="actions-modal__hint">Reboots the module - reconnects automatically</span>
-                </button>
-                <div className="actions-modal__divider" />
-                <button type="button" className="actions-modal__item actions-modal__item--danger"
+                  <span className="actions-modal__hint">Reboots the {scope === "pi" ? "Pi (every camera on it)" : "module"} - reconnects automatically</span>
+                </button>}
+                {piWide && <div className="actions-modal__divider" />}
+                {piWide && <button type="button" className="actions-modal__item actions-modal__item--danger"
                   onClick={() => { setShutdownTarget(true); setShowActions(false); }}>
                   <span>Shutdown</span>
-                  <span className="actions-modal__hint">Powers off - reconnects when switched back on</span>
-                </button>
-              </>) : (
+                  <span className="actions-modal__hint">Powers off{scope === "pi" ? " the Pi (every camera on it)" : ""} - reconnects when switched back on</span>
+                </button>}
+              </>) : scope === "pi" ? (
+                <p className="actions-modal__hint">Every camera on this Pi is offline. Remove each from its own row.</p>
+              ) : (
                 <button type="button" className="actions-modal__item actions-modal__item--danger"
                   onClick={() => { setRemoveTarget(true); setShowActions(false); }}>
                   <span>Remove</span>

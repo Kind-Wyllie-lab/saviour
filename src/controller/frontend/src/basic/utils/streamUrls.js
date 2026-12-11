@@ -10,6 +10,8 @@
 // `key` (a reconnect nonce) is appended as ?t= only when given, so callers
 // that want a stable URL across re-renders keep one.
 
+import { piInstance } from "./piInstances";
+
 const MOCK = import.meta.env.VITE_MOCK === "1";
 
 const host = (m) => (typeof m === "string" ? m : m?.ip);
@@ -17,11 +19,9 @@ const host = (m) => (typeof m === "string" ? m : m?.ip);
 // A dual_camera Pi runs one module per camera ("dual_camera_<mac4>c<N>"),
 // camera N serving its preview on 8080 + N (camera_base.stream_port); every
 // other camera serves on 8080. Takes a module object, or an id string.
-const DUAL_CAMERA_ID = /^dual_camera_[0-9a-f]{4}c(\d)$/i;
 export function cameraPort(moduleOrId) {
   const id = typeof moduleOrId === "string" ? moduleOrId : moduleOrId?.id;
-  const m = id ? DUAL_CAMERA_ID.exec(id) : null;
-  return 8080 + (m ? Number(m[1]) : 0);
+  return 8080 + (piInstance(id)?.index ?? 0);
 }
 const label = (m) =>
   typeof m === "string" ? m : (m?.name || m?.id || "camera");

@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Live FrameSync check no longer calls a slow steady drift "locked
+  again".** After a drift warning, `framesync_live` treated the client as
+  relocked once its last 3 offsets sat within 100 us; at 30 s heartbeats a
+  client sliding at ~1.4 us/s moves only ~84 us across them, so the dual
+  camera rig's client was reported "recovered ... locked again" 30 s after
+  its drift warning while it kept sliding (`dualcamstall15m-105620Z`). The
+  hold must now also cover `framesync_live_stable_secs` (default 120 s);
+  history keeps 64 heartbeats. Test: `test_steady_slow_drift_is_not_called_relocked`
+  (the old code relocks on it).
+
 - **Update modal shows each module's progress.** Modules update in
   parallel (every module downloads the ~126 MB package from the controller
   at once), but reported only once, after installing, so the modal said

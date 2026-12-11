@@ -2458,7 +2458,7 @@ class CameraBase(Module):
         try:
             now = time.monotonic()
             interval = self._stream_interval_s
-            idle = bool(self._PREVIEW_IDLE_FPS) and self.monitor_stream.client_count() == 0
+            idle = bool(self._PREVIEW_IDLE_FPS) and self.monitor_stream.client_count == 0
             if idle:
                 interval = max(interval, 1.0 / self._PREVIEW_IDLE_FPS)
             if now - self._last_stream_encode_time < interval:

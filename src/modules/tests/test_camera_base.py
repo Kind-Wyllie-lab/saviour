@@ -1415,8 +1415,14 @@ class TestPreviewIdleThrottle:
     (snapshots stay fresh) instead of every frame."""
 
     def _cam(self, clients, idle_fps=1.0):
-        stream = MagicMock()
-        stream.client_count.return_value = clients
+        # The real server class: client_count is a property (calling it, as a
+        # MagicMock allowed, broke every preview on the rig, 2026-12-11).
+        import threading
+
+        from src.modules.mjpeg_stream import MJPEGStreamServer
+        stream = MJPEGStreamServer.__new__(MJPEGStreamServer)
+        stream._clients_lock = threading.Lock()
+        stream._clients = {i: threading.Event() for i in range(clients)}
         cam = _make_camera(is_streaming=True, monitor_stream=stream,
                            _stream_interval_s=0.0, _last_stream_encode_time=0.0,
                            _PREVIEW_IDLE_FPS=idle_fps)

@@ -5,6 +5,8 @@ Status: proposed 2026-12-11, nothing built. This is phase 3 of
 cases we have, APA shocking and the Loom stimulus. It replaces their one-off
 trigger code with one model instead of adding a third.
 
+Part of the new rig kit (`plans/new-rig-kit.md`).
+
 ## The idea
 
 Modules already advertise (or will, via the capability manifest) the

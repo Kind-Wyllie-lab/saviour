@@ -3,6 +3,8 @@
 Status: proposed 2026-12-11, nothing built. Pairs with
 `plans/event-triggers.md` (v0.13); best done after it.
 
+Part of the new rig kit (`plans/new-rig-kit.md`).
+
 ## Today
 
 - Five frontend variants (basic / apa / loom / habitat / acoustic_startle)

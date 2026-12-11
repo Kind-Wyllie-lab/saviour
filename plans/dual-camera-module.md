@@ -26,19 +26,23 @@ cameras on one Pi 5"; what was built: `docs/CHANGELOG.md` 2026-12-10.
 
 ## Still to do
 
-- Framesync resolved 2026-12-11 (see HARDWARE_NOTES): the same-Pi drift was
-  libcamera's role-switch socket bug, fixed by restarting on a role change;
-  fresh same-Pi lock -37 us over 10 min. Left: c1 shows a rare 100-270 ms
-  capture stall (one per session, 3 sessions), cause not found.
+Done on the rig (2026-12-11): provisioned `dual_camera_2904`, both cameras
+register, record, export and update from the controller; framesync with a
+local server + client (-37 us over 10 min, after the libcamera role-switch
+fix) and with both cameras as clients of another Pi (-192 us, agree to a few
+us); System page groups the two under one Pi row (collapsible), Pi-wide vs
+camera actions; over-cap frame rates clamped (not refused) from card, REST
+and the view editor.
 
-- Step 0.2 / 3: framesync, two clients on one Pi, and local server + client.
-  Until tested, don't run a rig with two dual-camera Pis with sync on.
-- Step 4 rest: group the two cameras by Pi on cards ("camera 1 of 2"), and
-  warn that reboot / update affect both. Quick setup previews.
+Open:
+- Accept tests below (24 h at the cap, kill camera 1, compose/NWB).
+- Camera 1 shows a rare 100-270 ms capture stall (one per session, 3
+  sessions); camera 0 none. Cause not found.
+- Cards: "camera 1 of 2 on <Pi>" on the Settings card, and reboot / update
+  confirmations naming both cameras; Quick setup previews; rig profiles
+  counting a dual_camera Pi as two cameras (check).
 - `saviour-status` shows only camera 0's waiting recordings.
 - 1536x864 above 60 fps untested (cap stays 60 until it is).
-- First on-hardware run: provision a Pi as `dual_camera`, check both register,
-  record, export, restart camera 1 alone, update from the controller.
 
 ## Goal
 
@@ -218,6 +222,7 @@ per-camera inference rate.
   framesync p95 within the single-camera figure, no throttling.
 - Kill camera 1's process mid-session: camera 0 keeps recording; camera 1
   restarts and the controller records the gap.
-- Config over the cap is refused from the UI and the REST API.
+- Config over the cap is clamped to it from the UI and the REST API
+  (decided 2026-12-11; checked: 60 fps at 1080p -> 43).
 - Compose and NWB export of a session with a dual-camera Pi and a
   single-camera Pi.

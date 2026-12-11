@@ -253,6 +253,8 @@ class CameraBase(Module):
         # Restart-class config keys received while recording, applied once it
         # stops (see configure_module_special / on_recording_stopped).
         self._deferred_restart_keys: set = set()
+        # libcamera FrameSync roles (server/client) this process has run.
+        self._sync_roles_used: set[str] = set()
         self._crop_editing = False
         self._crop_editing_timer: threading.Timer | None = None
         self.is_streaming = False
@@ -851,6 +853,29 @@ class CameraBase(Module):
         logging.shutdown()
         os._exit(1)
 
+    def _sync_role_switch_needs_restart(self) -> bool:
+        """True when the FrameSync role about to be applied differs from one
+        this process already ran. libcamera (0.7.1 and 0.8.0) keeps the sync
+        socket it opened for the first role: a client switched to server
+        logs "Send packet" but nothing reaches its clients (rig 2026-12-11,
+        twice), so a role change needs a fresh process. Never mid-recording
+        (restart keys are deferred to the stop anyway)."""
+        role = self.config.get("camera.sync_mode", "none")
+        if role not in ("server", "client") or self._recording_active():
+            return False
+        return bool(getattr(self, "_sync_roles_used", set()) - {role})
+
+    def _restart_service_for_sync_role(self) -> None:
+        """Exit for a systemd restart (~13 s); the new role is already saved,
+        so the module comes back with it."""
+        self.logger.warning(
+            f"FrameSync role changed {sorted(self._sync_roles_used)} -> "
+            f"{self.config.get('camera.sync_mode')}: restarting the service "
+            "(libcamera keeps the old role's socket, so a switched server "
+            "would send nothing)")
+        logging.shutdown()
+        os._exit(1)
+
     @staticmethod
     def _split_orientation(hflip: bool, vflip: bool, rotation: int) -> tuple[bool, bool, int]:
         """(ISP hflip, ISP vflip, software rotation) for the configured flips
@@ -880,6 +905,10 @@ class CameraBase(Module):
         """Configure the camera with current settings — shared by every camera variant."""
         try:
             self.logger.info("Configure camera called")
+
+            if self._sync_role_switch_needs_restart():
+                self._restart_service_for_sync_role()
+                return
 
             if self.picam2.started:
                 if self._camera_wedged() and not self._recording_active():
@@ -978,6 +1007,7 @@ class CameraBase(Module):
                     if sync_mode_str == "server"
                     else lc.rpi.SyncModeEnum.Client
                 )
+                self._sync_roles_used = getattr(self, "_sync_roles_used", set()) | {sync_mode_str}
                 self.logger.info(f"Camera sync mode: {sync_mode_str}")
                 if self.config.get("camera.sync_lock_exposure", False):
                     controls["AeEnable"] = False

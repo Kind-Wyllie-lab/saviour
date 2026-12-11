@@ -1241,6 +1241,43 @@ class TestWedgedCameraGuard:
         assert cam._camera_started_mono == 42.0
 
 
+
+class TestSyncRoleSwitch:
+    """libcamera keeps the sync socket of the first role it ran: a switched
+    server sends nothing, so a server<->client change restarts the process."""
+
+    def _cam(self, used, role, recording=False):
+        cam = _make_camera(
+            picam2=MagicMock(started=True),
+            recording=MagicMock(is_recording=recording),
+            monitor_stream=MagicMock(),
+            config=MagicMock(get=lambda k, d=None: role if k == "camera.sync_mode" else d),
+            _sync_roles_used=set(used),
+        )
+        cam.monitor_stream.clear_frame.side_effect = RuntimeError("past stop")
+        cam._restart_service_for_sync_role = MagicMock()
+        cam._camera_wedged = MagicMock(return_value=False)
+        return cam
+
+    @pytest.mark.parametrize("used, role, restarts", [
+        ((), "server", False),             # first role of this process
+        (("client",), "client", False),    # same role again
+        (("client",), "server", True),     # client -> server: broken in place
+        (("server",), "client", True),
+        (("server",), "none", False),      # sync off needs no socket
+    ])
+    def test_role_change(self, used, role, restarts):
+        cam = self._cam(used, role)
+        cam._configure_camera()
+        assert cam._restart_service_for_sync_role.called is restarts
+        assert cam.picam2.stop.called is (not restarts)
+
+    def test_never_mid_recording(self):
+        cam = self._cam(("client",), "server", recording=True)
+        cam._configure_camera()
+        cam._restart_service_for_sync_role.assert_not_called()
+
+
 class TestSplitOrientation:
     """180° is done in the ISP as hflip+vflip (free) instead of np.rot90 on
     the capture thread; 90°/270° need a transpose and stay in software."""

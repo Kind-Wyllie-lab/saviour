@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **FrameSync role change restarts the camera process.** libcamera (0.7.1 and
+  0.8.0) keeps the sync socket it opened for a camera's first role: a client
+  re-elected as server in place logs "Send packet" every second but nothing
+  reaches its clients (seen twice on the rig with `RPiSync:DEBUG`: the Hailo
+  camera, then dual camera 0; a fresh process sends at once). `_configure_camera`
+  now exits for a systemd restart (~13 s) when the new `sync_mode` differs from
+  a server/client role the process already ran; never mid-recording. Tests in
+  `test_camera_base.py::TestSyncRoleSwitch`.
+
 - **libcamera log levels per camera** (debugging): `camera.libcamera_log_levels`
   (e.g. `RPiSync:DEBUG`) PATCHed into a camera's config sets
   `LIBCAMERA_LOG_LEVELS` before libcamera loads, at the next service start

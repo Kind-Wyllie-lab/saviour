@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Monochrome is done by the ISP.** `camera.monochrome` converted every
+  frame to grey in Python (two full-frame `cvtColor`s on the recorded frame,
+  ~8 ms at 2304x1296, plus the preview). On the dual-camera Pi that was the
+  whole difference between camera 0 (monochrome, 25 fps, callback 10.5 ms a
+  frame) and camera 1 (29.5 fps, 2.5 ms). It now sets libcamera's
+  `Saturation` to 0 (at start and live), free for every stream; the software
+  path stays only for a camera without that control. The "Recording alive"
+  line now also gives the callbacks' time a frame and the camera thread's
+  CPU, which is how this was found.
+
 - **The controller's gateway goes to Raspberry Pis only.** With
   `GATEWAY_MODE=controller` dnsmasq gave every DHCP client on the rig
   network 10.0.0.1 as router, so a laptop plugged into the rig sent all its

@@ -947,6 +947,7 @@ class CameraBase(Module):
                 "AeEnable": ae_enabled,
             }
             live_controls.update(self._ae_tuning_controls())
+            live_controls.update(self._saturation_controls())
             if not ae_enabled:
                 live_controls["AnalogueGain"] = self.config.get("camera.gain", 1)
                 live_controls["ExposureTime"] = exposure_time
@@ -986,7 +987,12 @@ class CameraBase(Module):
         Called once at startup and again whenever relevant config keys change,
         so the pre_callback never pays the dict-traversal cost per frame.
         """
-        self._cb_monochrome        = self.config.get("camera.monochrome") is True
+        # Monochrome is done by the ISP (Saturation 0) where the camera has
+        # that control; only otherwise in software on every frame, which cost
+        # ~8 ms a 2304x1296 frame (two full-frame colour conversions) and
+        # dropped a dual_camera Pi's camera to 25 fps (2026-12-11).
+        self._cb_monochrome        = (self.config.get("camera.monochrome") is True
+                                      and not self._isp_saturation_supported())
         self._cb_overlay_timestamp = self.config.get("camera.overlay_timestamp", True)
         self._cb_flip_code = None
         self._cb_rotation = getattr(self, "_rotation", 0)
@@ -1199,6 +1205,7 @@ class CameraBase(Module):
                 "AeEnable": ae_enabled,
             }
             controls.update(self._ae_tuning_controls())
+            controls.update(self._saturation_controls())
             if not ae_enabled:
                 controls["AnalogueGain"] = self.config.get("camera.gain")
                 controls["ExposureTime"] = exposure_time
@@ -1240,7 +1247,10 @@ class CameraBase(Module):
                 controls["ScalerCrop"] = scaler_crop
 
             if self.config.get("camera.monochrome") is True:
-                self.logger.info("Camera configured for grayscale - applying grayscale conversion in pre-callback.")
+                self.logger.info(
+                    "Camera configured for grayscale - "
+                    + ("in the ISP (Saturation 0)" if self._isp_saturation_supported()
+                       else "converting every frame in software (no Saturation control)"))
 
             # Apply hflip/vflip via hardware Transform so the ISP handles it at
             # zero Python CPU cost — no cv2.flip() on every frame.
@@ -2047,6 +2057,19 @@ class CameraBase(Module):
         if prev is not None and elapsed > 0:
             text += f", camera thread {100 * (cpu - prev) / elapsed:.0f}% of a core"
         return text
+
+    def _isp_saturation_supported(self) -> bool:
+        picam2 = getattr(self, "picam2", None)
+        try:
+            return picam2 is not None and "Saturation" in picam2.camera_controls
+        except Exception:  # noqa: BLE001 -- no camera yet: software fallback
+            return False
+
+    def _saturation_controls(self) -> dict:
+        """{"Saturation": 0.0 | 1.0} for monochrome on/off, if the ISP has it."""
+        if not self._isp_saturation_supported():
+            return {}
+        return {"Saturation": 0.0 if self.config.get("camera.monochrome") is True else 1.0}
 
     def _frame_precallback(self, req) -> None:
         try:

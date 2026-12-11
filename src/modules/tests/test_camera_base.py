@@ -1473,3 +1473,29 @@ class TestCallbackCost:
             cam._timed_post_callback("req")
         cam._frame_precallback.assert_called_once_with("req")
         assert cam._cb_pre_s > 0 and cam._cb_post_s > 0
+
+
+class TestMonochromeInIsp:
+    """Monochrome = ISP Saturation 0 where the camera has the control; the
+    per-frame software conversion only as a fallback."""
+
+    def _cam(self, mono, controls=("Saturation",)):
+        cam = _make_camera(picam2=MagicMock(camera_controls={c: (0, 32, 1) for c in controls}))
+        cam.config = MagicMock()
+        cam.config.get.side_effect = lambda k, d=None: {"camera.monochrome": mono}.get(k, d)
+        return cam
+
+    def test_saturation_zero_when_monochrome(self):
+        assert self._cam(True)._saturation_controls() == {"Saturation": 0.0}
+        assert self._cam(False)._saturation_controls() == {"Saturation": 1.0}
+
+    def test_no_software_conversion_when_isp_does_it(self):
+        cam = self._cam(True)
+        cam._cache_frame_config()
+        assert cam._cb_monochrome is False
+
+    def test_software_fallback_without_the_control(self):
+        cam = self._cam(True, controls=())
+        assert cam._saturation_controls() == {}
+        cam._cache_frame_config()
+        assert cam._cb_monochrome is True

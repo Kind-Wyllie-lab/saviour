@@ -47,8 +47,21 @@ resolution and the preset list go.
   unsaved; put back on close or after 90 s).
 - `set_camera_crop` kept for scripts: maps onto `set_camera_view`.
 
+## Checked on the rig (2026-12-11)
+
+- Migration: both `dual_camera_2904` cameras (CM3, mode 1, 1920x1080) became
+  full view at 83.33 %; `hailo_camera_0fcc` (IMX477 mode 2, 1920x1080) its
+  centred 16:9 band as an explicit crop at 94.67 %. Sizes unchanged, and
+  before/after snapshots identical (no shift).
+- `set_camera_view` on the Hailo camera: full view at 50 % (4:3, 1024x766
+  after the rounding fix), then back to the band at 1920x1080.
+- Mode preview: mode 1 shown at its own aspect while editing, mode 2 back on
+  close, nothing saved.
+
 ## Not yet
 
-- Checked on the rig: a CM3 and an HQ camera, a framesync client, the
-  dual_camera caps, a migrated APA (1:1) and Loom config.
+- The editor used in a browser on the rig (drag, typed size, align, a mode
+  switch, save) rather than in the mock.
+- A framesync client (mode/fps pinned) and the dual_camera caps refusing a save.
+- A migrated APA (1:1) and Loom config.
 - Presets as shortcuts (e.g. "16:9 full width, 30 fps"), if wanted.

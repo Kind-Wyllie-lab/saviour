@@ -1446,5 +1446,7 @@ class TestPreviewIdleThrottle:
         assert self._frames(self._cam(clients=0, idle_fps=None), 90) == 90
 
     def test_hailo_opts_out(self):
-        from src.modules.variants.hailo_camera.hailo_camera_module import HailoCameraModule
+        from src.modules.variants.hailo_camera.hailo_camera_module import (
+            HailoCameraModule,
+        )
         assert HailoCameraModule._PREVIEW_IDLE_FPS is None

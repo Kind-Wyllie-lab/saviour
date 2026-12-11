@@ -139,6 +139,66 @@ Validated with the rest of the protocol (`src/shared/session_protocol.py`
 and its JS twin): modules bound to the session, trigger and action exist in
 the manifest, span actions only from state rules, parameters in range.
 
+## Triggered recording (e.g. beam break → high-speed camera clip)
+
+"When the TTL module reads a beam break, the high-speed camera records X
+seconds." This is the case where routing latency matters most, and it
+touches the v1.0 "no silent data loss" bar, so it gets its own design.
+
+**Don't start the camera on the trigger; cut a clip from a buffer.**
+Starting a camera's recording from idle takes far longer than the event
+(configure, encoder start: hundreds of ms), and a routed rule adds ms to tens
+of ms on top. Instead, while the session runs the camera is **armed**: it
+captures and encodes continuously into a ring buffer (picamera2
+`CircularOutput`, as `habitat_camera`'s motion clips already do with
+`habitat_motion.pre_roll_secs`). The action is
+`camera.record_clip(pre_s, post_s)`; the camera writes the buffered `pre_s`
+plus the next `post_s` to a clip file. Consequences:
+
+- **Anchor the clip on the trigger's own timestamp, not on arrival.** The
+  TTL edge carries its PTP time; the clip covers `[t_edge - pre_s,
+  t_edge + post_s]` on the camera's PTP-stamped frames. Routing latency then
+  doesn't move the clip at all, it only has to be shorter than the buffer.
+  A trigger that arrives after its `pre_s` has left the buffer is logged as
+  late, with the frames it lost, and still records what it can.
+- **Buffer memory is the limit for high speed.** An encoded ring buffer is
+  cheap (a few MB/s at H.264 rates); raw frames are not (a 1440x1080 mono
+  camera at 200 fps is ~300 MB/s). The camera advertises `max_pre_s` in its
+  manifest from its mode and encoder, and validation refuses a rule asking
+  for more. Cameras without a hardware encoder at that rate (Basler at
+  high fps) need their own buffering; that's per camera type, behind the
+  same action.
+- **Overlapping triggers extend the clip** rather than starting a second
+  file (a rat breaking the beam repeatedly gives one clip covering all of
+  it), up to `max_clip_s`, after which a new clip starts. Each trigger's
+  time is still logged, so the analysis knows which events the clip holds.
+- **Clips belong to the session they were triggered in**, including one
+  still recording when the session stops (it finishes and exports with that
+  session). Today a habitat clip mid-trigger at session start exports with
+  the *next* session; fix that once, in the shared clip code.
+
+**Liveness changes meaning.** An armed camera isn't recording a session file,
+so "not recording" can't be the fault signal (session-protocol phase 4,
+recording spans). For a triggered camera the checks are: the buffer is
+filling (frames arriving at the set fps), and every trigger produced a clip
+(trigger time in, clip file out, within `post_s` + a margin). A trigger with
+no clip is a recorded fault, like a gap, never silent.
+
+**Storage caps.** A noisy beam can fire all night. The rule's `max_count` /
+`max_per_min` apply, plus a per-session clip storage cap on the camera
+(refused triggers are logged, not dropped silently).
+
+**When latency must be near zero: wire it.** A camera with a hardware
+trigger input (Basler; a GPIO-triggered sensor) can take the beam signal
+directly or through a TTL output, and the rule then only marks and names
+the clip. The rule editor offers this when both ends support it; not in the
+first cut.
+
+**Phase placement**: needs routed rules (phase 2) and recording spans
+(`session-protocol.md` phase 4). Build after the APA migration, with
+`habitat_camera`'s motion clips moved onto the same clip code as the first
+user, so there's one buffered-clip implementation for every camera type.
+
 ## Logging
 
 Every rule decision (fired, suppressed by refractory/cap/disarmed/dry run,
@@ -163,9 +223,12 @@ for one release). The session timeline draws rule rows from it.
 4. **Editor**: rules on the Protocols page beside timed steps, menus from the
    manifest, local/routed and expected latency shown, enabled spans on the
    Gantt preview; `dev:mock` with a simulated tracked rat.
-5. **Block transitions** (`next_block` / `go_to_block`, blocks ending on
+5. **Triggered recording**: `record_clip(pre_s, post_s)` on cameras (one
+   buffered-clip implementation, habitat motion clips moved onto it),
+   `ttl.edge` as the first event trigger, liveness for armed cameras.
+6. **Block transitions** (`next_block` / `go_to_block`, blocks ending on
    time or count), role-based targets, module author's guide and template.
-6. Later: `ttl.edge` and `rfid.read` triggers, habitat motion → `record_clip`
+7. Later: `rfid.read` triggers, habitat motion → `record_clip`
    (waits on recording spans, session-protocol phase 4).
 
 ## Open questions

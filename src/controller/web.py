@@ -3314,6 +3314,16 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             except Exception:
                 pass
             controller_url = f"http://{controller_ip}:5000"
+            # Every module restarts on an update: never mid-session.
+            st = self.facade.get_system_state()
+            if st.get("sessions_active") or st.get("recording"):
+                self.logger.warning("Module update refused: a session is recording")
+                self.socketio.emit("deploy_update_status", {
+                    "stage": "modules_refused",
+                    "message": "A session is recording, so the modules weren't "
+                               "updated (they would restart mid-session). Deploy "
+                               "to modules after it stops."})
+                return 0
             modules = list(self.facade.get_modules().keys())
             # Every module restarts: don't flag them as missing meanwhile.
             self.facade.restart_rig_grace()

@@ -365,6 +365,10 @@ export default function System() {
       setDeviceStatuses(prev => (prev[id] === undefined ? { ...prev, [id]: "updating" } : prev));
     };
     const onDeployStatus = (data) => {
+      if (data.stage === "modules_refused") {
+        window.alert(data.message ?? "Modules not updated: a session is recording.");
+        return;
+      }
       if (data.stage === "modules_notified") {
         // The update modal's "Deploy to modules" targets modules only — the
         // controller is updated by its own step ("Update controller"), so it

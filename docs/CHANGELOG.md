@@ -13,6 +13,17 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **No module updates mid-session.** A deploy sent from the web UI 10 s
+  before a session start (`syncdrift10m-111540Z`) was still downloading when
+  recording began; each module then installed it and restarted 12 s into
+  the session (the controller re-armed them ~50 s later). Now
+  `update_saviour` refuses while recording, and abandons a download if a
+  recording started meanwhile (nothing installed, no restart); the web UI's
+  module deploy is refused while a session is active (`modules_refused`,
+  shown as an alert), and `POST /system/update` with `deploy_modules`
+  returns `409 session_active`. Tests in `test_update_progress.py`,
+  `test_rest_api.py`.
+
 - **Live FrameSync check no longer calls a slow steady drift "locked
   again".** After a drift warning, `framesync_live` treated the client as
   relocked once its last 3 offsets sat within 100 us; at 30 s heartbeats a

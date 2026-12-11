@@ -774,12 +774,23 @@ def create_api_blueprint(web) -> Blueprint:
 
         `202` when `apply_controller` (a restart is imminent -- this
         connection drops mid-response); `200` otherwise. `409` if there is no
-        usable git checkout; `500` on a git error."""
+        usable git checkout, or (`session_active`) if `deploy_modules` is
+        set while a session is active or anything records; `500` on a git
+        error."""
         from src.controller import system_update as su
 
         data = request.get_json(silent=True) or {}
         apply_controller = data.get("apply_controller", True)
         deploy_modules = bool(data.get("deploy_modules", False))
+
+        if deploy_modules:
+            # Every module restarts on an update: never mid-session.
+            st = web.facade.get_system_state()
+            if st.get("sessions_active") or st.get("recording"):
+                return _error(
+                    "session_active",
+                    "A session is recording: modules would restart mid-session. "
+                    "Stop it first, or deploy with deploy_modules false.", 409)
 
         info = su.git_checkout_info()
         if not info.get("available"):

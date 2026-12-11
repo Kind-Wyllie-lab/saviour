@@ -402,7 +402,16 @@ class Module(ABC):
 
         The controller serves the package at GET /update/package.  After rsync
         the service restarts itself so the ZMQ command thread returns first.
+
+        Refused while recording, and abandoned (nothing installed, no restart)
+        if a recording starts during the download: an update sent just before
+        a session start was applied 12 s into it and restarted both cameras
+        of a dual_camera Pi (2026-12-11).
         """
+        if self._recording_active():
+            return {"result": "error",
+                    "output": "Recording -- not updating mid-session. Update after "
+                              "the session stops."}
         import shutil
         import threading
         import urllib.request
@@ -469,6 +478,10 @@ class Module(ABC):
                 if not zipfile.is_zipfile(tmp_zip):
                     raise ValueError("Downloaded file is not a valid ZIP archive")
 
+                if self._recording_active():
+                    raise RuntimeError(
+                        "A recording started during the download -- update "
+                        "abandoned, nothing installed. Update after the session.")
                 _progress("unpacking")
                 extract_dir = "/tmp/saviour_update_extract"
                 shutil.rmtree(extract_dir, ignore_errors=True)

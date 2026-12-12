@@ -71,7 +71,7 @@ soon as it's reachable: `data_integrity.py` (H2-H4 in part),
 | ID | Status | Notes |
 |---|---|---|
 | S1 CI and coverage | done | `docs/validation/S1.md`: CI green; 71% overall (sync 80, controller 69, storage 66, capture 60). |
-| S2 HIL tests | todo | inventory of hardware-checked functions from CHANGELOG/plans "not yet on hardware". |
+| S2 HIL tests | done | `docs/validation/S2.md`: per-function hardware status; paper-critical gaps: T1/T5 independent timing, TTL input accuracy, RFID path, 24 h PTP-health fix. |
 | S3 Licence audit | done (two to resolve) | `docs/validation/S3.md`: code deps pass (2 weak copyleft as libraries); Ultralytics-trained YOLO weights (AGPL) and `dog_bark.wav` (unknown source) need a decision. |
 | S4 Docs match code | partial | `docs/validation/S4.md`: REST doc complete; OpenAPI spec was 3 routes behind (fixed + test). Quick-start vs install still to do (with R3). |
 | S5 Reproducible release | todo | needs an image build; agent can at least check out a tag in a clean venv and run the suite. |

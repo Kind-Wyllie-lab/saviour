@@ -54,7 +54,7 @@ soon as it's reachable: `data_integrity.py` (H2-H4 in part),
 | D1 Files decode | ready | `data_integrity.py` (ffprobe/ffmpeg decode, frames vs `encoded_frames`, audio vs sidecar span, SHA-256 recorded; no reference hashes until file hashing ships). |
 | D2 Timestamps | ready | same script: monotonic, duplicates, gaps vs `dropped_before`; event CSV order. |
 | D3 Session metadata | ready | same script. Likely gap: software version and module list aren't in `session_metadata.json` (version only in health CSVs). |
-| D4 NWB export | todo | `tools/export_nwb.py` + `nwb_inspect` on sample sessions; round-trip read with pynwb. |
+| D4 NWB export | done | `docs/validation/D4.md`: two bugs found and fixed (timestamps up to 1 s late in absolute time; sound events not exported); then 0 critical, all streams round-trip. APA/Loom/ephys sessions not on this controller. |
 
 ## Robustness and operations
 

@@ -78,10 +78,13 @@ def read_metadata(session_dir: str) -> dict:
 
 
 def classify_csv(path: str) -> str | None:
-    """``ttl`` / ``apa_shocks`` from a CSV's header, else None."""
+    """``ttl`` / ``apa_shocks`` / ``sound_events`` from a CSV's header (after
+    any leading ``#`` comment lines), else None."""
     try:
         with open(path, newline="") as f:
             header = f.readline()
+            while header.startswith("#"):
+                header = f.readline()
     except OSError:
         return None
     cols = [c.strip().lower() for c in header.split(",")]
@@ -89,6 +92,8 @@ def classify_csv(path: str) -> str | None:
         return "ttl"
     if cols[:2] == ["timestamp_nanoseconds", "event"]:
         return "apa_shocks"
+    if cols[:2] == ["timestamp (ns)", "sound played"]:
+        return "sound_events"
     return None
 
 
@@ -112,9 +117,10 @@ def _event_csvs(day: str) -> list[tuple[str, str, str]]:
 
 
 def _count_rows(path: str) -> int:
+    """Data rows in a CSV: lines less the header and any ``#`` comments."""
     try:
         with open(path, "rb") as f:
-            return max(0, sum(1 for _ in f) - 1)
+            return max(0, sum(1 for ln in f if not ln.startswith(b"#")) - 1)
     except OSError:
         return 0
 
@@ -294,6 +300,32 @@ def read_shock_csv(path: str) -> dict:
     return {"t": t, "event": ev, "rpm": rpm}
 
 
+def read_sound_csv(path: str) -> dict:
+    """A sound module's ``_sound_events`` CSV: when each sound started (ns,
+    PTP clock), the file, volume factor, duration, output and source (e.g.
+    ``protocol step=0.0.1 play late_ms=0.000``)."""
+    out: dict[str, list] = {"t": [], "file": [], "volume": [], "duration_s": [],
+                            "output": [], "source": []}
+    with open(path, newline="") as f:
+        rows = [ln for ln in f if not ln.startswith("#")]
+    reader = csv.reader(rows, skipinitialspace=True)
+    next(reader, None)
+    for row in reader:
+        if len(row) < 2:
+            continue
+        try:
+            t = int(float(row[0]))
+        except ValueError:
+            continue
+        out["t"].append(t)
+        out["file"].append(row[1].strip())
+        out["volume"].append(_float(row[2]) if len(row) > 2 else float("nan"))
+        out["duration_s"].append(_float(row[3]) if len(row) > 3 else float("nan"))
+        out["output"].append(row[4].strip() if len(row) > 4 else "")
+        out["source"].append(",".join(row[5:]).strip() if len(row) > 5 else "")
+    return out
+
+
 def read_markers(path: str) -> dict:
     t: list[int] = []
     labels: list[str] = []
@@ -369,6 +401,7 @@ def convert(session_dir: str, output: str, opts: dict, progress: Progress) -> di
     audios = []           # (AudioStream, SidecarFit, info)
     ttl_files = []        # (module, path)
     shock_files = []
+    sound_files = []
     for day in days:
         if inc.get("video") or inc.get("tracking"):
             try:
@@ -395,12 +428,15 @@ def convert(session_dir: str, output: str, opts: dict, progress: Progress) -> di
                 ttl_files.append((module, path))
             elif kind == "apa_shocks" and inc.get("events"):
                 shock_files.append((module, path))
+            elif kind == "sound_events" and inc.get("events"):
+                sound_files.append((module, path))
 
     cam_data = []
     for module, seg, skip in cameras:
         cam_data.append((module, seg, skip, read_camera_csv(seg.csv_path, skip)))
     ttl_data = [(m, p, read_ttl_csv(p)) for m, p in ttl_files]
     shock_data = [(m, p, read_shock_csv(p)) for m, p in shock_files]
+    sound_data = [(m, p, read_sound_csv(p)) for m, p in sound_files]
     markers_path = os.path.join(session_dir, "markers.csv")
     markers = read_markers(markers_path) if inc.get("markers") and os.path.isfile(markers_path) else None
 
@@ -412,7 +448,11 @@ def convert(session_dir: str, output: str, opts: dict, progress: Progress) -> di
             raise ValueError("No session start time and no timestamped data to infer one")
         start_dt = datetime.fromtimestamp(min(firsts) / 1e9, UTC).replace(microsecond=0)
         progress.warn("No session start on record; using the first data timestamp")
-    t0 = int(start_dt.timestamp()) * 1_000_000_000
+    # Exactly session_start_time in ns, fraction of a second included:
+    # readers add every timestamp to session_start_time, so truncating it
+    # (as this once did) put all data up to 1 s late in absolute time.
+    t0 = (int(start_dt.replace(microsecond=0).timestamp()) * 1_000_000_000
+          + start_dt.microsecond * 1000)
 
     def rel(ns_list) -> np.ndarray:
         return (np.asarray(ns_list, dtype=np.int64) - t0) / 1e9
@@ -574,6 +614,21 @@ def convert(session_dir: str, output: str, opts: dict, progress: Progress) -> di
                 "SHOCK_STOP_DELIVERY) with the arena rotation speed at each event",
                 rel(d["t"]), {"annotation": ("event", d["event"]),
                               "rotation_speed_rpm": ("arena rotation speed (rpm)", d["rpm"])})
+        summary["events"] += 1
+
+    for module, _path, d in sound_data:
+        if not d["t"]:
+            continue
+        device(module, "sound output")
+        _events(nwb, nwb_name("sound", module, "events"),
+                "Sounds played by the sound module: start time on the PTP clock "
+                "(output latency offset applied), file, volume factor, duration, "
+                "output and source (protocol step and lateness, or a command)",
+                rel(d["t"]), {"sound_file": ("sound file played", d["file"]),
+                              "volume": ("volume factor (1 = file level)", d["volume"]),
+                              "duration_s": ("duration played (s)", d["duration_s"]),
+                              "output": ("output (stereo pair) number", d["output"]),
+                              "source": ("what triggered it", d["source"])})
         summary["events"] += 1
 
     if markers and markers["t"]:

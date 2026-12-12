@@ -17,7 +17,7 @@ const INCLUDE = [
   ["tracking", "Tracking", "online detections from apa / loom cameras"],
   ["audio", "Audio", "embedded"],
   ["ttl", "TTL edges", ""],
-  ["events", "APA shock log", ""],
+  ["events", "Event logs", "APA shocks, sounds played"],
   ["markers", "Markers", ""],
 ];
 
@@ -154,7 +154,7 @@ export default function NwbExportPanel({ sessionName, onSummary, loadSettings })
     tracking: !!info?.cameras?.some((c) => c.tracking),
     audio: !!info?.audio?.length,
     ttl: !!info?.events?.some((e) => e.kind === "ttl"),
-    events: !!info?.events?.some((e) => e.kind === "apa_shocks"),
+    events: !!info?.events?.some((e) => e.kind === "apa_shocks" || e.kind === "sound_events"),
     markers: (info?.markers || 0) > 0,
   }), [info]);
 

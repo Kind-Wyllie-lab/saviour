@@ -13,6 +13,18 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **NWB export: timestamps were up to 1 s late in absolute time** (found by
+  validation D4). `session_start_time` kept the session start's fraction of
+  a second but timestamps were taken from the start truncated to the whole
+  second, so every stream read late by that fraction (822 ms on a test
+  session) against anything outside the file. Fixed, with a test.
+- **NWB export includes sounds played.** The sound module's events CSV
+  (behind `#` comment lines, so never recognised) becomes an events table
+  per sound module: time, file, volume, duration, output and source
+  (protocol step and lateness). The NWB panel lists it under Event logs.
+- **Validation D4, S2, S3** reports (`docs/validation/`):
+  `tools/validation/nwb_roundtrip.py`, `licence_audit.py`.
+
 - **Framesync day checks no longer all wait for the settle hour.** A
   habitat day was validated only after `framesync_day_settle_hours` past UTC
   midnight, and the wait applied to every past day, not just yesterday, so

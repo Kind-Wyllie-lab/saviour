@@ -375,6 +375,8 @@ def test_day_is_complete_truth_table(tmp_path):
     assert fc.day_is_complete(sd, "20260903", 0, early) is False          # not settled
     assert fc.day_is_complete(sd, "20260903", 5, now) is False            # pending, <2 days old
     assert fc.day_is_complete(sd, "20260901", 5, now) is True             # pending but >=2 days old
+    # The settle hour only holds back yesterday: older days already ended.
+    assert fc.day_is_complete(sd, "20260901", 0, early) is True
 
 
 # --------------------------------------------------------------------------- #

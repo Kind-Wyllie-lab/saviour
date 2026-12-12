@@ -20,6 +20,8 @@ Tailscale's own transport. Replies to those are allowed back in.
 | ZeroMQ ROUTER command bus | 5555/tcp | eth0 address | **none** |
 | ZeroMQ PUB status bus | 5556/tcp | eth0 address | **none** |
 | Samba `smbd` / `nmbd` | 445, 139 / 137, 138 | `lo eth0` | share password |
+| `sshd` | 22/tcp | all (wlan0 filtered unless `FIREWALL_WLAN_SSH`) | keys / certificates (`plans/ssh-certificate-auth.md`) |
+| VNC (`wayvnc`, only if enabled on the desktop) | 5900/tcp | all (wlan0 filtered) | VNC password |
 
 `ptp4l`, `dnsmasq` and `avahi` are already scoped to `eth0` in their own
 configs.

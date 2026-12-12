@@ -11,8 +11,16 @@ Status: **todo** · **ready** (script exists, needs data/run) · **partial**
 
 ## Data the tests need
 
-- **Habitat 9-week logs** (H1-H10, D1-D3 at scale, T2 over 24 h+): not on
-  the desk controller; location asked 2026-12-11.
+- **Habitat 9-week logs** (H1-H10, D1-D3 at scale, T2 over 24 h+): on a
+  server at 192.168.1.2 on the `habitat2` controller's LAN (may have been
+  deleted). `habitat2` is on the tailnet but refuses this controller's SSH;
+  access asked 2026-12-11.
+
+## Split between sessions (agreed 2026-12-11)
+
+saviour-95: R5, D1-D4, T2/H5/H10, S1-S5, the other H tests. "V0.12 targets
+planning": bench tests T1, T3-T10, R1-R4, P1-P3, C1 (outputs under
+`docs/validation/bench/`, `tools/validation/bench_*.py`).
 - **Desk rig** (`/home/pi/controller_share`, 23 sessions): D1-D3, T2/T9
   short runs, T8 sound.
 
@@ -21,7 +29,7 @@ Status: **todo** · **ready** (script exists, needs data/run) · **partial**
 | ID | Status | Notes |
 |---|---|---|
 | T1 Frame sync (LED flash) | todo, bench | LED on a TTL pin seen by all cameras; protocol + flash-detection script to write. `framesync_report.json` gives the software view already. |
-| T2 Clock sync ≥ 24 h | ready | `ptp_offsets.py` over health CSVs (ptp4l/phc2sys offset per heartbeat). Desk: 24 h dual run ends 2026-12-12 15:17. |
+| T2 Clock sync ≥ 24 h | partial | `docs/validation/T2.md`: desk rig worst p99 7.1 µs, no steps (pass on that data). Still: a ≥ 24 h run (24 h dual run ends 2026-12-12 15:17; habitat = H5). |
 | T3 Audio-video sync | partial | `docs/AV_SYNC_TEST.md`, `tools/av_sync_check.py`; audio side now anchored to 0.1 ms (TTL→AudioMoth). Camera term (~+4 ms) open; 24 h run needed. |
 | T4 TTL in → out latency | todo, bench | needs a rule (in → out), i.e. event triggers; today only a pyControl/host path. Could measure input timestamp vs scope instead. |
 | T5 TTL timestamp accuracy | partial | Open Ephys alignment exists (`ephys_data.py`); TTL out vs scope edges ~0.04 ms late (2026-11-16). Independent reference run needed. |
@@ -56,16 +64,16 @@ soon as it's reachable: `data_integrity.py` (H2-H4 in part),
 | R2 Network loss | partial | liveness/re-arm built and exercised; formal unplug test to run (agent can down the switch port if managed, else a person). |
 | R3 Cold install | todo, bench | a new person; agent prepares the checklist and question log. |
 | R4 Scale | todo | controller CPU/network per module from existing sessions, extrapolated; then a bench run with mock modules. |
-| R5 Security | todo | secret scan of the repo/history and image, default-password flow, firewall vs `docs/NETWORK_FIREWALL.md`. |
+| R5 Security | done (one decision) | `docs/validation/R5.md`: no live secrets (old Supabase anon key in history to retire); rpcbind fixed; VNC/sshd added to the doc; default password **not forced** (project decision). Image scan at S5. |
 
 ## Software
 
 | ID | Status | Notes |
 |---|---|---|
-| S1 CI and coverage | todo | CI green on main (2026-12-08); coverage needs `pytest-cov` (not installed). |
+| S1 CI and coverage | done | `docs/validation/S1.md`: CI green; 71% overall (sync 80, controller 69, storage 66, capture 60). |
 | S2 HIL tests | todo | inventory of hardware-checked functions from CHANGELOG/plans "not yet on hardware". |
 | S3 Licence audit | todo | Python + npm deps, firmware, models, designs. |
-| S4 Docs match code | todo | `docs/REST_API.md` vs `rest_api.py` routes (no OpenAPI spec exists); quick-start vs `setup.sh`. |
+| S4 Docs match code | partial | `docs/validation/S4.md`: REST doc complete; OpenAPI spec was 3 routes behind (fixed + test). Quick-start vs install still to do (with R3). |
 | S5 Reproducible release | todo | needs an image build; agent can at least check out a tag in a clean venv and run the suite. |
 
 ## Paradigm demos

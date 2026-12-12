@@ -13,6 +13,19 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-11
 
+- **Framesync day checks no longer all wait for the settle hour.** A
+  habitat day was validated only after `framesync_day_settle_hours` past UTC
+  midnight, and the wait applied to every past day, not just yesterday, so
+  in that hour nothing was checked (and two tests failed between 00:00 and
+  01:00 UTC). Now only yesterday waits.
+- **Validation reports S1, T2, R5, S4** (`docs/validation/`): CI green and
+  71% statement coverage (sync 80%, controller 69%, storage 66%, capture
+  60%; `tools/validation/coverage_report.py`); desk-rig clock sync p99
+  7.1 µs; security scan and firewall check; REST docs complete. Fixes from
+  them: the OpenAPI spec (`docs/openapi.yaml`) was missing the sync
+  self-test and sync-pulse routes (added, plus a test that fails if a route
+  and the spec disagree); the firewall doc now lists sshd and VNC.
+
 - **Validation scripts for the paper** (`tools/validation/`, tracking in
   `plans/validation-tests.md`): `data_integrity.py` (D1 files decode, D2
   timestamps, D3 session metadata) and `ptp_offsets.py` (T2/H5 clock sync,

@@ -105,3 +105,14 @@ def test_group_names_are_made_safe():
     assert sbg.safe_group("Box 1/left") == "Box_1_left"
     assert sbg.safe_group("  ") == "_ungrouped"
     assert sbg.safe_group("../x") == "x"
+
+
+def test_summary_lists_groups_and_when_filed(tmp_path):
+    root = _session(tmp_path)
+    s = sbg.summary(str(root))
+    assert s["built_at"] is None
+    assert s["groups"]["B01"]["modules"] == ["A", "B01_side", "B01_top"]
+    assert s["groups"]["B01"]["files"] == 7
+    assert s["groups"]["_ungrouped"]["modules"] == ["old_cam"]
+    sbg.build(str(root))
+    assert sbg.summary(str(root))["built_at"] is not None

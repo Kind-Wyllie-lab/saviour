@@ -13,6 +13,10 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **Dual camera at 1920x1080 @40 fps: clean over an hour** (2 of 144k
+  frames dropped, 63% CPU), and a user page with the limits plot
+  (`docs/readthedocs/dual_camera.md`, made by `tools/plot_camera_limits.py`
+  from the module's caps and the measured runs).
 - **`tools/session_by_group.py`: a session filed by box.** Set
   `module.group` on each camera to its box (e.g. `B01`); the script reads
   the group from each module's exported `config.json` and builds
@@ -21,6 +25,10 @@ future condensing pass, the same way this batch was moved.
   `index.csv` (group, module, file, kind, segment, start, size). A
   microphone file goes to the box its AudioMoth's label names. For the
   6-cameras-per-box habitat trial.
+- **Post-Process → New job → File by box**: the same filing from the page
+  (groups with their modules, file counts and sizes, then File; index.csv
+  only as an option). The code moved to `src/controller/session_groups.py`;
+  `tools/session_by_group.py` is a wrapper.
 - **FrameSync no longer fights a sync client's own settings.** Pinning a
   client to the server's fps resent the client's whole camera section from
   the controller's cached copy, overwriting a change still in flight (a

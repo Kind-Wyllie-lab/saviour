@@ -204,7 +204,13 @@ both recording at once, software H.264 at 5 Mbit/s each:
   (~8 ms a frame); it is now ISP `Saturation` 0. Anything per-frame on the
   full-size frame in Python costs a dual Pi its headroom: check the
   "Recording alive" line's callback time after adding one.
-- Not yet tested: 1536x864 above 60 fps, Hailo on two cameras, PoE power.
+- **1920x1080 @40 in SAVIOUR (2026-12-14, 1 h, both cameras, sync on, on
+  PoE):** 144,091 / 144,089 frames, 2 dropped on camera 0 and none on camera
+  1, frame sync 95% within 69 us, CPU mean 63% (p95 68%), 54 C, no
+  throttling. Lower CPU than 2304x1296 @30 (~75%) at nearly the same pixel
+  rate.
+- The desk dual camera Pi runs on PoE (all its results above are on PoE).
+- Not yet tested: 1536x864 above 60 fps, Hailo on two cameras.
 
 ## Camera crop vs hflip / vflip (2026-12-09)
 

@@ -55,6 +55,18 @@ const MOCK_DANDI = {
   ],
 };
 
+function mockSessionGroups(sessionName) {
+  const box = (b, cams, mic) => ({
+    modules: [...Array(cams)].map((_, i) => `${b}_cam${i + 1}`).concat(mic ? ["A"] : []),
+    files: cams * 26 + (mic ? 2 : 0), bytes: cams * 11.3e9 });
+  return {
+    session_name: sessionName,
+    groups: { B01: box("B01", 6, true), B02: box("B02", 6, true), B03: box("B03", 6, true),
+      mics: { modules: ["A"], files: 3, bytes: 4e6 } },
+    files: 0, built_at: state.groupsBuilt?.[sessionName] ?? null, out_rel: "by_group",
+  };
+}
+
 function mockNwbJob(sock, kind, session_name) {
   state.nwb ??= { installed: false, jobs: {} };
   const id = Math.random().toString(16).slice(2, 14);
@@ -528,6 +540,20 @@ const ROUTER = {
     });
   },
   install_nwb_package() { mockNwbJob(this, "install", null); },
+  // File by box (src/controller/session_groups.py): three habitat boxes.
+  get_session_groups({ session_name } = {}) {
+    this._fire("session_groups", mockSessionGroups(session_name));
+  },
+  build_session_groups({ session_name, index_only } = {}) {
+    setTimeout(() => {
+      (state.groupsBuilt ??= {})[session_name] = Date.now() / 1000;
+      const g = mockSessionGroups(session_name);
+      const files = Object.values(g.groups).reduce((n, v) => n + v.files, 0);
+      this._fire("session_groups", { ...g, result: {
+        files, linked: index_only ? 0 : files,
+        groups: Object.fromEntries(Object.entries(g.groups).map(([k, v]) => [k, v.files])) } });
+    }, 600);
+  },
   start_nwb_export({ session_name } = {}) {
     if (!state.nwb?.installed) { this._fire("nwb_error", { error: "Install the NWB export package first" }); return; }
     mockNwbJob(this, "export", session_name);

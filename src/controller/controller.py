@@ -70,6 +70,9 @@ from src.controller.quick_setup import (
 )
 from src.controller.recording import Recording
 from src.controller.rig_check import RigMonitor
+from src.controller.session_groups import (
+    register_socket_handlers as register_session_group_handlers,
+)
 from src.controller.sound_library import SoundLibrary
 from src.controller.sound_library import register as register_sound_library
 from src.controller.ttl_lines import TTLLineStore
@@ -211,6 +214,10 @@ class Controller(ABC):
                               is_admin=self.web._is_authenticated,
                               get_session=self._session_record,
                               logger=self.logger)
+        register_session_group_handlers(
+            self.web.socketio,
+            self.config.get("export.mount_path", "/home/pi/controller_share"),
+            is_admin=self.web._is_authenticated, logger=self.logger)
         # Expected hardware for this rig type (plans/rig-expected-hardware.md):
         # re-evaluated every few seconds, changes pushed as `rig_check`.
         self.rig_monitor = RigMonitor(

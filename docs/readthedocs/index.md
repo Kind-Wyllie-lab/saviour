@@ -19,6 +19,7 @@ To learn about developing modules, GUIs, and the process of contributing to SAVI
 - [Synchronisation](synchronisation.md) - the three layers that put every stream on one clock: fleet-wide PTP, FrameSync, ephys sync.
 - [Post-Processing & Aligning](aligning.md) - correcting sample-rate drift and frame timing after recording, and the outputs you can build.
 - [How it Works](how_it_works.md) - architecture and internals, for contributors.
+- [Dual Camera Module](dual_camera.md) - two cameras on one Pi: the resolution and frame-rate limits, measured.
 - [Hardware](hardware.md) - the parts list for a controller, and for each module type.
 - [CAD/3D Prints](cad.md)
 - [Contributing to SAVIOUR](about/contributing.md)

@@ -249,13 +249,40 @@
   gap: 6px;
 }
 
+/* The modal renders in document.body, outside .config-card, so the card's
+   input styles don't reach it: same look as the card's .form-field inputs. */
 .view-editor__size input {
   width: 80px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  font: inherit;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.view-editor__size input:focus-visible {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color);
+}
+.view-editor__size input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.view-editor__size input::placeholder {
+  color: var(--secondary-text-color);
+}
+
+.view-editor__size > span {
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
 }
 
 .view-editor__unit {
   font-size: 0.78rem;
-  opacity: 0.75;
+  color: var(--secondary-text-color);
 }
 
 .view-editor__summary {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import socket from "/src/socket";
 import "./ViewEditorModal.css";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
+import CameraLimitsChart from "/src/basic/components/ConfigCard/CameraConfigCard/CameraLimitsChart";
 import { cameraPort } from "/src/basic/utils/streamUrls";
 import {
   capFps, cropRect, intersect, modeLabel, nativeSize, outputSize, sensorExtent, viewRect,
@@ -77,7 +78,7 @@ const toSensor = (f, L) => [
 const sameRect = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) <= 2);
 
 export default function ViewEditorModal({
-  moduleIp, moduleId, open, onClose, sensorModes = [], pixelArray = null, caps = null,
+  moduleIp, moduleId, open, onClose, sensorModes = [], pixelArray = null, caps = null, moduleType = null,
 }) {
   const viewerRef = useRef(null);
   const stageRef = useRef(null);
@@ -372,9 +373,8 @@ export default function ViewEditorModal({
       <div className="modal view-editor" onClick={(e) => e.stopPropagation()}>
         <h3>Camera view</h3>
         <p className="modal-subtext">
-          Pick a sensor mode, then the region to record (drag on the image, or use the
-          helpers), how much to scale it down, and the frame rate. Full view gives back the
-          mode&apos;s whole field of view. Not available while recording.
+          Pick a sensor mode, drag on the image (or use the helpers) to crop, scale it down,
+          and set the frame rate below. Not available while recording.
         </p>
         <div className="view-editor__content">
           <div className="view-editor__viewer" ref={viewerRef}>
@@ -460,6 +460,7 @@ export default function ViewEditorModal({
                   </button>
                 ))}
               </div>
+              <div className="view-editor__place">
               {native && (
                 <div className="view-editor__size">
                   <input type="number" aria-label="Crop width (mode pixels)" min="16" step="2"
@@ -481,6 +482,7 @@ export default function ViewEditorModal({
                     {ALIGN_ARROWS[key]}
                   </button>
                 ))}
+              </div>
               </div>
             </section>
 
@@ -510,31 +512,37 @@ export default function ViewEditorModal({
               </div>
             </section>
 
-            <section className="view-editor__group">
-              <span className="view-editor__label">4 · Frame rate</span>
-              <div className="view-editor__size">
-                <input type="number" aria-label="Frame rate" min="1" max={maxFps ?? undefined} step="1"
-                  value={fps} disabled={client || !mode}
-                  onChange={(e) => setFps(Number(e.target.value))} />
-                <span className="view-editor__unit">fps{maxFps != null ? ` (up to ${maxFps})` : ""}</span>
-              </div>
-            </section>
+            {caps?.rate ? (
+              <section className="view-editor__group">
+                <span className="view-editor__label">Limits on this Pi</span>
+                <CameraLimitsChart moduleType={moduleType} caps={caps} currentLabel="This view"
+                  width={out?.[0]} height={out?.[1]} fps={recFps} />
+              </section>
+            ) : null}
 
             </div>
 
             <div className="view-editor__footer">
-            {out && (
-              <div className="view-editor__summary">
-                <span className="view-editor__summary-label">Records</span>
-                <strong className="view-editor__summary-main">
-                  {out[0]} × {out[1]} <span className="view-editor__summary-sep">·</span> {recFps} fps
-                </strong>
+            <div className="view-editor__summary">
+              <span className="view-editor__summary-label">Records</span>
+              <div className="view-editor__summary-main">
+                <span>{out ? `${out[0]} × ${out[1]}` : "–"}</span>
+                <span className="view-editor__summary-sep">·</span>
+                <input type="number" className="view-editor__fps" aria-label="Frame rate"
+                  min="1" max={maxFps ?? undefined} step="1"
+                  value={fps} disabled={client || !mode}
+                  title={client ? "Frame sync client: follows the server" : ""}
+                  onChange={(e) => setFps(Number(e.target.value))} />
+                <span>fps</span>
+              </div>
+              {out && (
                 <span className="view-editor__summary-detail">
                   {isFull ? "Full view" : `Crop ${effRect[2]}×${effRect[3]} sensor px`} of mode {modeIdx},
                   {" "}{Math.round(scale * 100)} % of {Math.round(native[0])}×{Math.round(native[1])}
+                  {maxFps != null ? ` · up to ${maxFps} fps` : ""}
                 </span>
-              </div>
-            )}
+              )}
+            </div>
             {fpsNote && <div className="sensor-mode-info">{fpsNote}</div>}
 
             <div className="view-editor__actions">

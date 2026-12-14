@@ -38,7 +38,7 @@ function Marker({ kind, x, y, size = 5 }) {
  * measured on hardware (src/shared/camera_limits_measured.json, also drawn
  * in the docs by tools/plot_camera_limits.py), and this camera's setting.
  */
-export default function CameraLimitsChart({ moduleType, caps, width, height, fps }) {
+export default function CameraLimitsChart({ moduleType, caps, width, height, fps, currentLabel = "This camera" }) {
   if (!caps?.rate) return null;
   const maxFps = caps.fps || 60;
   const xMax = maxFps * 1.1;
@@ -91,14 +91,14 @@ export default function CameraLimitsChart({ moduleType, caps, width, height, fps
           <g>
             <circle cx={px(fps)} cy={py(Math.min(curH, Y_MAX))} r="8"
               className={`camera-limits-chart__current${over ? " camera-limits-chart__current--over" : ""}`}>
-              <title>{`This camera: ${width}×${height} @ ${fps} fps`}</title>
+              <title>{`${currentLabel}: ${width}×${height} @ ${fps} fps`}</title>
             </circle>
           </g>
         ) : null}
         <text x={W - M.r} y={H - 3} className="camera-limits-chart__axis" textAnchor="end">fps</text>
       </svg>
       <figcaption className="camera-limits-chart__legend">
-        <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" className="camera-limits-chart__current" /></svg>This camera</span>
+        <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" className="camera-limits-chart__current" /></svg>{currentLabel}</span>
         {Object.entries(RESULT).filter(([k]) => points.some((p) => p.result === k)).map(([k, v]) => (
           <span key={k}><svg width="14" height="14" aria-hidden="true"><Marker kind={k} x={7} y={7} size={4} /></svg>{v.label}</span>
         ))}

@@ -1021,3 +1021,48 @@ min-width: 300px;
 }
 .camera-limits-chart__legend span { display: inline-flex; align-items: center; gap: 4px; }
 .camera-limits-chart__note { flex-basis: 100%; }
+
+/* ---- Camera card, Image tab: what it records + Edit view ----------------- */
+.camera-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-color);
+}
+.camera-view-head__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.camera-view-head__label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--secondary-text-color);
+}
+.camera-view-head__value {
+  font-size: 1.35rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.camera-view-head__sep { margin: 0 0.35em; color: var(--secondary-text-color); font-weight: 400; }
+.camera-view-head__edit { flex: none; }
+
+.camera-view-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 8px 2px 4px;
+  font-size: 0.8rem;
+}
+.camera-view-facts dt { color: var(--secondary-text-color); }
+.camera-view-facts dd { margin: 0; }
+
+.camera-view-chart { margin: 4px 2px 6px; font-size: 0.8rem; }
+.camera-view-chart > summary {
+  cursor: pointer;
+  color: var(--secondary-text-color);
+  user-select: none;
+}
+.camera-view-chart[open] > summary { margin-bottom: 4px; }

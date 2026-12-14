@@ -76,11 +76,12 @@ const FLOWS = [
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     }`],
     ["click", ".config-card :text-is('Image')"],
-    ["eval", `async () => {
-      await new Promise(r => setTimeout(r, 400));
-      document.querySelector(".camera-limits-chart")?.scrollIntoView({ block: "center" });
-    }`],
     ["shoot"],
+    ["click", ".camera-view-chart > summary"],
+    ["shoot", "chart"],
+    ["click", ".camera-view-head__edit"],
+    ["shoot", "editor"],
+    ["close", ".view-editor button:has-text('Cancel')"],
   ] },
   { page: "settings", name: "dual-camera-reboot", steps: [
     // Camera 1 of the mock dual_camera Pi: the Pi-wide confirm names both.

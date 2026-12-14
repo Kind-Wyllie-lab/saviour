@@ -596,42 +596,49 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         {/* IMAGE */}
         {activeTab === "image" && (
           <>
-            <div className="camera-view-summary">
-              {selectedMode ? (
-                <>
-                  <div className="camera-output-summary">
-                    {currentWidth ?? "–"} × {currentHeight ?? "–"} &middot; {currentFps} fps
-                  </div>
-                  <div className="sensor-mode-info">
-                    Sensor mode {cam.sensor_mode_index}: {modeLabel(selectedMode)}
-                  </div>
-                  <div className="sensor-mode-info sensor-mode-info--muted">
-                    {viewIsFull ? "Full view of the mode" : `Crop ${viewRectSensor[2]}×${viewRectSensor[3]} sensor px`}
-                    {viewNative ? `, ${Math.round((cam.output_scale ?? 1) * 100)} % of ${Math.round(viewNative[0])}×${Math.round(viewNative[1])}` : ""}
-                  </div>
-                </>
-              ) : (
-                <div className="sensor-mode-info sensor-mode-info--muted">Sensor modes not yet loaded</div>
-              )}
-              <button type="button" className="copy-btn" onClick={() => setShowCropEditor(true)}
+            <div className="camera-view-head">
+              <div className="camera-view-head__main">
+                <span className="camera-view-head__label">Records</span>
+                <strong className="camera-view-head__value">
+                  {currentWidth ?? "–"} × {currentHeight ?? "–"}
+                  <span className="camera-view-head__sep">·</span>
+                  {currentFps ?? "–"} fps
+                </strong>
+              </div>
+              <button type="button" className="save-button camera-view-head__edit"
+                onClick={() => setShowCropEditor(true)}
                 disabled={isRecording || !selectedMode}
-                title={isRecording ? "Stop recording to change the view" : ""}>
+                title={isRecording ? "Stop recording to change the view" : !selectedMode ? "Sensor modes not yet loaded" : "Sensor mode, crop, scale and frame rate"}>
                 Edit view…
               </button>
             </div>
-            {currentSyncMode === "client" && serverFps != null && (
-              <div className="sensor-mode-info">
-                Frame sync client: sensor mode and frame rate follow the server ({serverFps} fps); the crop and scale are this camera&apos;s own.
-              </div>
-            )}
+            <dl className="camera-view-facts">
+              {selectedMode ? (
+                <>
+                  <dt>Sensor</dt>
+                  <dd>Mode {cam.sensor_mode_index}: {modeLabel(selectedMode)}</dd>
+                  <dt>View</dt>
+                  <dd>
+                    {viewIsFull ? "Full view of the mode" : `Crop ${viewRectSensor[2]}×${viewRectSensor[3]} sensor px`}
+                    {viewNative ? `, scaled to ${Math.round((cam.output_scale ?? 1) * 100)} % of ${Math.round(viewNative[0])}×${Math.round(viewNative[1])}` : ""}
+                  </dd>
+                </>
+              ) : (
+                <><dt>Sensor</dt><dd>Sensor modes not yet loaded</dd></>
+              )}
+              {currentSyncMode === "client" && serverFps != null && (
+                <><dt>Sync</dt><dd>Frame sync client: mode and frame rate follow the server ({serverFps} fps); crop and scale are this camera&apos;s own.</dd></>
+              )}
+              {limits && (
+                <><dt>Limit</dt><dd>Two cameras share this Pi: up to {limitFps ?? "–"} fps at this size{limits.fps ? `, ${limits.fps} fps at most` : ""}.</dd></>
+              )}
+            </dl>
             {limits && (
-              <div className="sensor-mode-info sensor-mode-info--muted">
-                {`Two cameras share this Pi: up to ${limitFps ?? "–"} fps at this size${limits.fps ? `, ${limits.fps} fps at most` : ""}.`}
-              </div>
-            )}
-            {limits && (
-              <CameraLimitsChart moduleType={module.type} caps={limits}
-                width={Number(currentWidth)} height={Number(currentHeight)} fps={Number(currentFps)} />
+              <details className="camera-view-chart">
+                <summary>Resolution vs frame rate chart</summary>
+                <CameraLimitsChart moduleType={module.type} caps={limits}
+                  width={Number(currentWidth)} height={Number(currentHeight)} fps={Number(currentFps)} />
+              </details>
             )}
             {module.type === "loom_camera" && roiInfo?.hasPolygon && roiInfo.width && roiInfo.height &&
               (Number(roiInfo.width) !== Number(currentWidth) || Number(roiInfo.height) !== Number(currentHeight)) && (
@@ -1829,6 +1836,7 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
         sensorModes={sensorModes}
         pixelArray={pixelArray}
         caps={limits}
+        moduleType={module.type}
       />
     </>
   );

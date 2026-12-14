@@ -14,7 +14,7 @@
 
 .modal.view-editor .view-editor__content {
   display: grid !important;
-  grid-template-columns: 1fr 320px !important;
+  grid-template-columns: 1fr 360px !important;
   gap: 14px !important;
   height: calc(94vh - 130px) !important;
   min-height: 400px !important;
@@ -300,12 +300,34 @@
 }
 
 /* What gets recorded: the headline of the editor. */
+/* Records headline: output size is derived, frame rate is typed in place. */
 .view-editor__summary-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 1.45rem;
   font-weight: 700;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
+.view-editor__fps {
+  width: 3.4em;
+  padding: 0 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  font: inherit;
+  text-align: right;
+}
+.view-editor__fps:focus-visible {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color);
+}
+.view-editor__fps:disabled { opacity: 0.6; cursor: not-allowed; }
+.view-editor__group .camera-limits-chart > svg { max-width: 100%; }
 
 .view-editor__summary-sep {
   opacity: 0.5;
@@ -344,3 +366,12 @@
     grid-template-rows: 1fr auto !important;
   }
 }
+
+/* Crop size beside the align pad, so the crop section stays short. */
+.view-editor__place {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.view-editor__place .view-editor__size input { width: 64px; }

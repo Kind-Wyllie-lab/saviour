@@ -1,8 +1,8 @@
 # SHA-256 hashes for recorded files
 
 - **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
-  (`src/modules/file_hashes.py`, `tools/verify_session.py`; not yet on
-  hardware); Phase 2 next
+  (`src/modules/file_hashes.py`, `tools/verify_session.py`); checked on the
+  desk fleet the same day; Phase 2 next
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -183,7 +183,12 @@ streams (no extra read), fills a missing ledger entry from it and logs a
 mismatch with the staging hash (quarantine is phase 2); `SHA256SUMS` per
 module folder, digest in the manifest, `tools/verify_session.py` (reports
 unlisted files and folders with no sums; `--strict` fails on them). Hardware
-check open: one desk-fleet session, then `sha256sum -c` per folder.
+check 2026-12-14, `hashcheck-163403Z` (hailo_camera, microphone, sound, TTL;
+2 min): 17 files in 4 module folders, `sha256sum -c` and
+`verify_session.py --strict` both clean; the three module logs read show
+every hash taken at staging, none at export, none changed. Not yet covered:
+an hour-long camera segment (worker time on a loaded camera) and a
+dual_camera Pi (two ledgers, one per camera process).
 Ledger in `stage_file_for_export`, hash-at-export fallback, `SHA256SUMS`
 on the share, digest in the manifest, `tools/verify_session.py`. Already
 delivers the provenance value (motivation 2), with no behaviour change to

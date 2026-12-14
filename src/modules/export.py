@@ -14,6 +14,7 @@ Created: 12/06/2025
 """
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -25,6 +26,12 @@ import threading
 import time
 
 from src.modules.config import Config, sanitise_config
+from src.modules.file_hashes import (
+    SUMS_NAME,
+    HashLedger,
+    StagingHasher,
+    append_sums,
+)
 from src.shared import timestamps
 from src.shared.cifs import cifs_mount_cmd
 
@@ -34,17 +41,21 @@ _COPY_CHUNK = 4 * 1024 * 1024
 PROGRESS_INTERVAL_S = 1.0
 
 
-def _copy_with_progress(src: str, dst: str, on_chunk=None) -> None:
-    """shutil.copy2 in chunks, calling `on_chunk(n_bytes)` after each."""
+def _copy_with_progress(src: str, dst: str, on_chunk=None) -> str:
+    """shutil.copy2 in chunks, calling `on_chunk(n_bytes)` after each.
+    Returns the SHA-256 of what was read from `src` (free: it's read anyway)."""
+    h = hashlib.sha256()
     with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
         while True:
             buf = fsrc.read(_COPY_CHUNK)
             if not buf:
                 break
+            h.update(buf)
             fdst.write(buf)
             if on_chunk is not None:
                 on_chunk(len(buf))
     shutil.copystat(src, dst)
+    return h.hexdigest()
 
 
 class _ExportProgress:
@@ -121,6 +132,7 @@ class Export:
         self.exported_folder = f'{self.config.get("recording.recording_folder")}/exported'
         os.makedirs(self.to_export_folder, exist_ok=True)
         os.makedirs(self.exported_folder, exist_ok=True)
+        self._queue_unhashed()
         self.mount_point = "/mnt/export"  # This is where the samba share gets mounted
         # Set by the module: called with a progress dict during each export.
         self.on_progress = None
@@ -160,6 +172,34 @@ class Export:
         except Exception as e:
             self.logger.error(f"Failed to create mount point directory: {e}")
 
+
+    # SHA-256 per file, taken at staging (plans/recording-file-hashing.md).
+    # Lazy, so an Export built without __init__ (tests) still has them.
+    @property
+    def hash_ledger(self) -> HashLedger:
+        led = self.__dict__.get("_hash_ledger")
+        if led is None:
+            led = self._hash_ledger = HashLedger(
+                f'{self.config.get("recording.recording_folder")}/hashes')
+        return led
+
+    def _queue_unhashed(self) -> None:
+        """Files staged before a restart (or before hashing shipped) with
+        no hash yet: hash them now rather than at export."""
+        try:
+            for name in sorted(os.listdir(self.to_export_folder)):
+                if (not name.startswith("PENDING_")
+                        and self.hash_ledger.get(name) is None):
+                    self.hasher.submit(os.path.join(self.to_export_folder, name))
+        except OSError:
+            pass
+
+    @property
+    def hasher(self) -> StagingHasher:
+        h = self.__dict__.get("_hasher")
+        if h is None:
+            h = self._hasher = StagingHasher(self.hash_ledger)
+        return h
 
     def _setup_export(self, export_path: str) -> bool:
         """Set up an export
@@ -366,6 +406,7 @@ class Export:
             exported_count = 0
             exported: list[str] = []
             session_results: dict[str, bool] = {}
+            hash_counts = {"staging": 0, "export": 0, "changed": 0}
 
             for (session, date_str), files in session_file_map.items():
                 target = session
@@ -391,6 +432,7 @@ class Export:
 
                 self.logger.info(f"Exporting {len(files)} file(s) to {session_export_path}")
                 session_ok = True
+                digests: dict[str, str] = {}
 
                 for filename in files:
                     filename = pathlib.Path(filename).name
@@ -420,7 +462,10 @@ class Export:
                         continue
 
                     try:
-                        _copy_with_progress(temp_source_path, temp_dest_path, on_chunk)
+                        digest = _copy_with_progress(
+                            temp_source_path, temp_dest_path, on_chunk)
+                        self._record_digest(filename, digest, hash_counts)
+                        digests[filename] = digest
                         with open(temp_dest_path, "rb") as _f:
                             os.fsync(_f.fileno())
                         os.rename(temp_dest_path, dest_path)
@@ -446,13 +491,21 @@ class Export:
                         session_ok = False
                     progress.end_file(size, copied)
 
+                try:
+                    append_sums(session_export_path, {
+                        f: d for f, d in digests.items() if f in exported})
+                except Exception as e:                      # noqa: BLE001
+                    self.logger.error(
+                        f"Could not write {SUMS_NAME} in {session_export_path}: {e}")
+
                 # One session can span several date groups; any failure wins.
                 session_results[session] = (
                     session_results.get(session, True) and session_ok)
 
                 # Create export manifest per session if enabled
                 if self.config.get("export.manifest_enabled", False):
-                    manifest_filename = self._create_export_manifest(files, session_export_path, session)
+                    manifest_filename = self._create_export_manifest(
+                        files, session_export_path, session, digests=digests)
                     if not manifest_filename:
                         self.logger.error(f"Failed to create export manifest for session '{session}'")
 
@@ -463,7 +516,10 @@ class Export:
             sessions = {sess for sess, _date in session_file_map}
             self.logger.info(
                 f"Successfully exported {exported_count} file(s) "
-                f"across {len(sessions)} session(s)")
+                f"across {len(sessions)} session(s); SHA-256 from staging "
+                f"{hash_counts['staging']}, taken at export "
+                f"{hash_counts['export']}, changed since staging "
+                f"{hash_counts['changed']}")
 
             # The caller (`_run_export`) checks session_results[triggered_session].
             # The loop keys results by _extract_session_from_filename(), which
@@ -561,6 +617,7 @@ class Export:
                 if os.path.exists(f"{self.exported_folder}/{filename}"):
                     os.remove(f"{self.exported_folder}/{filename}")
                     deleted_count += 1
+                self.hash_ledger.remove(filename)
             except Exception as e:
                 self.logger.error(f"Error exporting {filename}: {e}")
         self.logger.info(f"Deleted {deleted_count} files")
@@ -585,6 +642,7 @@ class Export:
         try:
             self.logger.info(f"Moving {filename}, from {current_path} to {destination_path}")
             shutil.move(current_path, destination_path)
+            self.hasher.submit(destination_path)
             return True
         except Exception as e:
             self.logger.exception(f"Error moving {filename} to {destination_path}: {e}")
@@ -681,7 +739,29 @@ class Export:
             return False
 
 
-    def _create_export_manifest(self, files_to_export: list, export_folder: str, session_name: str = None) -> str:
+    def _record_digest(self, filename: str, digest: str, counts: dict) -> None:
+        """Check the copy's hash against the one taken at staging. Phase 1
+        logs a mismatch (phase 2 quarantines); a missing entry is filled."""
+        staged = self.hash_ledger.get(filename)
+        if staged is None:
+            counts["export"] += 1
+            self.logger.info(f"{filename}: no SHA-256 from staging; "
+                             f"hashed at export")
+            try:
+                self.hash_ledger.put(filename, digest)
+            except OSError as e:
+                self.logger.warning(f"Could not store the hash of {filename}: {e}")
+        elif staged != digest:
+            counts["changed"] += 1
+            self.logger.error(
+                f"{filename} changed on the local disk since it was staged "
+                f"(SHA-256 {staged[:12]}... then, {digest[:12]}... now)")
+        else:
+            counts["staging"] += 1
+
+    def _create_export_manifest(self, files_to_export: list, export_folder: str,
+                                session_name: str = None,
+                                digests: dict | None = None) -> str:
         """Create an export manifest file listing all files to be exported
 
         Args:
@@ -708,6 +788,8 @@ class Export:
                 f.write("Files to be exported:\n")
                 for file in files_to_export:
                     f.write(f"- {file}\n")
+                    if digests and digests.get(os.path.basename(file)):
+                        f.write(f"  SHA-256: {digests[os.path.basename(file)]}\n")
                     # Add file size and modification time from source
                     file_path = os.path.join(self.facade.get_recording_folder(), file)
                     if os.path.exists(file_path):

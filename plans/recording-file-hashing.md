@@ -1,6 +1,8 @@
 # SHA-256 hashes for recorded files
 
-- **Status:** Phase 0 measured (2026-12-09); Phase 1 next
+- **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
+  (`src/modules/file_hashes.py`, `tools/verify_session.py`; not yet on
+  hardware); Phase 2 next
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -174,7 +176,14 @@ latency on a loaded `hailo_camera` at 30 fps; `ptp4l` offset during an
 export with read-back on vs off. Settles the threaded-vs-inline question and
 the read-back throttle default.
 
-**Phase 1: hash at source + `SHA256SUMS` (~½-1 day).**
+**Phase 1: hash at source + `SHA256SUMS` (~½-1 day).** Built 2026-12-14:
+a low-priority worker hashes each staged file into the ledger (and any
+unhashed file in `to_export/` at start-up); the export hashes the copy as it
+streams (no extra read), fills a missing ledger entry from it and logs a
+mismatch with the staging hash (quarantine is phase 2); `SHA256SUMS` per
+module folder, digest in the manifest, `tools/verify_session.py` (reports
+unlisted files and folders with no sums; `--strict` fails on them). Hardware
+check open: one desk-fleet session, then `sha256sum -c` per folder.
 Ledger in `stage_file_for_export`, hash-at-export fallback, `SHA256SUMS`
 on the share, digest in the manifest, `tools/verify_session.py`. Already
 delivers the provenance value (motivation 2), with no behaviour change to

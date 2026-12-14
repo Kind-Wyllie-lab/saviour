@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **SHA-256 for every recorded file** (v0.13 target 1, phase 1). Modules
+  hash each file as it's staged for export (one low-priority thread; ledger
+  in `<recording_folder>/hashes/`), hash the copy again as it streams to
+  the share, and write a standard `SHA256SUMS` in each module folder, so
+  `sha256sum -c SHA256SUMS` checks a folder anywhere. A file that changed
+  on the module's disk after staging is logged as an error (phase 2 will
+  hold it back). `tools/verify_session.py <session>` checks every folder
+  and also lists files with no hash. No change to what export deletes.
+
 - **Connect emits reach the new browser on python-socketio ≥ 5.18.** A
   broadcast from inside the Socket.IO connect handler no longer reaches the
   client that is connecting, so a fresh browser would get no initial

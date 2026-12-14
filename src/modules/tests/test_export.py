@@ -231,7 +231,7 @@ class TestStrandedPendingRecovery:
             target = setup.call_args.args[0]
             assert target == "testDfast-100744/20261006/microphone_4703"
             assert results == {"testDfast-100744": True}
-            assert sorted(os.listdir(nas_dir)) == [self.MIC_FILE]
+            assert sorted(os.listdir(nas_dir)) == ["SHA256SUMS", self.MIC_FILE]
             assert os.path.getsize(os.path.join(nas_dir, self.MIC_FILE)) > 4
             assert os.listdir(exp.to_export_folder) == []
 
@@ -249,7 +249,7 @@ class TestStrandedPendingRecovery:
 
             # The original exports; the stranded copy is moved aside, not
             # overwritten by the original's own PENDING_ rename.
-            assert os.listdir(nas_dir) == [self.MIC_FILE]
+            assert sorted(os.listdir(nas_dir)) == ["SHA256SUMS", self.MIC_FILE]
             assert os.listdir(exp.to_export_folder) == []
             stranded = f"{exp.to_export_folder}_stranded"
             assert os.listdir(stranded) == [f"PENDING_{self.MIC_FILE}"]

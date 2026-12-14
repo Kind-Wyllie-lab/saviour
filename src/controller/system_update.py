@@ -263,9 +263,13 @@ def stage_zip(version: str = "unknown", src_root: str = SRC_ROOT,
     skipped = 0
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         for dirpath, dirnames, filenames in os.walk(src_root):
+            # Any virtualenv (env-nwb, env-val, ...), not only env/: they
+            # tripled the package and got installed on every module.
             dirnames[:] = [d for d in dirnames
                            if d not in STAGE_SKIP_DIRS
-                           and not d.endswith(".egg-info")]
+                           and not d.endswith(".egg-info")
+                           and not os.path.isfile(
+                               os.path.join(dirpath, d, "pyvenv.cfg"))]
             for filename in filenames:
                 if filename.endswith(".pyc"):
                     continue

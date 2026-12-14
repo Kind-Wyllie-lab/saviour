@@ -19,6 +19,19 @@ class _InlineThread:
         self._target()
 
 
+import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _work_parent(tmp_path, monkeypatch):
+    """Updates unpack under UPDATE_WORK_PARENT; keep them in tmp_path."""
+    import sys
+    monkeypatch.setattr(sys.modules[MOD], "UPDATE_WORK_PARENT", str(tmp_path))
+    return tmp_path
+
+
 def _module(lock=True, recording=False):
     m = DualCameraModule.__new__(DualCameraModule)
     m.logger = MagicMock()
@@ -94,3 +107,42 @@ def test_abandoned_if_recording_starts_during_download():
     popen.assert_not_called()
     last = m.communication.send_status.call_args_list[-1].args[0]
     assert last["result"] == "error" and "abandoned" in last["output"]
+
+
+def _run_real_dirs(m, fail=False):
+    """Like _run, but with real directory handling so the work dir's
+    life cycle is visible; returns (sent, dirs seen during the run)."""
+    seen = []
+
+    def fake_retrieve(url, path, reporthook=None):
+        seen.append(os.path.dirname(path))
+        with open(path, "wb") as f:
+            f.write(b"zip")
+
+    def fake_extract(zip_path, dest):
+        if fail:
+            raise OSError(28, "No space left on device")
+        os.makedirs(os.path.join(dest, "src"))
+
+    with patch.object(threading, "Thread", _InlineThread), \
+         patch("urllib.request.urlretrieve", side_effect=fake_retrieve), \
+         patch("zipfile.is_zipfile", return_value=True), \
+         patch(f"{MOD}.extract_preserving_permissions", side_effect=fake_extract), \
+         patch(f"{MOD}.missing_dependencies", return_value=[]), \
+         patch(f"{MOD}.subprocess.run"), \
+         patch(f"{MOD}.subprocess.Popen"), \
+         patch("time.sleep"):
+        m.update_saviour(controller_url="http://10.0.0.1:5000")
+    return [c.args[0] for c in m.communication.send_status.call_args_list], seen
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_unpacks_on_disk_and_cleans_up(_work_parent, fail):
+    # /tmp is a RAM disk (496 MB on a 1 GB Pi): the zip and its contents
+    # didn't fit, and the failed attempt kept both.
+    sent, seen = _run_real_dirs(_module(), fail=fail)
+    assert seen and os.path.dirname(seen[0]) == str(_work_parent)
+    assert not os.path.exists(seen[0])           # removed either way
+    assert sent[-1]["result"] == ("error" if fail else "success")
+    if fail:
+        assert "No space" in sent[-1]["output"]

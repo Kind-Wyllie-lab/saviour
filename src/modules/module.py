@@ -19,12 +19,15 @@ import datetime
 import json
 import logging
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
 from typing import Any
 
 INSTALL_DIR = "/usr/local/src/saviour"
+# Updates are downloaded and unpacked here (disk-backed; /tmp is RAM).
+UPDATE_WORK_PARENT = "/var/tmp"
 
 # mend.sh exit code meaning "mend ran fine, but a bootloader/kernel setting
 # (NVMe APST / PSU_MAX_CURRENT) needs a reboot to take effect".
@@ -425,6 +428,7 @@ class Module(ABC):
                 "result": "progress", "stage": stage, **extra})
 
         def _do_update():
+            work_dir = None
             try:
                 if not controller_url:
                     raise ValueError("controller_url parameter is required")
@@ -438,7 +442,12 @@ class Module(ABC):
                 pkg_url = f"{controller_url.rstrip('/')}/update/package"
                 self.logger.info(f"Downloading update from {pkg_url}")
 
-                tmp_zip = "/tmp/saviour_update.zip"
+                # On disk, not /tmp: /tmp is a RAM disk half the Pi's memory
+                # (496 MB on a 1 GB Pi), and the zip plus its contents
+                # didn't fit (ENOSPC, update never applied).
+                work_dir = tempfile.mkdtemp(prefix="saviour_update_",
+                                            dir=UPDATE_WORK_PARENT)
+                tmp_zip = os.path.join(work_dir, "saviour_update.zip")
                 # Retry download — the controller may be mid-restart when we
                 # first try, so back off and retry before giving up.
                 last = {"pct": -1, "t": 0.0}
@@ -483,8 +492,7 @@ class Module(ABC):
                         "A recording started during the download -- update "
                         "abandoned, nothing installed. Update after the session.")
                 _progress("unpacking")
-                extract_dir = "/tmp/saviour_update_extract"
-                shutil.rmtree(extract_dir, ignore_errors=True)
+                extract_dir = os.path.join(work_dir, "extract")
                 os.makedirs(extract_dir)
                 extract_preserving_permissions(tmp_zip, extract_dir)
 
@@ -554,6 +562,20 @@ class Module(ABC):
                     "result": "error",
                     "output": str(e),
                 })
+            finally:
+                if work_dir:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                # Leftovers of the old /tmp layout (a failed update kept
+                # ~500 MB of RAM disk).
+                for old in ("/tmp/saviour_update.zip",
+                            "/tmp/saviour_update_extract"):
+                    try:
+                        if os.path.isdir(old):
+                            shutil.rmtree(old, ignore_errors=True)
+                        elif os.path.exists(old):
+                            os.remove(old)
+                    except OSError:
+                        pass
 
         threading.Thread(target=_do_update, daemon=True, name="saviour-update").start()
         return {"result": "started", "output": "Update download started."}

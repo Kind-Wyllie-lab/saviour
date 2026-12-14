@@ -11,6 +11,18 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-14
+
+- **Module updates no longer fill /tmp.** Modules downloaded and unpacked
+  the update in `/tmp`, a RAM disk half the Pi's memory (496 MB on a 1 GB
+  Pi): `ttl_888a` failed every update with "No space left on device" and
+  kept ~500 MB of leftovers in RAM. Updates now unpack under `/var/tmp`
+  (disk) and the work folder is removed whether the update succeeds or
+  fails, along with the old `/tmp` leftovers.
+- **The update package leaves out every virtualenv**, not only `env/`: the
+  controller's `env-nwb` and `env-val` made it 164 MB (327 MB unpacked) and
+  were installed on every module; the next update removes them there.
+
 ## 2026-12-11
 
 - **NWB export: timestamps were up to 1 s late in absolute time** (found by

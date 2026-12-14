@@ -59,11 +59,27 @@ is rerun once the data is complete.
   cost; heavy types (compose, USV detection, tracking) can't be set to run
   on the controller of a rig with more than N cameras.
 - **External worker**, for everything heavy (the habitat server, a GPU
-  workstation, a cluster gateway). **The worker pulls; the controller
-  doesn't push**:
-  - `POST /api/v1/pipeline/claim {worker, types}` returns the next queued
-    run of a type the worker handles (session, segment, group, step
-    parameters and the files as share-relative paths), or `204`.
+  workstation, a cluster gateway): a small Python program
+  (`saviour-worker`) on that machine. **The worker asks for work; the
+  controller decides what it gets**:
+  - **It advertises itself.** `POST /api/v1/workers/hello` on start and
+    every minute: name, hardware (CPU cores, RAM, GPU model and memory,
+    Hailo, free disk), the step types it can run and their versions, how
+    many runs at once, and **where it sees the data**: either "I hold the
+    share" (the habitat server can be the export destination itself, so its
+    runs read local disk, no network copy) with its local path to each
+    session, or the share mounted at a path. The controller lists workers on
+    the System page (last seen, hardware, types, current runs, throughput)
+    and alerts when one goes quiet.
+  - **It asks; the controller assigns.** `POST /api/v1/pipeline/claim
+    {worker}` returns the run the controller picks for that worker, or
+    `204`. Each step type declares what it needs (e.g. USV detection: 4
+    cores, 8 GB; pose tracking: a GPU with 8 GB); the controller only
+    hands a run to a worker that meets it, prefers the worker that holds
+    the data, and spreads by advertised capacity. A run no worker can take
+    shows "no worker can run this (needs a GPU)" rather than waiting
+    silently. The response carries the session, segment, group, step
+    parameters and the input files (as paths the worker said it sees).
   - The worker reads the files from the share (or the NAS the share is
     exported to) and writes results into the session under
     `derived/<step>/...`.
@@ -71,12 +87,16 @@ is rerun once the data is complete.
     failure (with a message); a claim not reported on for 10 min goes back
     to the queue.
   
+  The worker's step types are its own: each is a command template in its
+  config (USV detection = `python usv_detect.py {segment_dir} --out
+  {out_dir}`), so the controller never sends code to run, only which
+  built-in or configured step and on what.
+
   Pull keeps a busy or offline worker harmless (runs wait), needs no
   inbound ports or credentials on the worker, and lets several workers
-  share the queue. A reference worker (`tools/saviour_worker.py`) wraps any
-  command: it substitutes the run's paths into a command line from its own
-  config, so a lab can plug in DeepLabCut, a MATLAB script or a cluster
-  submit.
+  share the queue. `saviour-worker` ships in this repo (pip-installable on
+  its own, no SAVIOUR install needed), so a lab can plug DeepLabCut, a
+  MATLAB script or a cluster submit into it as a step type.
 - **Worker token.** Workers must not hold the admin password (today's only
   REST credential). Add scoped tokens (claim and report only), issued on the
   controller config page; ties into `plans/remote-access-auth-hardening.md`.
@@ -134,8 +154,10 @@ three retries, never blocks anything.
 2. Pipelines: library, session copy, triggers (segment / day / session end,
    group scope, timeout, stale reruns), controller target with priority and
    backlog limits. Tests driven by fake export events.
-3. External workers: claim/report API, scoped tokens, reference worker,
-   requeue on silence. Test with a worker on this desk controller and one
+3. External workers: `saviour-worker` (hello with hardware, data location
+   and step types; claim; report), controller-side assignment by step
+   requirements and data locality, System page workers list, scoped
+   tokens, requeue on silence. Test with a worker on this desk controller and one
    on the habitat server.
 4. Webhooks.
 5. Habitat trial: the 3-box pipeline (file by box, data check, USV on the

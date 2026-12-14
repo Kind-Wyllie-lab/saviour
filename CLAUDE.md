@@ -79,6 +79,13 @@ python3 tools/usv_detect.py /path/to/session/<DATE> [--out DIR] [--contrast-db 8
 ```
 
 ```bash
+# File a session by module group (habitat box: set module.group = "B01" on
+# that box's cameras) as hard links + index.csv, original tree untouched;
+# microphone files follow their AudioMoth label when it names a group
+python3 tools/session_by_group.py /home/pi/controller_share/<session> [--index-only] [--out DIR]
+```
+
+```bash
 # NWB export of a session folder (same converter as Post-processing → NWB
 # export; needs pynwb: `pip install -e ".[nwb]"`). On the controller the page
 # installs it into its own env-nwb venv (sees the main env's packages via a

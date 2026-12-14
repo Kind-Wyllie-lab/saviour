@@ -13,6 +13,14 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **`tools/session_by_group.py`: a session filed by box.** Set
+  `module.group` on each camera to its box (e.g. `B01`); the script reads
+  the group from each module's exported `config.json` and builds
+  `<session>/by_group/<group>/<DATE>/<module>/` as hard links (no extra
+  space, original tree untouched, works over the share) plus an
+  `index.csv` (group, module, file, kind, segment, start, size). A
+  microphone file goes to the box its AudioMoth's label names. For the
+  6-cameras-per-box habitat trial.
 - **FrameSync no longer fights a sync client's own settings.** Pinning a
   client to the server's fps resent the client's whole camera section from
   the controller's cached copy, overwriting a change still in flight (a

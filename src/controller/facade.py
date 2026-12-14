@@ -38,6 +38,10 @@ class ControllerFacade:
         self._framesync_transmitter: str | None = None
         self._framesync_waiting: list[str] = []
         self._framesync_retry: threading.Timer | None = None
+        # module_id -> (wanted, pushes): the same reconcile push repeated
+        # without taking (a dual_camera client clamps a server fps its own
+        # size can't run) stops after _FRAMESYNC_MAX_PUSHES.
+        self._framesync_pushes: dict[str, tuple[dict, int]] = {}
         self._started_mono = time.monotonic()
 
 
@@ -700,6 +704,7 @@ class ControllerFacade:
                 wanted.update(pin)
             current = {"sync_mode": "none", **camera_cfg(mid)}
             if all(current.get(k) == v for k, v in wanted.items()):
+                self._framesync_pushes.pop(mid, None)
                 continue
             target_camera = (state.target_config or {}).get("camera", {})
             if (state.status == ConfigSyncStatus.PENDING
@@ -714,9 +719,30 @@ class ControllerFacade:
                     f"recording -- deferred until it stops")
                 continue
 
-            new_camera = dict(current)
+            last_wanted, pushes = self._framesync_pushes.get(mid, (None, 0))
+            if last_wanted != wanted:
+                pushes = 0
+            if pushes >= self._FRAMESYNC_MAX_PUSHES:
+                if pushes == self._FRAMESYNC_MAX_PUSHES:
+                    self.logger.warning(
+                        f"FrameSync reconcile: {mid} didn't take {wanted} after "
+                        f"{pushes} pushes (runs {current.get('fps')} fps; its "
+                        f"size may be over its limit at the server's fps) -- "
+                        f"not retrying until the wanted values change")
+                    self._framesync_pushes[mid] = (wanted, pushes + 1)
+                continue
+            self._framesync_pushes[mid] = (wanted, pushes + 1)
+
+            # A change already in flight (PENDING: a PATCH / web UI save not
+            # yet echoed) is newer than true_config: build on it, or this
+            # push replaces it with the cached old values (2026-12-14: a
+            # client's new 1920x1080 overwritten by its cached 2304x1296).
+            base = state.true_config or {}
+            if state.status == ConfigSyncStatus.PENDING and state.target_config:
+                base = state.target_config
+            new_camera = {"sync_mode": "none", **base.get("camera", {})}
             new_camera.update(wanted)
-            new_config = dict(state.true_config or {})
+            new_config = dict(base)
             new_config["camera"] = new_camera
             # true_config carries the module's internal/private (_-prefixed) keys
             # verbatim; every other caller of set_target_module_config sends only
@@ -743,6 +769,8 @@ class ControllerFacade:
                 f"to confirm sync_mode=server")
         self._framesync_waiting = waiting_clients
         return roles
+
+    _FRAMESYNC_MAX_PUSHES = 3
 
     def _schedule_framesync_retry(self, delay_s: float) -> None:
         """Re-run reconcile_framesync once the cold-start window ends, in case

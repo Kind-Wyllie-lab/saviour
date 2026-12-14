@@ -491,3 +491,54 @@ class TestDiscoverySameIp:
         assert same_pi_cameras("dual_camera_2904c0", "dual_camera_2904c1")
         assert not same_pi_cameras("dual_camera_2904c0", "dual_camera_5e4fc1")
         assert not same_pi_cameras("camera_2904", "dual_camera_2904c1")
+
+
+class TestReconcileDoesNotFightClients:
+    """2026-12-14, dual_camera at 1920x1080@40: the reconcile push to the
+    sync client rebuilt its camera section from the cached true_config,
+    overwriting the client's own pending 1920x1080, and a client that
+    clamped the pinned fps was pushed again every few seconds."""
+
+    def _rig(self):
+        facade, modules, controller = _make_facade_with_modules()
+        _add_camera(modules, "cam_a", framesync_enabled=True, sync_mode="server",
+                    fps=40, sensor_mode_index=1)
+        _add_camera(modules, "cam_b", framesync_enabled=True, sync_mode="client",
+                    fps=30, sensor_mode_index=1)
+        modules._config_states["cam_b"].true_config["camera"].update(
+            width=2304, height=1296)
+        return facade, modules, controller
+
+    def test_push_builds_on_a_pending_change(self):
+        facade, modules, controller = self._rig()
+        state = modules._config_states["cam_b"]
+        state.target_config = {"camera": {**state.true_config["camera"],
+                                          "width": 1920, "height": 1080, "fps": 30}}
+        state.status = ConfigSyncStatus.PENDING
+
+        facade.reconcile_framesync()
+
+        cam = controller.communication.send_command.call_args.args[2]["camera"]
+        assert (cam["width"], cam["height"], cam["fps"]) == (1920, 1080, 40)
+
+    def test_a_push_that_never_takes_stops_after_three(self):
+        facade, modules, controller = self._rig()
+        facade.logger = MagicMock()
+        for _ in range(6):
+            facade.reconcile_framesync()
+            # the client clamps it: echoes 30 fps again
+            _confirm(modules, "cam_b", fps=30)
+        assert controller.communication.send_command.call_count == 3
+        warnings = [c for c in facade.logger.warning.call_args_list
+                    if "didn't take" in str(c)]
+        assert len(warnings) == 1
+
+    def test_retries_again_when_the_server_fps_changes(self):
+        facade, modules, controller = self._rig()
+        for _ in range(4):
+            facade.reconcile_framesync()
+            _confirm(modules, "cam_b", fps=30)
+        _confirm(modules, "cam_a", fps=25)
+        controller.communication.send_command.reset_mock()
+        facade.reconcile_framesync()
+        assert controller.communication.send_command.call_args.args[2]["camera"]["fps"] == 25

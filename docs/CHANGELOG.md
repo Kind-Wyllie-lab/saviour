@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **FrameSync no longer fights a sync client's own settings.** Pinning a
+  client to the server's fps resent the client's whole camera section from
+  the controller's cached copy, overwriting a change still in flight (a
+  dual_camera client's new 1920x1080 went back to 2304x1296); and a client
+  that clamped the pinned fps to its limit was pushed again every few
+  seconds, forever. The push now builds on a pending change, and stops
+  after three identical pushes that don't take, with one warning.
 - **Camera timestamps survive a killed process.** The per-frame timestamps
   CSV had a 1 MiB write buffer flushed only at close, so a camera process
   killed mid-recording (watchdog restart, crash, `systemctl kill`) left its

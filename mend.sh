@@ -545,6 +545,19 @@ else
     warn "saviour.service is not installed — skipping (run sudo saviour-config to set up)"
 fi
 
+# Camera 1+ of a dual_camera Pi (saviour-cam<N>.service, PartOf saviour.service,
+# written by --regenerate-service above): the restart carries one that was
+# running; this starts one just written.
+for cam_unit_file in /etc/systemd/system/saviour-cam[0-9]*.service; do
+    [ -e "$cam_unit_file" ] || continue
+    cam_unit=$(basename "$cam_unit_file")
+    if ! systemctl is-active --quiet "$cam_unit"; then
+        fix "Starting $cam_unit"
+        systemctl start "$cam_unit" >> "$LOG" 2>&1 \
+            && ok "$cam_unit started" || warn "Could not start $cam_unit"
+    fi
+done
+
 # ── Done ───────────────────────────────────────────────────────────────────────
 
 echo ""

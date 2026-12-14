@@ -16,6 +16,8 @@ import FirstRunModal from "/src/basic/components/FirstRunModal/FirstRunModal";
 import ConnectionOverlay from "/src/basic/components/ConnectionOverlay/ConnectionOverlay";
 import RecordingStatusWidget from "/src/basic/components/RecordingStatusWidget/RecordingStatusWidget";
 import RigCheckBanner from "/src/basic/components/RigCheck/RigCheckBanner";
+import FaultAlertModal from "/src/basic/components/FaultAlertModal/FaultAlertModal";
+import useFaultAlerts from "/src/hooks/useFaultAlerts";
 import Protocols from "/src/basic/pages/Protocols/Protocols";
 
 document.title="Acoustic Startle";
@@ -34,6 +36,7 @@ const pages = [
 
 
 function App() {
+    const { pendingFaults, acknowledge } = useFaultAlerts();
     return (
         <div className="app">
             <Sidebar navItems={pages} />
@@ -55,6 +58,12 @@ function App() {
             </div>
             <FirstRunModal />
             <ConnectionOverlay />
+            {pendingFaults.length > 0 && (
+                <FaultAlertModal
+                    faultedSessions={pendingFaults}
+                    onAcknowledge={acknowledge}
+                />
+            )}
         </div>
     )
 }

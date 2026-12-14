@@ -35,7 +35,7 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
@@ -841,14 +841,17 @@ def day_has_cameras(session_dir: str, day: str) -> bool:
 
 def day_is_complete(session_dir: str, day: str, pending_exports: int,
                     now_utc: datetime, settle_hours: float = 1) -> bool:
-    """A day dir is safe to validate once it is in the past, settled past
-    UTC midnight, and either all exports are confirmed or the day is old
-    enough that a never-stopping Habitat Session should be checked anyway."""
+    """A day dir is safe to validate once it is in the past (yesterday only
+    after *settle_hours* past UTC midnight, so its last exports can land),
+    and either all exports are confirmed or the day is old enough that a
+    never-stopping Habitat Session should be checked anyway. Older days
+    don't wait for the settle hour: they ended a day or more ago."""
     today = now_utc.strftime("%Y%m%d")
     if day >= today:
         return False
     midnight = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-    if (now_utc - midnight).total_seconds() < settle_hours * 3600:
+    yesterday = (midnight - timedelta(days=1)).strftime("%Y%m%d")
+    if day == yesterday and (now_utc - midnight).total_seconds() < settle_hours * 3600:
         return False
     if pending_exports == 0:
         return True

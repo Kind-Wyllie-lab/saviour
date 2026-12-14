@@ -31,6 +31,18 @@
   color: var(--accent-color);
 }
 
+/* Reboot All Modules: same red as ModuleList's bulk Reboot All. */
+.refresh-btn--danger {
+  border-color: color-mix(in srgb, red 50%, var(--border-color));
+  color: color-mix(in srgb, red 70%, var(--text-color));
+}
+
+.refresh-btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, red 80%, transparent);
+  border-color: red;
+  color: white;
+}
+
 .ptp-hours-input {
   width: 4.5em;
   padding: 4px 6px;
@@ -110,6 +122,47 @@
 .system-table__controller-row td {
   background-color: color-mix(in srgb, var(--accent-color) 6%, var(--card-bg-color));
   font-weight: 500;
+}
+
+.system-table__pi-row--open td {
+  border-bottom: none;
+}
+
+.system-table__pi-row td:first-child {
+  white-space: nowrap;
+}
+
+.system-table__pi-name {
+  display: inline-flex;
+  flex-direction: column;
+  vertical-align: middle;
+}
+
+.system-table__pi-toggle {
+  vertical-align: middle;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.9em;
+  padding: 0 6px 0 0;
+  width: 18px;
+}
+
+/* A camera on the Pi row above: indented under it, with a guide line */
+.system-table__pi-member-row td:first-child {
+  padding-left: 30px;
+  position: relative;
+}
+.system-table__pi-member-row td:first-child::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: 0;
+  bottom: 50%;
+  width: 8px;
+  border-left: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .system-table__offline-row td {

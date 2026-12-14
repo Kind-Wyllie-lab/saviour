@@ -1,0 +1,12 @@
+{
+  "_doc": "Settings measured on hardware with every camera of the Pi recording, per module type: drawn on the camera card's limits chart and by tools/plot_camera_limits.py (docs/readthedocs/dual_camera.md). result: clean = no dropped frames on the run; drops = ran at the set rate, some frames dropped; slower = couldn't keep the set rate. Sources: docs/HARDWARE_NOTES.md 'Two cameras on one Pi 5'.",
+  "dual_camera": [
+    {"width": 1536, "height": 864, "fps": 30, "result": "clean", "note": "bench, 32% CPU"},
+    {"width": 1536, "height": 864, "fps": 60, "result": "clean", "note": "bench, 64% CPU"},
+    {"width": 1920, "height": 1080, "fps": 30, "result": "clean", "note": "bench, 40% CPU"},
+    {"width": 1920, "height": 1080, "fps": 40, "result": "clean", "note": "1 h in SAVIOUR: 2 of 144k frames dropped"},
+    {"width": 2304, "height": 1296, "fps": 30, "result": "drops", "note": "24 h in SAVIOUR: 0.3% dropped"},
+    {"width": 2304, "height": 1296, "fps": 40, "result": "slower", "note": "only ~32 fps delivered"},
+    {"width": 2304, "height": 1296, "fps": 50, "result": "slower", "note": "only ~32 fps delivered"}
+  ]
+}

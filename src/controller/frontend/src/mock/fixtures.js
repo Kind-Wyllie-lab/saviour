@@ -19,6 +19,34 @@ const HABITAT = import.meta.env.VITE_VARIANT === "habitat";
 const now = () => Date.now() / 1000;
 
 // ── Modules ────────────────────────────────────────────────────────────────
+// A dual_camera Pi (plans/dual-camera-module.md): one module per camera on
+// one IP, camera 1's preview on 8081 (streamUrls.cameraPort), the type's
+// per-camera caps in its config. Camera 1 shows a save the module refused.
+function makeDualCameraPi() {
+  const camera = (name, extra = {}) => ({
+    module: { name, group: "camera" },
+    camera: { width: 2304, height: 1296, fps: 30, sensor_mode_index: 1, sync_mode: "none",
+              bitrate_mb: 2, overlay_timestamp: true, _max_pixel_rate: 2304 * 1296 * 30,
+              _max_fps: 60, ...extra },
+  });
+  const base = {
+    type: "dual_camera", ip: "10.0.0.24", online: true, ready: true,
+    checks: { _check_picam: [true, "imx708_wide_noir present"], _check_ptp: [true, "PTP locked"] },
+    group: "camera", version: "v0.6.1-mock",
+  };
+  return {
+    "dual_camera_7a3fc0": {
+      ...base, id: "dual_camera_7a3fc0", name: "Box top", status: "READY",
+      config_sync_status: "SYNCED", config: camera("Box top"),
+    },
+    "dual_camera_7a3fc1": {
+      ...base, id: "dual_camera_7a3fc1", name: "Box side", status: "READY",
+      config_sync_status: "FAILED",
+      config_sync_error: "1920x1080 at 60 fps is over this Pi's per-camera limit (two cameras share one Pi); at this size the most is 43 fps",
+      config: camera("Box side", { width: 1920, height: 1080 }),
+    },
+  };
+}
 // status: READY | RECORDING | NOT_READY | OFFLINE | FAULT
 function makeModules() {
   // The habitat build gets the simulated habitat (habitatSim/): 16 cameras,
@@ -27,7 +55,7 @@ function makeModules() {
   return {
     // The lights also in the basic build (the default dev:mock one).
     ...(["basic", undefined].includes(import.meta.env.VITE_VARIANT)
-      ? { [LIGHTING_ID]: makeLightingModule() } : {}),
+      ? { [LIGHTING_ID]: makeLightingModule(), ...makeDualCameraPi() } : {}),
     "camera-module-a1b2": {
       id: "camera-module-a1b2",
       name: "Home",

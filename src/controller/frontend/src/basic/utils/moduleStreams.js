@@ -1,4 +1,5 @@
 import { applicationLabel, applicationOf, roleLabel, pinRole } from "/src/basic/utils/ttlApplications";
+import { cameraPort } from "/src/basic/utils/streamUrls";
 
 // Which live preview a module serves (MJPEG port + label). Shared by the
 // dashboard and Quick setup (plans/rig-quick-setup.md).
@@ -12,7 +13,7 @@ export const STREAM_PORTS = {
 // Stream port + display label for a module, or null if it has no stream.
 export function streamInfo(m) {
   if (m.type?.includes("camera")) {
-    return { port: STREAM_PORTS.camera, label: m.name, isCamera: true };
+    return { port: cameraPort(m), label: m.name, isCamera: true };
   }
   if (m.type === "microphone") {
     return { port: STREAM_PORTS.microphone, label: `${m.name} - Audio` };

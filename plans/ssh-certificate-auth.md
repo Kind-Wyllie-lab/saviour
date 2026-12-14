@@ -2,27 +2,27 @@
 
 - **Status:** phases 1-3 built (2026-10-14), phase 5 (2026-10-16). CA trust, login modes
   (`any`/`keys`/`certs`) via `saviour-config`, controller-served to modules;
-  `tools/ssh_ca.py`. Desk fleet trusts the SIDB IT CA, login mode left at
-  `any`. Phase 2 redone 2026-10-27: the controller's SSH to its modules uses
-  its own per-rig key, no longer a CA certificate (see "Controllers" below).
-  Not done: per-rig controller key on hardware, VNC, other rigs.
+  `tools/ssh_ca.py`. Phase 2 redone 2026-10-27: the controller's SSH to its
+  modules uses its own per-rig key, no longer a CA certificate (see
+  "Controllers" below). Not done: per-rig controller key on hardware, VNC,
+  rollout to rigs. Which CA and login mode each of our rigs uses is kept out
+  of the repo, in `plans/local/rig-security.md` (untracked).
 - **Created:** 2026-10-13
 - **Owner:** ascottg
-- **CLAUDE.md ref:** "Open work → Security": clones share the OS login
-  credential; `push_credentials.sh` disables host-key checks.
+- **CLAUDE.md ref:** "Open work → Security hardening" (SSH certificate login).
 
 ## Why
 
-Every Pi accepts SSH password logins (`PasswordAuthentication yes`, checked on
-the desk controller and `apa_arduino_2904` 2026-10-13), and cloning copies one
-login password and one `~/.ssh/authorized_keys` to every device
-(`clone_prep.sh` leaves both "intentionally unchanged"). So one leaked
-password, or one leaked private key in the master image's `authorized_keys`,
-opens every Pi in every rig, and there's no practical way to take a person's
-access away: that means editing `authorized_keys` on hundreds of devices.
+Raspberry Pi OS accepts SSH password logins by default
+(`PasswordAuthentication yes`), and cloning copies one login password and one
+`~/.ssh/authorized_keys` to every device (`clone_prep.sh` leaves both
+"intentionally unchanged"). So one leaked password, or one leaked private key
+in the master image's `authorized_keys`, opens every Pi in every rig, and
+there's no practical way to take a person's access away: that means editing
+`authorized_keys` on hundreds of devices.
 
-Not brute force: there were no failed SSH logins in 7 days on either Pi, and
-the controller's wlan0 firewall already drops SSH. fail2ban was considered and
+Not brute force: guessing isn't the threat on a closed LAN, and the
+controller's wlan0 firewall already drops SSH. fail2ban was considered and
 rejected: it guards against guessing that isn't happening, and could lock the
 controller or the admin's PC out of modules during scripted fleet work.
 
@@ -149,7 +149,7 @@ public key instead of a list of individual keys.
    - **Drop-in order.** sshd keeps the first value it reads, and Pis imaged
      with Raspberry Pi Imager carry cloud-init's
      `sshd_config.d/50-cloud-init.conf` = `PasswordAuthentication yes`
-     (camera_0fcc, hailo_camera_3606 on the desk fleet, 2026-10-14). It sorts
+     (seen on the desk fleet, 2026-10-14). It sorts
      before `50-saviour-ca.conf`, so "passwords off" there would be silently
      ignored: put the auth settings in a drop-in that sorts first (e.g.
      `01-saviour-auth.conf`) and/or remove cloud-init's, and check with

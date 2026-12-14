@@ -416,8 +416,8 @@ plus a JS twin, tested against the same fixture cases.
   `<session>_sound_events.csv` like the TTL CSV), so planned and actual
   steps pair up in analysis. A step more than 20 ms late (to be measured)
   still fires and is counted.
-- On stop, controller loss (the existing disconnect grace) or an error the
-  worker applies `end_state` (TTL already has `_set_all_output_pins_inactive`).
+- On stop or an error the worker applies `end_state`. Controller loss is
+  not a stop: recordings, and so protocols, carry on (decided 2026-12-09) (TTL already has `_set_all_output_pins_inactive`).
 - Heartbeat: current step, next step time, late-step count.
 - Millisecond timing from a Python thread, stated in the editor: ample for
   minute-scale protocols; it warns on pulse widths or rates below a floor
@@ -468,6 +468,9 @@ row; a table view of the steps alongside (dataviz rules).
 3. **Event rules on the controller**, with APA automated shocking moved onto
    them as the first real case (already built and validated on the rig, so
    it shows whether the rule model is enough).
+   Worked out in `plans/event-triggers.md` (v0.13): state vs event triggers,
+   local rules on the module (Loom) beside routed ones, rules enabled per
+   block, shared named zones.
 4. **Recording spans and triggered recording** (`record` windows,
    `record_clip`), with liveness reading the spans; then habitat recording
    plans and the motion trigger migrated onto the same model.

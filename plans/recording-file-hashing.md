@@ -1,6 +1,6 @@
 # SHA-256 hashes for recorded files
 
-- **Status:** proposed
+- **Status:** Phase 0 measured (2026-12-09); Phase 1 next
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -156,6 +156,17 @@ Out of scope until someone confirms it's needed; the cheap option is a
 small add-on to Phase 2 if so.
 
 ## Phases
+
+**Phase 0 results (2026-12-09, `hailo_camera_0fcc`, Pi 5 2 GB, SD card,
+1080p30 at 2 Mbit/s, inference on):** SHA-256 on the CPU 1.45 GB/s; hashing
+a file is bound by the SD card, ~90 MB/s, and a just-closed segment is not
+reliably still in page cache with 2 GB RAM (1 GiB hashed at the same 89
+MB/s straight after writing). A 60-min segment here is ~900 MB, so ~10 s.
+Hashing a cold 1 GiB file mid-recording (session `hashbench-...154137Z`):
+0 dropped frames out of 342 in the window (5424 in all), 30.0 fps held. So
+hash at staging, but on a worker thread (10 s would hold up segment
+rotation), not the caller's. Not yet measured: read-back over CIFS and
+`ptp4l` offset during it.
 
 **Phase 0: measure (½ day, on hardware).**
 `hashlib.sha256` throughput on a Pi 5 (cold and page-cached); added staging

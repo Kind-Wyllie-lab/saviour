@@ -19,18 +19,26 @@ import datetime
 import json
 import logging
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
 from typing import Any
 
 INSTALL_DIR = "/usr/local/src/saviour"
+# Updates are downloaded and unpacked here (disk-backed; /tmp is RAM).
+UPDATE_WORK_PARENT = "/var/tmp"
 
 # mend.sh exit code meaning "mend ran fine, but a bootloader/kernel setting
 # (NVMe APST / PSU_MAX_CURRENT) needs a reboot to take effect".
 MEND_REBOOT_REQUIRED_EXIT = 10
 # Transient unit name for a detached run_mend (see Module.run_mend).
 MEND_UNIT = "saviour-mend"
+# Held by whichever process is applying an update, so the second module
+# process on a dual_camera Pi doesn't rsync over the same checkout at once.
+UPDATE_LOCK_FILE = "/run/saviour-update.lock"
+DEFAULT_RECORDING_FOLDER = "/var/lib/saviour/recordings"
+DEFAULT_EXPORT_MOUNT = "/mnt/export"
 RETYPE_UNIT = "saviour-retype"
 SAVIOUR_CONFIG = "/usr/local/bin/saviour-config"
 
@@ -57,6 +65,7 @@ logging.basicConfig(
 from src.modules.command import Command
 from src.modules.communication import Communication
 from src.modules.config import Config
+from src.modules.config import sanitise_config as _sanitise_config
 from src.modules.export import Export
 from src.modules.facade import ModuleFacade
 from src.modules.health import Health
@@ -65,21 +74,8 @@ from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
 from src.shared import sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
+from src.shared.service_unit import PRIMARY_UNIT, camera_index, service_unit
 from src.shared.zip_extract import extract_preserving_permissions
-
-_SENSITIVE_KEY_FRAGMENTS = {"password", "credential", "secret", "token"}
-
-def _sanitise_config(cfg: dict) -> dict:
-    """Recursively redact values whose key contains a sensitive word."""
-    out = {}
-    for k, v in cfg.items():
-        if any(s in k.lower() for s in _SENSITIVE_KEY_FRAGMENTS):
-            out[k] = "***"
-        elif isinstance(v, dict):
-            out[k] = _sanitise_config(v)
-        else:
-            out[k] = v
-    return out
 
 
 def command(name=None):
@@ -156,6 +152,13 @@ class Module(ABC):
     _WATCHDOG_HEARTBEAT_STALL_S = 60
     _WATCHDOG_COMMAND_STALL_S = 300
 
+    # A type that runs one module process per camera on one Pi (dual_camera,
+    # plans/dual-camera-module.md). Each process reads its camera index from
+    # the environment (src/shared/service_unit.py) and gets its own module
+    # ID, active config, recording folder and export mount; only index 0
+    # does the Pi-wide jobs (PTP restarts, SSH settings).
+    MULTI_INSTANCE = False
+
     def __init__(self, module_type: str):
         # Setup logging first
         self.logger = logging.getLogger(__name__)
@@ -165,6 +168,8 @@ class Module(ABC):
 
         # Module type
         self.module_type = module_type
+        # Camera index on a multi-instance Pi; None for every other type.
+        self.instance_index: int | None = camera_index() if self.MULTI_INSTANCE else None
         self.module_id = self.generate_module_id(self.module_type)
         self.description = "No description" # A human readable description to be overridden by child classes
         self.version = self._get_version()
@@ -173,7 +178,9 @@ class Module(ABC):
         self.logger.info(f"Initializing {self.module_type} module {self.module_id}, SAVIOUR {self.version}")
 
         # Manager objects
-        self.config = Config()
+        active_path = self._instance_active_config_path()
+        self.config = Config(active_config_path=active_path) if active_path else Config()
+        self._apply_instance_paths()
 
         # Ensure group is set — active_config.json created before this field
         # existed (or saved with an empty value) would otherwise override the
@@ -184,7 +191,12 @@ class Module(ABC):
             )
             self.config.set("module.group", self.module_type)
 
-        self.export = Export(module_id=self.module_id, config=self.config) # Export object - exports to samba share
+        self.export = Export(module_id=self.module_id, config=self.config,
+                             shape_traffic=self.is_primary_instance)  # Samba share export
+        if not self.is_primary_instance:
+            # Its own mount: the readiness check mounts the share and unmounts
+            # it after, which would pull it from under camera 0's export.
+            self.export.mount_point = f"{DEFAULT_EXPORT_MOUNT}_c{self.instance_index}"
         self.communication = Communication(config=self.config) # Communication object - handles ZMQ messaging
         self.health = Health(config=self.config) # Health object - monitors system health e.g. temperature, resource utilisation, ptp sync
         self.ptp = PTP(role=PTPRole.SLAVE) # PTP object - initialises ptp sync
@@ -198,7 +210,7 @@ class Module(ABC):
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {
-            'restart_ptp': self.ptp.restart, # Restart PTP services
+            'restart_ptp': self._restart_ptp, # Restart PTP services
             'get_health': self.health.get_health,
             'start_recording': self.recording.start_recording,
             'stop_recording': self.recording.stop_recording,
@@ -245,13 +257,6 @@ class Module(ABC):
         self.is_ready = False  # Flag to indicate if module is ready for recording
         self.last_readiness_check = None  # Timestamp of last readiness check
 
-        # Grace-period timer: when the controller disconnects we don't stop
-        # recording immediately.  If the controller reconnects within
-        # DISCONNECT_RECORDING_GRACE_SECS, the timer is cancelled and recording
-        # continues uninterrupted.  This protects against brief network blips
-        # and controller restarts that would otherwise cut a segment short.
-        self._disconnect_recording_timer = None  # type: Optional[threading.Timer]
-        self._disconnect_recording_timer_lock = threading.Lock()
         # Prevents concurrent mDNS events from running when_controller_discovered
         # simultaneously, which would interleave ZMQ cleanup and reconnect.
         self._discovery_lock = threading.Lock()
@@ -337,6 +342,42 @@ class Module(ABC):
         return self.config.get("module.group")
 
 
+    # ── Several module processes on one Pi (MULTI_INSTANCE) ──────────────────
+
+    @property
+    def is_primary_instance(self) -> bool:
+        """True for every ordinary module and for camera 0 of a dual_camera
+        Pi: the process that does the Pi-wide jobs."""
+        return not getattr(self, "instance_index", None)
+
+    def _instance_active_config_path(self) -> str | None:
+        """Camera 1+ keeps its config beside camera 0's, in c<N>/; camera 0
+        keeps the usual path, which saviour-config and mend also read."""
+        if self.is_primary_instance:
+            return None
+        return f"/etc/saviour/module/c{self.instance_index}/active_config.json"
+
+    def _apply_instance_paths(self) -> None:
+        """Camera 1+ records under its own folder, unless one was set by hand.
+        Written straight into the config dict: ``_recording_folder`` is a
+        private key, which Config.set() refuses."""
+        if self.is_primary_instance:
+            return
+        folder = f"{DEFAULT_RECORDING_FOLDER}_c{self.instance_index}"
+        rec = self.config.config.setdefault("recording", {})
+        for key in ("recording_folder", "_recording_folder"):
+            if rec.get(key) in (None, "", DEFAULT_RECORDING_FOLDER):
+                rec[key] = folder
+
+    def _restart_ptp(self) -> dict:
+        """PTP serves the whole Pi: on a dual_camera Pi only camera 0
+        restarts it, so a restart sent to both doesn't run twice."""
+        if not self.is_primary_instance:
+            return {"status": "skipped",
+                    "message": "PTP on this Pi is managed by camera 0"}
+        return self.ptp.restart()
+
+
     def reboot(self) -> None:
         os.system("sudo reboot now")
 
@@ -352,7 +393,9 @@ class Module(ABC):
                 "output": "Service restarting…",
             })
             _time.sleep(1)
-            subprocess.run(["sudo", "systemctl", "restart", "saviour.service"])
+            # Its own unit: on a dual_camera Pi camera 1 restarts alone,
+            # camera 0 (saviour.service) takes camera 1 with it (PartOf).
+            subprocess.run(["sudo", "systemctl", "restart", service_unit()])
         threading.Thread(target=_do_restart, daemon=True, name="saviour-restart").start()
         return {"result": "started"}
 
@@ -362,26 +405,72 @@ class Module(ABC):
 
         The controller serves the package at GET /update/package.  After rsync
         the service restarts itself so the ZMQ command thread returns first.
+
+        Refused while recording, and abandoned (nothing installed, no restart)
+        if a recording starts during the download: an update sent just before
+        a session start was applied 12 s into it and restarted both cameras
+        of a dual_camera Pi (2026-12-11).
         """
+        if self._recording_active():
+            return {"result": "error",
+                    "output": "Recording -- not updating mid-session. Update after "
+                              "the session stops."}
         import shutil
         import threading
         import urllib.request
         import zipfile
 
+        def _progress(stage: str, **extra) -> None:
+            """Intermediate report for the web UI's update modal (result
+            "progress"; only "success"/"error" end the update)."""
+            self.communication.send_status({
+                "type": "cmd_ack", "command": "update_saviour",
+                "result": "progress", "stage": stage, **extra})
+
         def _do_update():
+            work_dir = None
             try:
                 if not controller_url:
                     raise ValueError("controller_url parameter is required")
+                if not self._take_update_lock():
+                    # Camera 0's process applies it and restarts both.
+                    _progress("sibling", output=(
+                        "Another module process on this Pi is applying the "
+                        "update; this one restarts with it."))
+                    return
 
                 pkg_url = f"{controller_url.rstrip('/')}/update/package"
                 self.logger.info(f"Downloading update from {pkg_url}")
 
-                tmp_zip = "/tmp/saviour_update.zip"
+                # On disk, not /tmp: /tmp is a RAM disk half the Pi's memory
+                # (496 MB on a 1 GB Pi), and the zip plus its contents
+                # didn't fit (ENOSPC, update never applied).
+                work_dir = tempfile.mkdtemp(prefix="saviour_update_",
+                                            dir=UPDATE_WORK_PARENT)
+                tmp_zip = os.path.join(work_dir, "saviour_update.zip")
                 # Retry download — the controller may be mid-restart when we
                 # first try, so back off and retry before giving up.
+                last = {"pct": -1, "t": 0.0}
+
+                def _hook(blocks: int, block_size: int, total: int) -> None:
+                    # Every 5 % or 2 s, whichever first, so a slow link still moves.
+                    import time as _t
+                    done = blocks * block_size
+                    pct = min(100, int(done * 100 / total)) if total > 0 else None
+                    now = _t.monotonic()
+                    if pct is not None and pct < 100 and pct - last["pct"] < 5 \
+                            and now - last["t"] < 2:
+                        return
+                    if pct is None and now - last["t"] < 2:
+                        return
+                    last.update(pct=pct if pct is not None else last["pct"], t=now)
+                    _progress("downloading", pct=pct, bytes=done,
+                              total=total if total > 0 else None)
+
                 for _attempt in range(1, 6):
                     try:
-                        urllib.request.urlretrieve(pkg_url, tmp_zip)
+                        _progress("downloading", pct=0, attempt=_attempt)
+                        urllib.request.urlretrieve(pkg_url, tmp_zip, reporthook=_hook)
                         break
                     except Exception as _dl_err:
                         if _attempt == 5:
@@ -391,13 +480,19 @@ class Module(ABC):
                             f"Download attempt {_attempt} failed ({_dl_err}); "
                             f"retrying in 15s"
                         )
+                        _progress("retrying", attempt=_attempt,
+                                  output=f"Download failed ({_dl_err}); retrying in 15 s")
                         _t.sleep(15)
 
                 if not zipfile.is_zipfile(tmp_zip):
                     raise ValueError("Downloaded file is not a valid ZIP archive")
 
-                extract_dir = "/tmp/saviour_update_extract"
-                shutil.rmtree(extract_dir, ignore_errors=True)
+                if self._recording_active():
+                    raise RuntimeError(
+                        "A recording started during the download -- update "
+                        "abandoned, nothing installed. Update after the session.")
+                _progress("unpacking")
+                extract_dir = os.path.join(work_dir, "extract")
                 os.makedirs(extract_dir)
                 extract_preserving_permissions(tmp_zip, extract_dir)
 
@@ -407,6 +502,7 @@ class Module(ABC):
                         and os.path.isdir(os.path.join(extract_dir, contents[0]))):
                     source = os.path.join(extract_dir, contents[0])
 
+                _progress("installing")
                 subprocess.run([
                     "rsync", "-a",
                     "--chown=pi:pi",
@@ -415,6 +511,22 @@ class Module(ABC):
                     f"{source}/",
                     f"{INSTALL_DIR}/",
                 ], check=True)
+
+                # rsync has no --delete (local state lives in the install
+                # dir), so drop only files the previous package installed.
+                try:
+                    from src.modules.update_manifest import (
+                        package_files,
+                        remove_dropped_files,
+                    )
+                    removed = remove_dropped_files(
+                        INSTALL_DIR, package_files(source))
+                    if removed:
+                        self.logger.info(
+                            f"Removed {len(removed)} file(s) the update dropped: "
+                            f"{', '.join(removed[:20])}")
+                except Exception as e:
+                    self.logger.warning(f"Dropped-file cleanup failed: {e}")
 
                 # Modules are offline, so new deps can't be installed here;
                 # name any the update needs for a manual online install.
@@ -438,7 +550,9 @@ class Module(ABC):
                 })
                 import time as _time
                 _time.sleep(2)
-                subprocess.Popen(["sudo", "systemctl", "restart", "saviour.service"])
+                # The Pi's primary unit: on a dual_camera Pi that restarts
+                # both camera processes (saviour-cam1 is PartOf it).
+                subprocess.Popen(["sudo", "systemctl", "restart", PRIMARY_UNIT])
 
             except Exception as e:
                 self.logger.error(f"SAVIOUR update failed: {e}")
@@ -448,6 +562,20 @@ class Module(ABC):
                     "result": "error",
                     "output": str(e),
                 })
+            finally:
+                if work_dir:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                # Leftovers of the old /tmp layout (a failed update kept
+                # ~500 MB of RAM disk).
+                for old in ("/tmp/saviour_update.zip",
+                            "/tmp/saviour_update_extract"):
+                    try:
+                        if os.path.isdir(old):
+                            shutil.rmtree(old, ignore_errors=True)
+                        elif os.path.exists(old):
+                            os.remove(old)
+                    except OSError:
+                        pass
 
         threading.Thread(target=_do_update, daemon=True, name="saviour-update").start()
         return {"result": "started", "output": "Update download started."}
@@ -501,6 +629,8 @@ class Module(ABC):
         Waits and retries: the module's ZMQ link can come up before the
         controller's web server does (desk fleet 2026-10-16: connected 0.5 s
         before Flask served), and the settings come from the web server."""
+        if not self.is_primary_instance:
+            return  # sshd is Pi-wide: camera 0's process keeps it in step
         def _sync():
             for i, delay in enumerate(SSH_SYNC_DELAYS_S):
                 time.sleep(delay)
@@ -510,6 +640,28 @@ class Module(ABC):
                     return
 
         threading.Thread(target=_sync, daemon=True, name="ssh-sync").start()
+
+    def _take_update_lock(self) -> bool:
+        """One update at a time per Pi (two module processes on a dual_camera
+        Pi both get update_saviour). Held until this process exits, which the
+        update's own service restart does. True also when locking itself
+        fails: only a lock held by the other process skips the update."""
+        try:
+            import fcntl
+            fh = open(UPDATE_LOCK_FILE, "a+")
+        except (ImportError, OSError) as e:
+            self.logger.debug(f"update lock unavailable ({e}); updating anyway")
+            return True
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fh.close()
+            self.logger.info("Update already being applied by another process on this Pi")
+            return False
+        except OSError as e:
+            self.logger.debug(f"update lock failed ({e}); updating anyway")
+        self._update_lock_fh = fh
+        return True
 
     def run_mend(self, reboot: bool = False) -> dict:
         """Run mend.sh to repair/refresh this device's dependencies, config,
@@ -756,16 +908,6 @@ class Module(ABC):
     def _when_controller_discovered_inner(self, controller_ip: str, controller_port: int):
         self.logger.info("Module will now initialize the necessary managers")
 
-        # Cancel any pending stop-recording grace timer.  Must happen both
-        # before and after controller_disconnected() because that call may start
-        # a fresh timer if the module is still recording.
-        def _cancel_grace_timer():
-            with self._disconnect_recording_timer_lock:
-                if self._disconnect_recording_timer is not None:
-                    self._disconnect_recording_timer.cancel()
-                    self._disconnect_recording_timer = None
-
-        _cancel_grace_timer()
 
         # If already connected to any controller (same or different), tear down
         # cleanly before re-initialising.  A same-IP update means the controller
@@ -773,10 +915,6 @@ class Module(ABC):
         if self.communication.controller_ip:
             self.logger.info("Existing controller connection found, disconnecting before reconnecting")
             self.controller_disconnected()
-            # controller_disconnected() starts a grace timer if recording — cancel it
-            # immediately since we are about to reconnect.
-            _cancel_grace_timer()
-            self.logger.info("Controller rediscovered — cancelled disconnect recording timer")
 
         try:
 
@@ -821,27 +959,20 @@ class Module(ABC):
 
     def controller_disconnected(self):
         """Callback when controller is disconnected"""
-        # What should happen here - we don't want to stop the module altogether, we want to stop recording, deregister controller, and wait for new controller connection.
+        # Deregister the controller and wait for it to come back; a recording
+        # keeps going (below).
         self.logger.info("Controller disconnected")
 
         self.is_connected_to_controller = False
 
-        # Stop recording after a grace period rather than immediately, so a
-        # brief controller restart or network blip doesn't cut the segment.
-        if self.is_recording:
-            grace = self.config.get("module.disconnect_recording_grace_secs", 120)
-            self.logger.info(
-                f"Controller disconnected while recording — will stop in {grace}s "
-                f"unless controller reconnects first"
-            )
-            with self._disconnect_recording_timer_lock:
-                if self._disconnect_recording_timer is not None:
-                    self._disconnect_recording_timer.cancel()
-                self._disconnect_recording_timer = threading.Timer(
-                    grace, self._on_disconnect_grace_expired
-                )
-                self._disconnect_recording_timer.daemon = True
-                self._disconnect_recording_timer.start()
+        # A recording carries on without the controller (decided 2026-12-09):
+        # segments, the low-disk stop and a set duration still run here, and
+        # the controller takes the recording over when it is back. (TTL and
+        # RFID used to stop after 120 s; cameras and mics never did.)
+        if self._recording_active():
+            self.logger.warning(
+                "Controller lost while recording; recording continues until "
+                "the controller is back")
 
         # Stop heartbeats before cleaning up communication
         self.health.stop_heartbeats()
@@ -854,14 +985,6 @@ class Module(ABC):
         self.is_streaming = False
 
         self.logger.info("Controller disconnection cleanup complete, ready for reconnection")
-
-    def _on_disconnect_grace_expired(self):
-        """Called when the disconnect grace period elapses with no reconnection."""
-        with self._disconnect_recording_timer_lock:
-            self._disconnect_recording_timer = None
-        if self.is_recording:
-            self.logger.info("Disconnect grace period expired — stopping recording")
-            self._stop_recording()
 
     """Recording methods"""
     @abstractmethod
@@ -1162,10 +1285,10 @@ class Module(ABC):
         return {
             "result": "success",
             "logs": self._journal(
-                ["-u", "saviour.service", "-n", "3000",
+                ["-u", service_unit(), "-n", "3000",
                  "--output=short-precise"]),
             "logs_prevboot": self._journal(
-                ["-u", "saviour.service", "-b", "-1", "-n", "1000",
+                ["-u", service_unit(), "-b", "-1", "-n", "1000",
                  "--output=short-precise"]),
             "kernel_prevboot": self._journal(["-k", "-b", "-1", "-n", "2000"]),
             "boots": self._journal(["--list-boots"]),
@@ -1354,7 +1477,9 @@ class Module(ABC):
 
     @check()
     def _check_recording(self) -> tuple[bool, str]:
-        if self.is_recording:
+        # _recording_active, not is_recording: cameras and mics record
+        # through the Recording component and never set is_recording.
+        if self._recording_active():
             return False, "Module is currently recording"
         else:
             return True, "Module not currently recording"
@@ -1657,6 +1782,12 @@ class Module(ABC):
         # mac = hex(uuid.getnode())[2:]  # Gets MAC address as hex, removes '0x' prefix (old method, led to MAC changing)
         mac = self.get_mac_address("eth0")
         short_id = mac[-4:]  # Takes last 4 characters
+        # One module per camera on a dual_camera Pi: "dual_camera_5e4fc1".
+        # No separator before the index, so the controller's type-from-ID
+        # (rsplit on "_") and export's short ID (last "_" part) still work.
+        index = getattr(self, "instance_index", None)
+        if index is not None and module_type == self.module_type:
+            short_id = f"{short_id}c{index}"
         return f"{module_type}_{short_id}"  # e.g., "camera_5e4f"
 
 

@@ -7,7 +7,7 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 export default defineConfig([
   globalIgnores(['dist']),
   {
-    files: ['**/*.{js,jsx}'],
+    files: ['**/*.{js,jsx,mjs}'],
     extends: [
       js.configs.recommended,
       reactHooks.configs['recommended-latest'],
@@ -30,7 +30,7 @@ export default defineConfig([
     // Runs under Node (loaded by the Vite CLI, not bundled into the app),
     // so it needs Node globals (process, __dirname via import.meta, etc.)
     // rather than the browser globals every other file gets above.
-    files: ['vite.config.js', 'mock-server/**/*.js'],
+    files: ['vite.config.js', 'mock-server/**/*.js', 'scripts/**/*.mjs'],
     languageOptions: {
       globals: globals.node,
     },

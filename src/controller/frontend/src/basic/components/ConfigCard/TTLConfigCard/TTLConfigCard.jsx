@@ -4,8 +4,9 @@ import { confirmIfOtherAdmins } from "/src/clients";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import "./TTLConfigCard.css";
 import { useConfigForm } from "../useConfigForm";
+import { useModuleConfigError } from "../useModuleConfigError";
 import { useHashTab } from "../useHashTab";
-import { filterPrivateKeys, checkClipboardCompatibility } from "../configUtils";
+import { filterPrivateKeys, checkClipboardCompatibility, configLockReason } from "../configUtils";
 import ExportConfigSection from "../ExportConfigSection";
 import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard";
 import CopyActionsBar from "../CopyActionsBar";
@@ -47,10 +48,15 @@ const TABS = [
 
 function TTLConfigCard({ id, module, clipboard, onCopy }) {
   const loggedIn = useIsLoggedIn();
-  const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
+  const { formData, setFormData, handleChange, markSaved, undoSave, isDirty } = useConfigForm(module.config);
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useHashTab("basic", TABS.map(t => t.key));
   const [hasSaved, setHasSaved] = useState(false);
+  const lockedReason = configLockReason(module);
+  const { error: refusedError, noteSent } = useModuleConfigError(id, () => {
+    setHasSaved(false);
+    undoSave();
+  });
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [pinTestState, setPinTestState] = useState({});
   // Plain line test (hold_pin): pins held on now; released after 60 s.
@@ -154,6 +160,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
     .map(([to, from]) => [Number(from), Number(to)]));
 
   const saveConfig = () => {
+    if (lockedReason) return;
     if (!confirmIfOtherAdmins("Save this module's config")) return;
     const mapping = pinMoves();
     const affected = (protocolLibrary.items ?? []).filter((it) => {
@@ -172,6 +179,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
     // led_strip_status is what the module reports, not a setting.
     // eslint-disable-next-line no-unused-vars -- dropping the key
     const { led_strip_status, ...config } = filterPrivateKeys(formData);
+    noteSent();
     socket.emit("save_module_config", { id, config });
     if (remap) socket.emit("remap_protocol_pins", { module_id: id, mapping });
     setMoved({});
@@ -209,7 +217,7 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
             <span className="ttl-application-badge">{applicationLabel(savedApplication)}</span>
           )}
           <div className="card-header-actions">
-            <HeaderSaveButton onSave={saveConfig} isDirty={isDirty} />
+            <HeaderSaveButton onSave={saveConfig} isDirty={isDirty} lockedReason={lockedReason} />
             <ModuleActionsMenu id={id} name={module.name || id} isOnline={!!module.online} />
           </div>
         </div>
@@ -390,6 +398,8 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                 onSave={saveConfig}
                 onReset={() => setShowResetConfirm(true)}
                 isDirty={isDirty}
+                error={refusedError}
+                lockedReason={lockedReason}
                 saveStatus={
                   !hasSaved ? "idle"
                   : module.config_sync_status === "PENDING" ? "saving"

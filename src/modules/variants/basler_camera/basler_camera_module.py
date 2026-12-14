@@ -65,6 +65,7 @@ import numpy as np
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
+from modules.overlay_text import draw_boxed_text
 
 try:
     from pypylon import genicam, pylon
@@ -362,6 +363,7 @@ class BaslerCameraModule(Module):
         self.facade.add_session_file(self._csv_path)
         self._frame_id = 0
         self._prev_grab_ns = None
+        self._csv_last_flush = time.monotonic()
 
     def _close_segment(self) -> None:
         if self._ffmpeg is not None:
@@ -412,6 +414,12 @@ class BaslerCameraModule(Module):
         ]
         self._csv_file.write(",".join(str(x) for x in row) + "\n")
         self._frame_id += 1
+        # 1 MiB buffer: push it to the OS every second so a killed process
+        # keeps its timestamps (CameraBase does the same).
+        now = time.monotonic()
+        if now - self._csv_last_flush >= 1.0:
+            self._csv_last_flush = now
+            self._csv_file.flush()
 
     def _overlay_timestamp(self, frame: np.ndarray, grab_ns: int) -> np.ndarray:
         scale = _TEXT_SIZE_SCALE.get(self.config.get("basler.text_size", "medium"), 0.8)
@@ -421,10 +429,7 @@ class BaslerCameraModule(Module):
             org = (10, frame.shape[0] - 10)        # baseline, 10 px off the edge
         else:
             org = (10, int(30 * scale) + 10)
-        cv2.putText(frame, ts, org,
-                    cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(frame, ts, org,
-                    cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        draw_boxed_text(frame, ts, org, scale, (255, 255, 255))
         return frame
 
     # --- Module recording hooks (called by src/modules/recording.py) ---

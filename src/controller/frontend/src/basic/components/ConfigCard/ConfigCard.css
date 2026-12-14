@@ -617,6 +617,13 @@ min-width: 300px;
   background: color-mix(in srgb, #cc3333 15%, transparent);
 }
 
+/* A refused save names its reason, which can run long: wrap it. */
+.config-state-chip--refused {
+  white-space: normal;
+  max-width: 60%;
+  text-align: right;
+}
+
 /* Panel gets an accent outline while it holds unsaved edits. */
 .config-form--dirty {
   border-color: color-mix(in srgb, #f5a623 70%, var(--border-color));
@@ -983,3 +990,79 @@ min-width: 300px;
     display: none;
   }
 }
+
+/* Camera Image tab: what the view editor saved, and the button to open it. */
+.camera-view-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.camera-view-summary .copy-btn {
+  margin-top: 4px;
+}
+
+/* ---- Camera load caps chart (CameraLimitsChart) -------------------------- */
+.camera-limits-chart { margin: 6px 0 2px; }
+.camera-limits-chart > svg { display: block; width: 100%; max-width: 420px; height: auto; }
+.camera-limits-chart__legend svg { flex: none; }
+.camera-limits-chart__allowed { fill: var(--accent-color, #257de0); opacity: 0.1; }
+.camera-limits-chart__line { fill: none; stroke: var(--accent-color, #257de0); stroke-width: 2; stroke-linejoin: round; }
+.camera-limits-chart__grid { stroke: var(--border-color, #e7e7e7); stroke-width: 0.6; }
+.camera-limits-chart__tick,
+.camera-limits-chart__axis { fill: var(--secondary-text-color, #666); font-size: 9px; }
+.camera-limits-chart__current { fill: none; stroke: var(--text-color, #191919); stroke-width: 2.2; }
+.camera-limits-chart__current--over { stroke: #dc3c3d; }
+.camera-limits-chart__legend {
+  display: flex; flex-wrap: wrap; gap: 4px 12px;
+  font-size: 0.75rem; color: var(--secondary-text-color);
+}
+.camera-limits-chart__legend span { display: inline-flex; align-items: center; gap: 4px; }
+.camera-limits-chart__note { flex-basis: 100%; }
+
+/* ---- Camera card, Image tab: what it records + Edit view ----------------- */
+.camera-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-color);
+}
+.camera-view-head__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.camera-view-head__label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--secondary-text-color);
+}
+.camera-view-head__value {
+  font-size: 1.35rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.camera-view-head__sep { margin: 0 0.35em; color: var(--secondary-text-color); font-weight: 400; }
+.camera-view-head__edit { flex: none; }
+
+.camera-view-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 8px 2px 4px;
+  font-size: 0.8rem;
+}
+.camera-view-facts dt { color: var(--secondary-text-color); }
+.camera-view-facts dd { margin: 0; }
+
+.camera-view-chart { margin: 4px 2px 6px; font-size: 0.8rem; }
+.camera-view-chart > summary {
+  cursor: pointer;
+  color: var(--secondary-text-color);
+  user-select: none;
+}
+.camera-view-chart[open] > summary { margin-bottom: 4px; }

@@ -128,7 +128,7 @@ const MIC_TABS = [
 ];
 
 function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
-  const { formData, setFormData, handleChange, markSaved, isDirty } = useConfigForm(module.config);
+  const { formData, setFormData, handleChange, markSaved, undoSave, isDirty } = useConfigForm(module.config);
   const [activeTab, setActiveTab]               = useHashTab("basic", MIC_TABS.map(t => t.key));
   const [discoveredSerials, setDiscoveredSerials] = useState([]);
   // serial -> { external, active } from the module's MICROPHONE query.
@@ -389,6 +389,7 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
       onTabChange={setActiveTab}
       tabSectionMap={TAB_COPY_SECTION}
       markSaved={markSaved}
+      undoSave={undoSave}
       isDirty={isDirty}
       saveDisabled={!!freqError || !!timeWindowError}
       tabBadges={tabBadges}

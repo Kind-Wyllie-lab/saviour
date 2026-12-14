@@ -244,6 +244,53 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/v1/modules/{module_id}/sync_selftest:
+    post:
+      tags: [modules]
+      summary: Run the buzzer-to-audio sync self-test on a microphone module
+      description: >
+        No session needed. Returns 202 at once; the module records to a
+        scratch folder for about 4 + pulses x interval_s seconds. A clean run
+        stores each AudioMoth's audio anchor offset (unless calibrate is
+        false). Refused (logged) by the module while recording or with no
+        sync_pulse.buzzer_pin. Result: GET on the same path, or the
+        sync_selftest_result event on /events.
+      parameters:
+        - $ref: "#/components/parameters/ModuleId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pulses: { type: integer, default: 10 }
+                interval_s: { type: number, default: 1.2 }
+                pulse_ms: { type: number, default: 50 }
+                calibrate: { type: boolean, default: true }
+                mic_input: { type: string, enum: [internal, current], default: internal }
+                external_distance_m: { type: number, minimum: 0, maximum: 100 }
+      responses:
+        "202": { description: Dispatched }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    get:
+      tags: [modules]
+      summary: Latest sync self-test result (controller memory only)
+      description: >
+        Per AudioMoth mean/median/std/min/max of audio onset minus GPIO edge
+        (positive = audio placed late), each pulse's offset and SNR, the
+        clock-fit quality, the anchor used, the latency offset in force and
+        the measured offset (or calibration_skipped with the reason).
+      parameters:
+        - $ref: "#/components/parameters/ModuleId"
+      responses:
+        "200": { description: OK }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/system/update:
     get:
       tags: [system]
@@ -388,6 +435,34 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/sessions/{session_name}/sync_pulses:
+    post:
+      tags: [sessions]
+      summary: Fire buzzer/LED sync pulses on the session's microphone module(s)
+      description: >
+        While the session records. Each edge goes to a *_sync_pulses_*.csv
+        that exports with the session (for tools/av_sync_check.py). 409
+        session_not_active, or no_target when the session has no microphone
+        module.
+      parameters: [{ $ref: "#/components/parameters/SessionName" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                count: { type: integer, default: 10 }
+                interval_s: { type: number, default: 2, minimum: 1 }
+                pulse_ms: { type: number, default: 50 }
+                module_id: { type: string }
+      responses:
+        "202": { description: Dispatched; lists the targeted modules }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/sessions/{session_name}/marker:
     post:

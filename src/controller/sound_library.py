@@ -285,7 +285,7 @@ class SoundLibrary:
                 "wav": sound_generator.wav_bytes(listen, rate, bits=16),
                 "listen_note": note}
 
-    def add(self, name: str) -> dict:
+    def add(self, name: str, *, source: str | None = None) -> dict:
         with self._lock:
             pending = self._pending.pop(name, None)
         if pending is None:
@@ -295,12 +295,53 @@ class SoundLibrary:
         with open(tmp, "wb") as f:
             f.write(pending["data"])
         os.replace(tmp, self._wav(name))
-        self._write_sidecar(name, source="generator" if pending["generator"] else "upload",
+        self._write_sidecar(name, source=source or (
+                                "generator" if pending["generator"] else "upload"),
                             original=pending["original"], analysis=pending["analysis"],
                             generator=pending["generator"])
         self._logger.info(f"Sound library: added {name} "
                           f"({len(pending['data']) // 1024} KiB)")
         return self.get(name, render=False)
+
+    _PRESETS_FILE = ".presets.json"    # names already offered once
+
+    def seed_presets(self, presets: dict[str, dict] | None = None) -> list[str]:
+        """Add each preset (src/controller/sound_presets.py) not offered
+        before: rendered from its recipe, source "preset". A name already
+        taken by a library or built-in sound is skipped, and every preset
+        is offered only once, so a deleted preset stays deleted. Returns the
+        names added."""
+        if presets is None:
+            from src.controller import sound_presets
+            presets = sound_presets.PRESETS
+        marker = os.path.join(self.dir, self._PRESETS_FILE)
+        try:
+            with open(marker) as f:
+                offered = set(json.load(f).get("offered", []))
+        except (OSError, ValueError, AttributeError):
+            offered = set()
+        taken = {n.lower() for n in self.library_names() + self.builtin_names()}
+        added = []
+        for name, params in presets.items():
+            if name in offered:
+                continue
+            offered.add(name)
+            if name.lower() in taken:
+                continue
+            try:
+                self.generate(params, name)
+                self.add(name, source="preset")
+                added.append(name)
+            except (SoundLibraryError, OSError) as e:
+                self._logger.warning(f"Sound library: preset {name} not added: {e}")
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            with open(marker + ".tmp", "w") as f:
+                json.dump({"offered": sorted(offered)}, f)
+            os.replace(marker + ".tmp", marker)
+        except OSError as e:
+            self._logger.warning(f"Sound library: could not save presets marker: {e}")
+        return added
 
     def discard(self, name: str) -> None:
         with self._lock:

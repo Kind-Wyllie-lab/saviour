@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import "./Drawer.css";
 
 // Generic slide-over panel, distinct from the existing .modal-overlay/.modal
-// pattern (ClockModal/CropEditorModal/etc.) -- those are small, centered
+// pattern (ClockModal/ViewEditorModal/etc.) -- those are small, centered
 // confirm-dialog-shaped surfaces (max-width 340px). This is for content
 // that's a whole task in its own right (e.g. the New Session form plus the
 // module readiness list) and wants real width without taking over the

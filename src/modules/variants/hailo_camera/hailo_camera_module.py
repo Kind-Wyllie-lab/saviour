@@ -139,6 +139,9 @@ def sidecar_path(hef_path: str) -> str:
 
 
 class HailoCameraModule(CameraBase):
+    # Detection frames reach the worker from _process_lores_frame, so the
+    # preview callback must run every frame even with no viewer.
+    _PREVIEW_IDLE_FPS = None
     CONFIG_FILENAME = "hailo_camera_config.json"
 
     def __init__(self, module_type="hailo_camera"):

@@ -23,7 +23,7 @@ FRAME_NUM = 4096
 def _write_session(root: Path, *, with_video: bool = True) -> Path:
     sess = root / "sess"
     day = sess / "20261001"
-    for d in ("cam1", "mic1", "ttl1", "apa1"):
+    for d in ("cam1", "mic1", "ttl1", "apa1", "sound1"):
         (day / d).mkdir(parents=True)
     cols = ("frame_id,timestamp_ns,timestamp_utc,wall_mono_offset_s,delta_ms,"
             "dropped_before,sync_lag_us,exposure_time_us,analogue_gain,colour_gain_r,"
@@ -59,6 +59,11 @@ def _write_session(root: Path, *, with_video: bool = True) -> Path:
     with open(day / "apa1" / "sess_apa1_shock_events.csv", "w") as f:
         f.write("Timestamp_nanoseconds, event, rotation speed (rpm)\n")
         f.write(f"{(T0 + 4) * 10**9},SENDING_SHOCK,1.0\n")
+    with open(day / "sound1" / "sess_sound1_sound_events_(0_20261001-102450).csv", "w") as f:
+        f.write("# Sound Events Recording\n# Session ID / Segment: sess_0\n")
+        f.write("Timestamp (ns), sound played, volume factor, duration (s), output, source\n")
+        f.write(f"{(T0 + 6) * 10**9},tone_4kHz.wav,1,0.05,1,protocol step=0.0.1 play late_ms=0.000\n")
+        f.write(f"{(T0 + 8) * 10**9},tone_4kHz.wav,0.5,0.05,2,command\n")
     with open(sess / "markers.csv", "w") as f:
         f.write("recv_wall_ns,recv_iso,label,source,client_wall_ns\n")
         f.write(f"{(T0 + 5) * 10**9},x,rat placed,ui,\n")
@@ -80,7 +85,7 @@ def test_inspect_session_lists_every_stream(tmp_path):
     assert [a["label"] for a in info["audio"]] and info["audio"][0]["rate"] == 48_000
     assert info["audio_pcm_bytes"] == 3 * FRAME_NUM * 2
     assert {(e["module"], e["kind"], e["rows"]) for e in info["events"]} == {
-        ("ttl1", "ttl", 3), ("apa1", "apa_shocks", 1)}
+        ("ttl1", "ttl", 3), ("apa1", "apa_shocks", 1), ("sound1", "sound_events", 2)}
     assert info["markers"] == 1
 
 
@@ -249,7 +254,7 @@ def test_conversion_round_trip(tmp_path):
     done = json.loads(r.stdout.strip().splitlines()[-1])
     assert done["validation"] == {"ran": True, "errors": []}
     assert done["summary"] == {"video": 1, "tracking": 1, "audio": 1, "ttl": 2,
-                               "events": 1, "markers": 1}
+                               "events": 2, "markers": 1}
 
     check = textwrap.dedent(f"""
         import json
@@ -266,6 +271,8 @@ def test_conversion_round_trip(tmp_path):
                 "audio_start": float(a.starting_time), "audio_n": int(a.data.shape[0]),
                 "ttl17": [int(x) for x in f.acquisition["ttl_ttl1_pin17"].data[:]],
                 "marker": f.events["markers"].to_dataframe()["annotation"].tolist(),
+                "sound": f.events["sound_sound1_events"].to_dataframe()[
+                    ["timestamp", "sound_file", "output", "source"]].values.tolist(),
             }}))
         """)
     r = subprocess.run([str(nwb_export.env_python(_ENV)), "-c", check],
@@ -281,6 +288,8 @@ def test_conversion_round_trip(tmp_path):
     assert got["audio_n"] == 3 * FRAME_NUM
     assert got["ttl17"] == [1, -1]
     assert got["marker"] == ["rat placed [ui]"]
+    assert got["sound"] == [[16.0, "tone_4kHz.wav", "1", "protocol step=0.0.1 play late_ms=0.000"],
+                            [18.0, "tone_4kHz.wav", "2", "command"]]
 
     # The DANDI check on the same file: subject R7 with an age passes.
     r = subprocess.run(
@@ -292,6 +301,41 @@ def test_conversion_round_trip(tmp_path):
         blocking = [m for m in report["messages"]
                     if m["importance"] in nwb_inspect.BLOCKING]
         assert report["dandi_ready"], blocking
+
+
+@needs_nwb
+def test_a_fractional_session_start_is_kept_in_the_timestamps(tmp_path):
+    """Real sessions start at a fraction of a second (session_metadata
+    created_at). Timestamps are relative to session_start_time, so the
+    fraction must be subtracted too: it once wasn't, and every stream read
+    up to 1 s late in absolute time (validation D4)."""
+    sess = _write_session(tmp_path)
+    md = json.loads((sess / "session_metadata.json").read_text())
+    md["created_at"] = "2026-10-01T10:24:40.600000+00:00"
+    (sess / "session_metadata.json").write_text(json.dumps(md))
+    out = sess / "sess.nwb"
+    r = subprocess.run(
+        [str(nwb_export.env_python(_ENV)), "-m", "src.controller.nwb_convert", str(sess),
+         "--options-json", json.dumps({"sex": "M", "age": "P90D"})],
+        cwd=nwb_export.REPO, capture_output=True, text=True, timeout=300,
+        env={**os.environ, "PYTHONPATH": str(nwb_export.REPO)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    check = textwrap.dedent(f"""
+        import json
+        from pynwb import NWBHDF5IO
+        with NWBHDF5IO({str(out)!r}, "r") as io:
+            f = io.read()
+            print(json.dumps({{"start": f.session_start_time.timestamp(),
+                              "ts0": float(f.acquisition["video_cam1_1"].timestamps[0]),
+                              "ttl0": float(f.acquisition["ttl_ttl1_pin17"].timestamps[0])}}))
+        """)
+    r = subprocess.run([str(nwb_export.env_python(_ENV)), "-c", check],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    # absolute time = session_start_time + timestamp = the data's own time
+    assert got["start"] + got["ttl0"] == pytest.approx(T0 + 1, abs=1e-6)
+    assert got["ts0"] == pytest.approx(10.2 - 0.6, abs=1e-6)
 
 
 # --------------------------------------------------------------------------- #

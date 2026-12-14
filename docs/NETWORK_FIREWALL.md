@@ -20,6 +20,8 @@ Tailscale's own transport. Replies to those are allowed back in.
 | ZeroMQ ROUTER command bus | 5555/tcp | eth0 address | **none** |
 | ZeroMQ PUB status bus | 5556/tcp | eth0 address | **none** |
 | Samba `smbd` / `nmbd` | 445, 139 / 137, 138 | `lo eth0` | share password |
+| `sshd` | 22/tcp | all (wlan0 filtered unless `FIREWALL_WLAN_SSH`) | keys / certificates (`plans/ssh-certificate-auth.md`) |
+| VNC (`wayvnc`, only if enabled on the desktop) | 5900/tcp | all (wlan0 filtered) | VNC password |
 
 `ptp4l`, `dnsmasq` and `avahi` are already scoped to `eth0` in their own
 configs.
@@ -75,6 +77,8 @@ untrusted interface(s) only** — it never touches `eth0`, `lo` or
 - **Untrusted interfaces** = `wlan0` always (the rule is inert if `wlan0`
   is absent) plus `WAN_INTERFACE` when this controller shares internet from
   something other than `eth0` (`GATEWAY_MODE=controller`).
+  Only Raspberry Pis (by MAC prefix) are given the controller as their
+  router; set `GATEWAY_CLIENTS=all` to give it to every DHCP client.
 - A chain `SAVIOUR-WLAN-IN` is hooked as the first `INPUT` rule for each
   untrusted interface, for both IPv4 and IPv6 (`ip6tables` is skipped, with
   a log line, on a kernel where it is unusable).
@@ -141,6 +145,6 @@ sudo ip6tables -S SAVIOUR-WLAN-IN
 curl -m 3 http://<controller-wlan0-ip>:5000/   ; echo $?
 nc -vz -w3 <controller-wlan0-ip> 445 5555
 
-# rpcbind: nothing here needs it — disable if present
+# rpcbind: nothing here needs it; configure_firewall disables it (2026-12-11)
 sudo ss -tulpnH | grep -E ':111|rpcbind' && sudo systemctl disable --now rpcbind.socket rpcbind.service
 ```

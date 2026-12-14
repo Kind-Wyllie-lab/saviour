@@ -202,6 +202,9 @@ def _prune_dir_backups(backup_dir: str, keep: int) -> list[str]:
 # Written by saviour-config's run_configuration() when a device becomes a
 # controller or its controller type changes; removed by the web UI once the
 # operator has completed first-run setup (name / location / variant confirm).
+# Transient systemd unit for mend.sh on the controller (run_controller_mend);
+# the same name modules use, so a second request finds it running.
+CONTROLLER_MEND_UNIT = "saviour-mend"
 _FIRST_RUN_SENTINEL = "/var/lib/saviour/first_run"
 # The web UI admin password a new controller starts with (saviour-config
 # writes it too when its first-time prompt is left blank). Documented, like a
@@ -1024,6 +1027,26 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             f"NAS may be permanently unavailable"
         )
 
+    def _session_provenance(self, target: str) -> dict:
+        """The software versions and module list a session started with
+        (validation D3): the controller's version and, per module bound to
+        *target*, its id, type, name, group, IP and version."""
+        try:
+            from src.__version__ import __version__ as version
+        except Exception:
+            version = "unknown"
+        modules = []
+        try:
+            bound = self.facade.get_modules_by_target(target) or {}
+        except Exception as e:
+            self.logger.warning(f"Session metadata: module list unavailable: {e}")
+            bound = {}
+        for mid, m in sorted(bound.items()):
+            m = m if isinstance(m, dict) else {}
+            modules.append({k: m.get(k) for k in ("type", "name", "group", "ip", "version")}
+                           | {"id": mid})
+        return {"software_version": version or "unknown", "modules": modules}
+
     def _write_session_metadata(self, session_name: str, target: str) -> None:
         """Write session_metadata.json to the NAS or local share (with the
         session's protocol, when it has one).
@@ -1054,6 +1077,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
         quick_setup = self.facade.get_session_quick_setup(session_name)
         if quick_setup:
             metadata["quick_setup"] = quick_setup
+        metadata.update(self._session_provenance(target))
 
         if not self._try_write_metadata(session_name, metadata):
             self.logger.warning(
@@ -1709,11 +1733,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             # including export.share_password.
             self.logger.info(
                 f"Sending {len(modules)} modules to new client: {sorted(modules)}")
-            self.socketio.emit('modules_update', modules)
+            # Every emit here names the new client's sid: since
+            # python-socketio 5.18 a broadcast from inside the connect
+            # handler no longer reaches the client that is connecting.
+            self.socketio.emit('modules_update', modules, room=request.sid)
 
             # Send current experiment name to new client
             if self.current_experiment_name:
-                self.socketio.emit('experiment_name_update', {"experiment_name": self.current_experiment_name})
+                self.socketio.emit('experiment_name_update', {"experiment_name": self.current_experiment_name},
+                                   room=request.sid)
                 self.logger.info(f"Sent current experiment name to new client: {self.current_experiment_name}")
 
             # First-run setup: a freshly (re)configured controller has a
@@ -1725,7 +1753,9 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             self.socketio.emit("client_self", {"id": self._client_id(request.sid)},
                                room=request.sid)
             self._emit_rig_check(room=request.sid)
-            self._broadcast_clients()
+            payload = self._clients_payload()
+            self.socketio.emit("clients_update", payload, room=request.sid)
+            self.socketio.emit("clients_update", payload, skip_sid=request.sid)
 
 
         @self.socketio.on('get_rig_check')
@@ -2699,13 +2729,14 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 self.logger.warning(
                     f"Rejected config save for {module_id}: module is recording"
                 )
+                # To the client that tried to save, not every open browser.
                 self.socketio.emit("module_config_error", {
                     "module_id": module_id,
                     "error": (
                         "Cannot change settings while this module is recording — "
                         "stop the session first."
                     ),
-                })
+                }, room=request.sid)
                 return
 
             self.logger.info(
@@ -3310,6 +3341,16 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             except Exception:
                 pass
             controller_url = f"http://{controller_ip}:5000"
+            # Every module restarts on an update: never mid-session.
+            st = self.facade.get_system_state()
+            if st.get("sessions_active") or st.get("recording"):
+                self.logger.warning("Module update refused: a session is recording")
+                self.socketio.emit("deploy_update_status", {
+                    "stage": "modules_refused",
+                    "message": "A session is recording, so the modules weren't "
+                               "updated (they would restart mid-session). Deploy "
+                               "to modules after it stops."})
+                return 0
             modules = list(self.facade.get_modules().keys())
             # Every module restarts: don't flag them as missing meanwhile.
             self.facade.restart_rig_grace()
@@ -3858,6 +3899,49 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 time.sleep(1)
                 subprocess.Popen(['sudo', 'systemctl', 'restart', 'saviour.service'])
             threading.Thread(target=_restart, daemon=True).start()
+
+
+        @self.socketio.on('run_controller_mend')
+        def handle_run_controller_mend(data=None):
+            """Run mend.sh on the controller (System page → controller
+            Actions → Run mend): packages, venv, frontend rebuild, service
+            file, then a service restart. In its own transient systemd unit,
+            as modules do (Module.run_mend): as a child of saviour.service
+            its restart step would kill mend mid-run. Refused while a
+            session is active, since the restart would interrupt it.
+            Outcome in /var/log/saviour-mend.log."""
+            if not self._require_auth("auth_required"):
+                return
+            active = self.facade.get_system_state().get("sessions_active", 0)
+            if active:
+                self.socketio.emit("controller_mend_status", {
+                    "ok": False,
+                    "message": f"{active} session(s) active: stop them before mending "
+                               "(mend restarts the controller)."})
+                return
+            mend_script = os.path.join(su.SRC_ROOT, "mend.sh")
+            argv = ["sudo", "systemd-run", f"--unit={CONTROLLER_MEND_UNIT}", "--collect",
+                    "--quiet", "--setenv=HOME=/root", "bash", mend_script]
+            self.logger.info(f"Controller mend requested (systemd unit {CONTROLLER_MEND_UNIT})")
+            try:
+                run = subprocess.run(argv, capture_output=True, text=True,
+                                     timeout=30, check=False)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                run = None
+                err = str(e)
+            if run is not None and run.returncode == 0:
+                self.socketio.emit("controller_mend_status", {
+                    "ok": True,
+                    "message": "Mend started: the controller rebuilds and restarts in "
+                               "a few minutes (log: /var/log/saviour-mend.log)."})
+                return
+            if run is not None:
+                err = (run.stderr or run.stdout or "").strip()
+                if "already" in err.lower():
+                    err = "mend is already running on the controller"
+            self.logger.error(f"Controller mend failed to start: {err}")
+            self.socketio.emit("controller_mend_status", {
+                "ok": False, "message": f"Could not start mend: {err[-500:]}"})
 
 
         @self.socketio.on('reboot_controller')
@@ -5197,6 +5281,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                             "sensor_model": status.get("sensor_model", ""),
                             "has_autofocus": status.get("has_autofocus", False),
                             "ir_filter_removed": status.get("ir_filter_removed"),
+                            "pixel_array": status.get("pixel_array", []),
                         })
                     elif command in self.LIGHTING_COMMANDS:
                         self.socketio.emit("lighting_state", {
@@ -5262,6 +5347,17 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                                 "module_id": module_id,
                                 "success": result == "success",
                                 "output": status.get("output", ""),
+                            })
+                        elif result == "progress":
+                            # Stage reports for the update modal: downloading
+                            # (pct/bytes/total), retrying, unpacking,
+                            # installing, sibling (camera 1+ of a dual_camera
+                            # Pi, restarted by camera 0's update).
+                            self.socketio.emit("module_update_progress", {
+                                "module_id": module_id,
+                                **{k: status.get(k) for k in (
+                                    "stage", "pct", "bytes", "total",
+                                    "attempt", "output")},
                             })
                     elif command == "run_mend":
                         result = status.get("result")

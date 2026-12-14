@@ -35,7 +35,7 @@ _DAY_RE = re.compile(r"^\d{8}$")
 
 _GROUP_WORD = {
     "camera": "camera", "habitat_camera": "camera", "hailo_camera": "camera",
-    "apa_camera": "camera", "basler_camera": "camera",
+    "apa_camera": "camera", "basler_camera": "camera", "dual_camera": "camera",
     "microphone": "microphone", "ttl": "TTL", "rfid": "RFID", "sound": "sound",
     "apa_arduino": "shock controller", "dmx_lighting": "lighting",
 }

@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import socket from "/src/socket";
 import { confirmIfOtherAdmins } from "/src/clients";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
+import useModules from "/src/hooks/useModules";
+import { piInstance } from "/src/basic/utils/piInstances";
 import "./ModuleActionsMenu.css";
 
 // Module types that need no hardware the scan can see (GPIO, or nothing).
@@ -16,7 +18,29 @@ const SCAN_TIMEOUT_MS = 75000;
  * row and each module's config card header, so both places drive the same
  * commands through the same UI instead of maintaining separate copies.
  */
-function ModuleActionsMenu({ id, name, isOnline }) {
+// scope: "module" (an ordinary module: every action), "pi" (a Pi running one
+// module per camera; Pi-wide actions, sent to camera 0, which handles them and
+// whose restart takes the other cameras along) or "camera" (one camera
+// process on such a Pi: restart just it, or remove it once offline).
+function ModuleActionsMenu({ id, name, isOnline, scope = "module" }) {
+  const piWide = scope !== "camera";
+  // A camera of a dual_camera Pi: Pi-wide actions (update, mend, change
+  // type, reboot, shutdown) reach every camera on it, so say which.
+  const inst = piInstance(id);
+  const { modules } = useModules({ autoRequest: !!inst });
+  const piCams = inst ? Object.values(modules)
+    .filter((m) => piInstance(m.id)?.pi === inst.pi)
+    .sort((a, b) => piInstance(a.id).index - piInstance(b.id).index)
+    .map((m) => (m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)) : [];
+  const onPi = !!inst && piWide;
+  const camList = piCams.length > 1 ? piCams.join(" and ") : "every camera on this Pi";
+  // Restarting camera 0's service restarts the others too (PartOf).
+  const restartAll = scope === "pi" || (scope === "module" && inst?.index === 0);
+  const piWarning = (what) => (
+    <p className="modal-subtext modal-subtext--warn">
+      {what} the whole Pi ({inst.pi}): {camList}.
+    </p>
+  );
   const loggedIn = useIsLoggedIn();
   const [showActions, setShowActions] = useState(false);
   const [stagedMeta, setStagedMeta] = useState(null);
@@ -37,8 +61,9 @@ function ModuleActionsMenu({ id, name, isOnline }) {
   const [scan, setScan] = useState(null);
   const scanTimerRef = useRef(null);
   const shutdownTimerRef = useRef(null);
-  // Module ids are "<type>_<last 4 of the MAC>".
-  const currentType = id.replace(/_[0-9a-f]{4}$/i, "");
+  // Module ids are "<type>_<last 4 of the MAC>", plus "c<N>" per camera on
+  // a dual_camera Pi.
+  const currentType = id.replace(/_[0-9a-f]{4}(c\d)?$/i, "");
 
   useEffect(() => {
     const onTypes = (data) => setModuleTypes(data?.types ?? []);
@@ -123,7 +148,8 @@ function ModuleActionsMenu({ id, name, isOnline }) {
   useEffect(() => () => clearTimeout(shutdownTimerRef.current), []);
 
   const handleUpdate = () => {
-    if (!confirmIfOtherAdmins("Update and restart this module")) return;
+    if (onPi && !window.confirm(`Update the whole Pi (${inst.pi})? ${camList} restart onto the new code.`)) return;
+    if (!confirmIfOtherAdmins(onPi ? `Update and restart ${camList}` : "Update and restart this module")) return;
     setUpdateStatus("updating");
     setShowActions(false);
     socket.emit("deploy_update_to_module", { module_id: id });
@@ -192,7 +218,7 @@ function ModuleActionsMenu({ id, name, isOnline }) {
       )}
       {updateStatus && updateStatus !== "updating" && (
         <span className={`config-sync-badge ${updateStatus.success ? "config-sync-badge--synced" : "config-sync-badge--failed"}`}>
-          {updateStatus.success ? "Updated" : `Failed: ${updateStatus.output}`}
+          {updateStatus.success ? "Applied, restarting" : `Failed: ${updateStatus.output}`}
         </span>
       )}
       {retype && (
@@ -224,40 +250,52 @@ function ModuleActionsMenu({ id, name, isOnline }) {
         <div className="modal-overlay" onClick={() => setShowActions(false)}>
           <div className="modal actions-modal" onClick={e => e.stopPropagation()}>
             <p className="actions-modal__title">{name}</p>
+            {inst && scope === "module" && (
+              <p className="actions-modal__hint">
+                Camera {inst.index}{piCams.length > 1 ? ` of ${piCams.length}` : ""} on Pi {inst.pi}: Update, Run mend,
+                Change type, Reboot and Shutdown act on every camera on it.
+              </p>
+            )}
             <div className="actions-modal__list">
               {isOnline ? (<>
-                {stagedMeta && (
+                {piWide && stagedMeta && (
                   <button type="button" className="actions-modal__item" onClick={handleUpdate}>
                     <span>Update</span>
-                    <span className="actions-modal__hint">Deploy staged package {stagedMeta.version ?? ""} to this module only</span>
+                    <span className="actions-modal__hint">Deploy staged package {stagedMeta.version ?? ""} to {onPi ? "this Pi (every camera on it)" : "this module only"}</span>
                   </button>
                 )}
-                <button type="button" className="actions-modal__item"
+                {piWide && <button type="button" className="actions-modal__item"
                   onClick={() => { setMendTarget(true); setShowActions(false); }}>
                   <span>Run mend</span>
                   <span className="actions-modal__hint">Repairs dependencies/config and regenerates the service file, then restarts - takes a few minutes</span>
-                </button>
-                <button type="button" className="actions-modal__item" onClick={openTypeChange}>
+                </button>}
+                {piWide && <button type="button" className="actions-modal__item" onClick={openTypeChange}>
                   <span>Change type</span>
                   <span className="actions-modal__hint">Reprovision this Pi as another module type (e.g. camera → RFID) - resets its settings</span>
-                </button>
+                </button>}
                 <button type="button" className="actions-modal__item"
                   onClick={() => { setRestartTarget(true); setShowActions(false); }}>
-                  <span>Restart service</span>
-                  <span className="actions-modal__hint">Restarts the SAVIOUR program - module does not reboot, reconnects automatically</span>
+                  <span>{scope === "camera" || (inst && !restartAll) ? "Restart this camera" : "Restart service"}</span>
+                  <span className="actions-modal__hint">
+                    {restartAll && inst ? "Restarts the SAVIOUR program for every camera on this Pi - reconnects automatically"
+                      : inst ? "Restarts only this camera's process - the Pi's other cameras keep running"
+                      : "Restarts the SAVIOUR program - module does not reboot, reconnects automatically"}
+                  </span>
                 </button>
-                <button type="button" className="actions-modal__item"
+                {piWide && <button type="button" className="actions-modal__item"
                   onClick={() => { setRebootTarget(true); setShowActions(false); }}>
                   <span>Reboot</span>
-                  <span className="actions-modal__hint">Reboots the module - reconnects automatically</span>
-                </button>
-                <div className="actions-modal__divider" />
-                <button type="button" className="actions-modal__item actions-modal__item--danger"
+                  <span className="actions-modal__hint">Reboots the {onPi ? "Pi (every camera on it)" : "module"} - reconnects automatically</span>
+                </button>}
+                {piWide && <div className="actions-modal__divider" />}
+                {piWide && <button type="button" className="actions-modal__item actions-modal__item--danger"
                   onClick={() => { setShutdownTarget(true); setShowActions(false); }}>
                   <span>Shutdown</span>
-                  <span className="actions-modal__hint">Powers off - reconnects when switched back on</span>
-                </button>
-              </>) : (
+                  <span className="actions-modal__hint">Powers off{onPi ? " the Pi (every camera on it)" : ""} - reconnects when switched back on</span>
+                </button>}
+              </>) : scope === "pi" ? (
+                <p className="actions-modal__hint">Every camera on this Pi is offline. Remove each from its own row.</p>
+              ) : (
                 <button type="button" className="actions-modal__item actions-modal__item--danger"
                   onClick={() => { setRemoveTarget(true); setShowActions(false); }}>
                   <span>Remove</span>
@@ -277,6 +315,7 @@ function ModuleActionsMenu({ id, name, isOnline }) {
           <div className="modal actions-confirm-modal" onClick={e => e.stopPropagation()}>
             <p>Run mend on <strong>{name}</strong>?</p>
             <p className="modal-subtext">Rebuilds dependencies, regenerates the service file, and restarts the service. Takes a few minutes; the module will briefly go offline then reconnect automatically.</p>
+            {onPi && piWarning("Mend runs once for")}
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleMendConfirm}>Run mend</button>
               <button className="save-button" type="button" onClick={() => setMendTarget(false)}>Cancel</button>
@@ -310,6 +349,7 @@ function ModuleActionsMenu({ id, name, isOnline }) {
               included), and its old entry here is replaced once it reconnects. Takes a minute
               or two, longer if packages need downloading. Not possible while it records.
             </p>
+            {onPi && piWarning("This reprovisions")}
             <div className="modal-buttons">
               <button className="reset-button" type="button" disabled={!newType} onClick={handleTypeConfirm}>Change type</button>
               <button className="save-button" type="button" onClick={() => setTypeTarget(false)}>Cancel</button>
@@ -323,6 +363,8 @@ function ModuleActionsMenu({ id, name, isOnline }) {
           <div className="modal actions-confirm-modal" onClick={e => e.stopPropagation()}>
             <p>Restart service on <strong>{name}</strong>?</p>
             <p className="modal-subtext">The saviour service will restart. The module will briefly go offline then reconnect automatically.</p>
+            {inst && (restartAll ? piWarning("This restarts SAVIOUR on")
+              : <p className="modal-subtext">Only this camera restarts; the Pi&apos;s other cameras keep running.</p>)}
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleRestartConfirm}>Restart</button>
               <button className="save-button" type="button" onClick={() => setRestartTarget(false)}>Cancel</button>
@@ -336,6 +378,7 @@ function ModuleActionsMenu({ id, name, isOnline }) {
           <div className="modal actions-confirm-modal" onClick={e => e.stopPropagation()}>
             <p>Reboot <strong>{name}</strong>?</p>
             <p className="modal-subtext">The module will reboot and reconnect automatically. Any active recording will be interrupted.</p>
+            {onPi && piWarning("This reboots")}
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleRebootConfirm}>Reboot</button>
               <button className="save-button" type="button" onClick={() => setRebootTarget(false)}>Cancel</button>
@@ -351,6 +394,7 @@ function ModuleActionsMenu({ id, name, isOnline }) {
             <p className="modal-subtext">
               The module will power off. It will be re-added automatically when it comes back online.
             </p>
+            {onPi && piWarning("This powers off")}
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleShutdownConfirm}>Shutdown</button>
               <button className="save-button" type="button" onClick={() => setShutdownTarget(false)}>Cancel</button>

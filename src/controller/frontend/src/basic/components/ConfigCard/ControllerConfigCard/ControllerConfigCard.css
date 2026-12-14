@@ -9,6 +9,13 @@
   flex: 0 1 680px;
 }
 
+/* The Rig tab's seven-column table needs ~760px: widen the card while it is
+   open (it still scrolls sideways in a narrower window). */
+.controller-config-card .config-form:has(.rig-profile-section) {
+  max-width: 960px;
+  flex-basis: 960px;
+}
+
 .export-config-preview {
   font-size: 0.85em;
   opacity: 0.65;

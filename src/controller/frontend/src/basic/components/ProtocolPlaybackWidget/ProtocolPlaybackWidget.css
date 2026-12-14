@@ -9,3 +9,6 @@
 .ppw-next { flex: 1; min-width: 12em; }
 .ppw-session { opacity: 0.6; font-size: 0.85em; }
 .ppw-note { margin: 0; opacity: 0.55; font-size: 0.75em; }
+/* Timeline first: its zoom toolbar moves below the plot. */
+.ppw .ptl { display: flex; flex-direction: column; }
+.ppw .ptl-toolbar { order: 1; margin-top: 4px; }

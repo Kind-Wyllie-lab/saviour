@@ -52,6 +52,9 @@ class ModuleConfigState:
     status:        ConfigSyncStatus = ConfigSyncStatus.UNKNOWN
     pending_since: float = 0.0
     diffs:         list[tuple] = field(default_factory=list)  # [(path, true_val, target_val)]
+    # Why the module refused the last set_config (e.g. a dual_camera cap),
+    # shown on the card while status is FAILED.
+    error:         str = ""
 
 
 @dataclass
@@ -310,10 +313,13 @@ class Modules:
         if module is None:
             return
         module.ready_message = message
-        if ready:
-            if module.status != ModuleStatus.RECORDING:
-                module.status = ModuleStatus.READY
-                module.ready_time = time.time()
+        # A recording module stays RECORDING either way: its own readiness
+        # check fails while it records ("Module is currently recording").
+        if module.status == ModuleStatus.RECORDING:
+            pass
+        elif ready:
+            module.status = ModuleStatus.READY
+            module.ready_time = time.time()
         else:
             module.status = ModuleStatus.NOT_READY
         self.broadcast_updated_modules()
@@ -526,6 +532,7 @@ class Modules:
             state.target_config = config
             state.status = ConfigSyncStatus.PENDING
             state.pending_since = time.time()
+            state.error = ""
 
         self.broadcast_updated_modules()
 
@@ -535,6 +542,7 @@ class Modules:
         state = self._config_states.get(module_id)
         if state:
             state.status = ConfigSyncStatus.FAILED
+            state.error = str(reason or "")
             self.logger.error(
                 f"set_config failed for {module_id}: {reason or 'unknown reason'}"
             )
@@ -743,9 +751,12 @@ class Modules:
             if state:
                 m["config_sync_status"] = state.status.value
                 m["config_diffs"] = state.diffs
+                m["config_sync_error"] = (
+                    state.error if state.status == ConfigSyncStatus.FAILED else "")
             else:
                 m["config_sync_status"] = ConfigSyncStatus.UNKNOWN.value
                 m["config_diffs"] = []
+                m["config_sync_error"] = ""
 
             result[module_id] = m
         return result

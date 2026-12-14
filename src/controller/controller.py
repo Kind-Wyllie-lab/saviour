@@ -70,6 +70,9 @@ from src.controller.quick_setup import (
 )
 from src.controller.recording import Recording
 from src.controller.rig_check import RigMonitor
+from src.controller.session_groups import (
+    register_socket_handlers as register_session_group_handlers,
+)
 from src.controller.sound_library import SoundLibrary
 from src.controller.sound_library import register as register_sound_library
 from src.controller.ttl_lines import TTLLineStore
@@ -186,6 +189,8 @@ class Controller(ABC):
             get_modules=self.modules.get_modules,
             send_command=self.communication.send_command,
             controller_url=self._own_url, logger=self.logger)
+        threading.Thread(target=self._seed_sound_presets, daemon=True,
+                         name="sound-presets").start()
         # TTL lines confirmed on the acquisition system (Open Ephys etc.) and
         # the last alignment that proved them (plans/ttl-applications-ephys-sync.md).
         self.ttl_lines = TTLLineStore()
@@ -209,6 +214,10 @@ class Controller(ABC):
                               is_admin=self.web._is_authenticated,
                               get_session=self._session_record,
                               logger=self.logger)
+        register_session_group_handlers(
+            self.web.socketio,
+            self.config.get("export.mount_path", "/home/pi/controller_share"),
+            is_admin=self.web._is_authenticated, logger=self.logger)
         # Expected hardware for this rig type (plans/rig-expected-hardware.md):
         # re-evaluated every few seconds, changes pushed as `rig_check`.
         self.rig_monitor = RigMonitor(
@@ -838,6 +847,19 @@ class Controller(ABC):
             "username": str(section.get("username", "") or "").strip(),
             "password": str(section.get("password", "") or ""),
         }
+
+    def _seed_sound_presets(self) -> None:
+        """Add the stock stimulus sounds not offered before (rendering them
+        takes a few seconds, so off the startup path) and tell the sound
+        modules."""
+        try:
+            added = self.sound_library.seed_presets()
+        except Exception as e:  # noqa: BLE001 -- never take startup down for presets
+            self.logger.warning(f"Sound presets not added: {e}")
+            return
+        if added:
+            self.logger.info(f"Sound library: added {len(added)} preset(s)")
+            self.push_sound_library()
 
     def _own_url(self) -> str:
         """Where modules reach this controller's web server."""

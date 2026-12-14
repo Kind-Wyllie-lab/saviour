@@ -30,6 +30,7 @@ def _web(**config_overrides):
     }
     facade.get_recording_sessions.return_value = {}
     facade.get_recording_status.return_value = False
+    facade.get_system_state.return_value = {"sessions_active": 0, "recording": False}
     facade.get_uptime.return_value = 123
     facade.get_ptp_sync.return_value = 0
     facade.get_modules_by_target.return_value = {}
@@ -558,6 +559,25 @@ class TestSystemUpdate:
                 "/api/v1/system/update", json={}, headers=_auth(password))
             assert resp.status_code == 409
             assert resp.get_json()["error"]["code"] == "update_unavailable"
+        finally:
+            for pt in patches:
+                pt.stop()
+
+    def test_post_deploy_modules_refused_during_session(self):
+        web, password = _web()
+        web.facade.get_system_state = MagicMock(
+            return_value={"sessions_active": 1, "recording": True})
+        patches, mocks = self._patch_su()
+        for pt in patches:
+            pt.start()
+        try:
+            resp = web.app.test_client().post(
+                "/api/v1/system/update", json={"deploy_modules": True},
+                headers=_auth(password))
+            assert resp.status_code == 409
+            assert resp.get_json()["error"]["code"] == "session_active"
+            mocks["pull_and_reset"].assert_not_called()
+            mocks["notify_modules"].assert_not_called()
         finally:
             for pt in patches:
                 pt.stop()

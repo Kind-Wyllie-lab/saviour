@@ -15,6 +15,8 @@ import useRigCheck from "/src/hooks/useRigCheck";
 import { RigCheckSummary } from "../../components/RigCheck/RigCheckList";
 import "./System.css";
 import { moduleKindLabel } from "/src/basic/utils/ttlApplications";
+import { piInstance } from "/src/basic/utils/piInstances";
+import { cameraPort } from "/src/basic/utils/streamUrls";
 import QuickSetupButton from "/src/basic/components/QuickSetup/QuickSetupButton";
 import { formatUtc } from "/src/basic/utils/time";
 
@@ -168,7 +170,9 @@ export default function System() {
     return () => clearInterval(id);
   }, [refresh]);
 
-  // Build rows grouped by group (defaults to type), then sorted by name within each group
+  // Build rows grouped by group (defaults to type), then sorted by name within
+  // each group. Modules sharing one Pi (a dual_camera Pi's per-camera
+  // modules) become one Pi item: the Pi row, then a row per camera.
   const groupedModuleRows = useMemo(() => {
     const rows = Object.entries(modules)
       .map(([id, m]) => ({
@@ -176,16 +180,39 @@ export default function System() {
         name: m.name ?? id,
         group: m.group || m.type || id,
         ...moduleHealth[id],
-      }))
-      .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+      }));
 
-    // Build [{group, rows:[]}] structure
-    const groups = [];
+    const pis = new Map();
     for (const row of rows) {
-      if (!groups.length || groups[groups.length - 1].group !== row.group) {
-        groups.push({ group: row.group, rows: [] });
+      const inst = piInstance(row.id);
+      if (!inst) continue;
+      if (!pis.has(inst.pi)) pis.set(inst.pi, []);
+      pis.get(inst.pi).push({ ...row, index: inst.index });
+    }
+    const items = [];
+    for (const row of rows) {
+      const inst = piInstance(row.id);
+      if (!inst) { items.push({ kind: "module", key: row.id, group: row.group, name: row.name, row }); continue; }
+      const members = pis.get(inst.pi);
+      if (!members) continue;                 // already added
+      pis.delete(inst.pi);
+      members.sort((a, b) => a.index - b.index);
+      // Pi-wide figures and actions come from camera 0 while it's online
+      // (it handles PTP, updates, mend, type changes), else any online camera.
+      const primary = members.find(r => modules[r.id]?.online) ?? members[0];
+      const lead = members.find(r => r.index === 0) ?? members[0];
+      const target = modules[lead.id]?.online ? lead : primary;
+      items.push({ kind: "pi", key: inst.pi, group: lead.group, name: inst.pi, members, primary, target });
+    }
+    items.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+
+    // Build [{group, items:[]}] structure
+    const groups = [];
+    for (const item of items) {
+      if (!groups.length || groups[groups.length - 1].group !== item.group) {
+        groups.push({ group: item.group, items: [] });
       }
-      groups[groups.length - 1].rows.push(row);
+      groups[groups.length - 1].items.push(item);
     }
     return groups;
   }, [moduleHealth, modules]);
@@ -231,6 +258,18 @@ export default function System() {
   };
 
   // ── Controller actions ────────────────────────────────────────────────────
+  // Pis (dual_camera) whose camera rows are shown; collapsed by default,
+  // remembered in this browser.
+  const [expandedPis, setExpandedPis] = useState(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("system.expandedPis") ?? "[]")); }
+    catch { return new Set(); }
+  });
+  const togglePi = (key) => setExpandedPis((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    try { localStorage.setItem("system.expandedPis", JSON.stringify([...next])); } catch { /* private mode */ }
+    return next;
+  });
   const [showControllerActions, setShowControllerActions] = useState(false);
   const [controllerActionTarget, setControllerActionTarget] = useState(null); // "restart_service" | "reboot" | "shutdown"
 
@@ -240,6 +279,8 @@ export default function System() {
     if (controllerActionTarget === "restart_service") {
       socket.emit("restart_saviour_controller_service");
       setDeviceStatuses({ controller: "restarting" });
+    } else if (controllerActionTarget === "mend") {
+      socket.emit("run_controller_mend");
     } else if (controllerActionTarget === "reboot") {
       socket.emit("reboot_controller");
     } else if (controllerActionTarget === "shutdown") {
@@ -250,6 +291,16 @@ export default function System() {
     }
     setControllerActionTarget(null);
   };
+
+  // run_controller_mend's answer: started, or why not (session active, already running)
+  useEffect(() => {
+    const onMend = (d) => {
+      if (d?.ok) setDeviceStatuses(prev => ({ ...prev, controller: "restarting" }));
+      window.alert(d?.message ?? (d?.ok ? "Mend started" : "Mend failed"));
+    };
+    socket.on("controller_mend_status", onMend);
+    return () => socket.off("controller_mend_status", onMend);
+  }, []);
 
   // ── Set controller time ───────────────────────────────────────────────────
   const [showClockModal, setShowClockModal] = useState(false);
@@ -280,6 +331,11 @@ export default function System() {
   // ── Update all devices (ZIP-based deploy) ────────────────────────────────
   const [stagedMeta, setStagedMeta] = useState(null); // { version, size, filename } or null
   const [deviceStatuses, setDeviceStatuses] = useState({}); // id → "updating" | "restarting" | { success, output }
+  // Per-module detail while a module update is in flight (module_update_progress):
+  // id → { stage, pct, bytes, total, output, startedAt, restartAt }
+  const [updateProgress, setUpdateProgress] = useState({});
+  const noteProgress = (id, patch) =>
+    setUpdateProgress(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   // Pre-update controller snapshots available to revert to, newest first.
   const [controllerBackups, setControllerBackups] = useState([]);
 
@@ -300,9 +356,31 @@ export default function System() {
 
   useEffect(() => {
     const onModuleResult = (data) => {
-      setDeviceStatuses(prev => ({ ...prev, [data.module_id]: { success: data.success, output: data.output } }));
+      if (data.success) {
+        // Applied, but not done: the module restarts onto the new code.
+        // "Updated" once its health shows a fresh uptime (effect below).
+        noteProgress(data.module_id, { stage: "restarting", restartAt: Date.now(), output: data.output });
+        setDeviceStatuses(prev => ({ ...prev, [data.module_id]: "restarting" }));
+      } else {
+        setDeviceStatuses(prev => ({ ...prev, [data.module_id]: { success: false, output: data.output } }));
+      }
+    };
+    const onModuleProgress = (data) => {
+      const { module_id: id, ...rest } = data;
+      if (rest.stage === "sibling") {
+        // Camera 1+ of a dual_camera Pi: camera 0 applies it and restarts both.
+        noteProgress(id, { ...rest, restartAt: Date.now() });
+        setDeviceStatuses(prev => ({ ...prev, [id]: "restarting" }));
+        return;
+      }
+      noteProgress(id, rest);
+      setDeviceStatuses(prev => (prev[id] === undefined ? { ...prev, [id]: "updating" } : prev));
     };
     const onDeployStatus = (data) => {
+      if (data.stage === "modules_refused") {
+        window.alert(data.message ?? "Modules not updated: a session is recording.");
+        return;
+      }
       if (data.stage === "modules_notified") {
         // The update modal's "Deploy to modules" targets modules only — the
         // controller is updated by its own step ("Update controller"), so it
@@ -310,6 +388,12 @@ export default function System() {
         setDeviceStatuses(prev => {
           const next = { ...prev };
           moduleList.forEach(m => { if (!next[m.id]) next[m.id] = "updating"; });
+          return next;
+        });
+        const now = Date.now();
+        setUpdateProgress(prev => {
+          const next = { ...prev };
+          moduleList.forEach(m => { next[m.id] = { stage: "sent", startedAt: now }; });
           return next;
         });
       }
@@ -344,18 +428,46 @@ export default function System() {
       socket.emit("get_controller_backups");
     };
     socket.on("module_update_result", onModuleResult);
+    socket.on("module_update_progress", onModuleProgress);
     socket.on("deploy_update_status", onDeployStatus);
     socket.on("deploy_update_error", onDeployError);
     socket.on("auth_required", onAuthRequired);
     socket.on("connect", onReconnect);
     return () => {
       socket.off("module_update_result", onModuleResult);
+      socket.off("module_update_progress", onModuleProgress);
       socket.off("deploy_update_status", onDeployStatus);
       socket.off("deploy_update_error", onDeployError);
       socket.off("auth_required", onAuthRequired);
       socket.off("connect", onReconnect);
     };
   }, [moduleList]);
+
+  // A restarting module is updated once it heartbeats with an uptime shorter
+  // than the time since it said it was restarting. Health is polled faster
+  // while any module is restarting.
+  const anyRestarting = Object.entries(deviceStatuses)
+    .some(([id, st]) => id !== "controller" && st === "restarting");
+  useEffect(() => {
+    if (!anyRestarting) return undefined;
+    const t = setInterval(refresh, 4000);
+    return () => clearInterval(t);
+  }, [anyRestarting, refresh]);
+  useEffect(() => {
+    const done = {};
+    for (const [id, st] of Object.entries(deviceStatuses)) {
+      if (id === "controller" || st !== "restarting") continue;
+      const at = updateProgress[id]?.restartAt;
+      const h = moduleHealth[id];
+      if (!at || !h?.uptime || !h?.last_heartbeat) continue;
+      const sinceRestart = (h.last_heartbeat * 1000 - at) / 1000;
+      if (sinceRestart > 0 && h.uptime < sinceRestart + 5) {
+        done[id] = { success: true,
+          output: `Restarted on ${modules[id]?.version ?? h.version ?? "the new version"}` };
+      }
+    }
+    if (Object.keys(done).length) setDeviceStatuses(prev => ({ ...prev, ...done }));
+  }, [moduleHealth, deviceStatuses, updateProgress, modules]);
 
   const updateDevices = useMemo(() => {
     if (Object.keys(deviceStatuses).length === 0) return [];
@@ -384,11 +496,133 @@ export default function System() {
   const [mendAllTarget, setMendAllTarget] = useState(false);
   const [mendAllStatus, setMendAllStatus] = useState(null); // null | "sent"
 
+  // Reboot every module (not the controller). Moved here from the old
+  // ModuleList bulk buttons; Update All is the Version column's Update panel.
+  const [rebootAllTarget, setRebootAllTarget] = useState(false);
+  const [rebootAllStatus, setRebootAllStatus] = useState(null); // null | "sent"
+  const recordingCount = moduleList.filter((m) => m.status === "RECORDING").length;
+
+  const handleRebootAllConfirm = () => {
+    socket.emit("send_command", { module_id: "all", type: "reboot", params: {} });
+    setRebootAllTarget(false);
+    setRebootAllStatus("sent");
+    setTimeout(() => setRebootAllStatus(null), 5000);
+  };
+
   const handleMendAllConfirm = () => {
     socket.emit("send_command", { module_id: "all", type: "run_mend", params: {} });
     setMendAllTarget(false);
     setMendAllStatus("sent");
     setTimeout(() => setMendAllStatus(null), 5000);
+  };
+
+  const dash = <span className="cell--muted">-</span>;
+
+  // One module's row. With `pi`, it's one camera on a shared Pi: the Pi-wide
+  // columns (IP, version, CPU, temp, memory, disk, time sync) are on the Pi
+  // row above, so this row shows the camera's own preview port instead of
+  // the IP, and its version only when it differs from the Pi's.
+  const moduleRow = (row, pi = null) => {
+    const isOnline = modules[row.id]?.online ?? false;
+    const connStatus = isOnline ? (row.status ?? "online") : "offline";
+    const moduleStatus = modules[row.id]?.status ?? null;
+    const version = modules[row.id]?.version ?? "-";
+    const piVersion = pi ? modules[pi.primary.id]?.version : null;
+    const classes = [!isOnline && "system-table__offline-row", pi && "system-table__pi-member-row"]
+      .filter(Boolean).join(" ");
+    return (
+      <tr key={row.id} className={classes}>
+        <td>
+          <span className="device-name">{row.name}</span>
+          {pi && <span className="cell--muted" style={{ marginLeft: 6 }}>camera {row.index}</span>}
+          {moduleKindLabel(modules[row.id]) && (
+            <span className="cell--muted" style={{ marginLeft: 6 }}>{moduleKindLabel(modules[row.id])}</span>
+          )}
+          {isOnline && row.audio_clip_pct != null && row.audio_clip_pct >= 0.5 && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title="Audio is clipping on the loudest AudioMoth — lower the gain">
+              CLIP {row.audio_clip_pct.toFixed(1)}%
+            </span>
+          )}
+          {isOnline && row.frame_clip_pct != null && row.frame_clip_pct >= 5 && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title="Frame is over/under-exposed — check exposure and gain">
+              EXPOSURE {row.frame_clip_pct.toFixed(0)}%
+            </span>
+          )}
+          {isOnline && restartingBadge(row.supervised_threads)}
+          {isOnline && row.hardware_fault && (
+            <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
+              title={row.hardware_fault}>
+              NO HARDWARE
+            </span>
+          )}
+          <span className="device-id">{row.id}</span>
+        </td>
+        <td>{connectionCell(connStatus)}</td>
+        <td>{isOnline ? activityCell(moduleStatus) : dash}</td>
+        {pi ? <>
+          <td className="cell--muted" title="This camera's preview port">:{cameraPort(row.id)}</td>
+          <td className="cell--muted">{version !== piVersion ? version : ""}</td>
+          <td /><td /><td /><td /><td />
+        </> : <>
+          <td className="cell--muted">{modules[row.id]?.ip ?? "-"}</td>
+          <td className="cell--muted">{version}</td>
+          <td>{isOnline ? cpuCell(row.cpu_usage) : dash}</td>
+          <td>{isOnline ? tempCell(row.cpu_temp, row.throttled) : dash}</td>
+          <td>{isOnline ? memoryCell(row.memory_usage, row.memory_total_gb) : dash}</td>
+          <td>{isOnline ? diskCell(row.disk_space, row.disk_used_gb, row.disk_total_gb) : dash}</td>
+          <td>{isOnline ? ptpPairCell(row.ptp4l_offset_ns, row.phc2sys_offset_ns) : dash}</td>
+        </>}
+        <td className="cell--muted">{timeAgo(row.last_heartbeat)}</td>
+        <td>
+          <ModuleActionsMenu id={row.id} name={row.name} isOnline={isOnline}
+            scope={pi ? "camera" : "module"} />
+        </td>
+      </tr>
+    );
+  };
+
+  // The Pi a set of per-camera modules runs on: its health once, and the
+  // Pi-wide actions (sent to camera 0 while it's online).
+  const piRow = ({ key, members, primary, target }) => {
+    const online = members.filter(r => modules[r.id]?.online);
+    const anyOnline = online.length > 0;
+    const p = primary;
+    const connStatus = !anyOnline ? "offline"
+      : online.length < members.length ? "suspected" : (p.status ?? "online");
+    return (
+      <tr key={`pi-${key}`} className={`system-table__pi-row${expandedPis.has(key) ? " system-table__pi-row--open" : ""}${anyOnline ? "" : " system-table__offline-row"}`}>
+        <td>
+          <button type="button" className="system-table__pi-toggle"
+            aria-expanded={expandedPis.has(key)}
+            title={expandedPis.has(key) ? "Hide this Pi's cameras" : "Show this Pi's cameras"}
+            onClick={() => togglePi(key)}>
+            {expandedPis.has(key) ? "▾" : "▸"}
+          </button>
+          <span className="system-table__pi-name">
+            <span className="device-name">{key}</span>
+            <span className="cell--muted">
+              Pi · {members.length} cameras{anyOnline && online.length < members.length ? ` (${online.length} online)` : ""}
+            </span>
+          </span>
+        </td>
+        <td>{connectionCell(connStatus)}</td>
+        <td>{dash}</td>
+        <td className="cell--muted">{modules[p.id]?.ip ?? "-"}</td>
+        <td className="cell--muted">{modules[p.id]?.version ?? "-"}</td>
+        <td>{anyOnline ? cpuCell(p.cpu_usage) : dash}</td>
+        <td>{anyOnline ? tempCell(p.cpu_temp, p.throttled) : dash}</td>
+        <td>{anyOnline ? memoryCell(p.memory_usage, p.memory_total_gb) : dash}</td>
+        <td>{anyOnline ? diskCell(p.disk_space, p.disk_used_gb, p.disk_total_gb) : dash}</td>
+        <td>{anyOnline ? ptpPairCell(p.ptp4l_offset_ns, p.phc2sys_offset_ns) : dash}</td>
+        <td className="cell--muted">{timeAgo(Math.max(...members.map(r => r.last_heartbeat ?? 0)) || null)}</td>
+        <td>
+          <ModuleActionsMenu id={target.id} name={`${key} (Pi, ${members.length} cameras)`}
+            isOnline={modules[target.id]?.online ?? false} scope="pi" />
+        </td>
+      </tr>
+    );
   };
 
   return (
@@ -428,6 +662,15 @@ export default function System() {
             title={!loggedIn ? "Login required for this action" : "Run mend.sh on every module (not the controller)"}
           >
             {mendAllStatus === "sent" ? "Mend requested" : "Mend All Modules"}
+          </button>
+          <button
+            className="refresh-btn refresh-btn--danger"
+            type="button"
+            onClick={() => setRebootAllTarget(true)}
+            disabled={!loggedIn || moduleList.length === 0}
+            title={!loggedIn ? "Login required for this action" : "Reboot every module (not the controller)"}
+          >
+            {rebootAllStatus === "sent" ? "Reboot requested" : "Reboot All Modules"}
           </button>
         </div>}
       </div>
@@ -529,65 +772,24 @@ export default function System() {
                   No module health data yet - waiting for first heartbeat
                 </td>
               </tr>
-            ) : groupedModuleRows.map(({ group, rows }) => [
+            ) : groupedModuleRows.map(({ group, items }) => [
               <tr key={`group-${group}`} className="system-table__group-header">
                 <td colSpan={12}>{group}</td>
               </tr>,
-              ...rows.map((row) => {
-                const isOnline = modules[row.id]?.online ?? false;
-                const connStatus = isOnline ? (row.status ?? "online") : "offline";
-                const moduleStatus = modules[row.id]?.status ?? null;
-                return (
-                  <tr key={row.id} className={!isOnline ? "system-table__offline-row" : ""}>
-                    <td>
-                      <span className="device-name">{row.name}</span>
-                      {moduleKindLabel(modules[row.id]) && (
-                        <span className="cell--muted" style={{ marginLeft: 6 }}>{moduleKindLabel(modules[row.id])}</span>
-                      )}
-                      {isOnline && row.audio_clip_pct != null && row.audio_clip_pct >= 0.5 && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title="Audio is clipping on the loudest AudioMoth — lower the gain">
-                          CLIP {row.audio_clip_pct.toFixed(1)}%
-                        </span>
-                      )}
-                      {isOnline && row.frame_clip_pct != null && row.frame_clip_pct >= 5 && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title="Frame is over/under-exposed — check exposure and gain">
-                          EXPOSURE {row.frame_clip_pct.toFixed(0)}%
-                        </span>
-                      )}
-                      {isOnline && restartingBadge(row.supervised_threads)}
-                      {isOnline && row.hardware_fault && (
-                        <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
-                          title={row.hardware_fault}>
-                          NO HARDWARE
-                        </span>
-                      )}
-                      <span className="device-id">{row.id}</span>
-                    </td>
-                    <td>{connectionCell(connStatus)}</td>
-                    <td>{isOnline ? activityCell(moduleStatus) : <span className="cell--muted">-</span>}</td>
-                    <td className="cell--muted">{modules[row.id]?.ip ?? "-"}</td>
-                    <td className="cell--muted">{modules[row.id]?.version ?? "-"}</td>
-                    <td>{isOnline ? cpuCell(row.cpu_usage)    : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? tempCell(row.cpu_temp, row.throttled) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? memoryCell(row.memory_usage, row.memory_total_gb) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? diskCell(row.disk_space, row.disk_used_gb, row.disk_total_gb) : <span className="cell--muted">-</span>}</td>
-                    <td>{isOnline ? ptpPairCell(row.ptp4l_offset_ns, row.phc2sys_offset_ns) : <span className="cell--muted">-</span>}</td>
-                    <td className="cell--muted">{timeAgo(row.last_heartbeat)}</td>
-                    <td>
-                      <ModuleActionsMenu id={row.id} name={row.name} isOnline={isOnline} />
-                    </td>
-                  </tr>
-                );
-              }),
+              ...items.flatMap((item) => item.kind === "module"
+                ? [moduleRow(item.row)]
+                : [piRow(item), ...(expandedPis.has(item.key)
+                  ? item.members.map((row) => moduleRow(row, item)) : [])]),
             ])}
           </tbody>
         </table>
       </div>}
       {showUpdateProgress && updateDevices.length > 0 && (
         <UpdateProgressModal
-          rows={updateDevices.map(({ id, name }) => ({ id, name, status: deviceStatuses[id] }))}
+          rows={updateDevices.map(({ id, name }) => ({
+            id, name, status: deviceStatuses[id], progress: updateProgress[id],
+          }))}
+          packageSize={stagedMeta?.size_bytes}
           onClose={() => setShowUpdateProgress(false)}
         />
       )}
@@ -683,6 +885,12 @@ export default function System() {
               </button>
               <button type="button" className="actions-modal__item" disabled={!loggedIn}
                 title={loggedIn ? undefined : "Login required for this action"}
+                onClick={() => { setControllerActionTarget("mend"); setShowControllerActions(false); }}>
+                <span>Run mend</span>
+                <span className="actions-modal__hint">Repairs packages, Python env and service file, rebuilds the web UI, then restarts - a few minutes</span>
+              </button>
+              <button type="button" className="actions-modal__item" disabled={!loggedIn}
+                title={loggedIn ? undefined : "Login required for this action"}
                 onClick={() => { setControllerActionTarget("reboot"); setShowControllerActions(false); }}>
                 <span>Reboot</span>
                 <span className="actions-modal__hint">Reboots the controller Pi - reconnects automatically</span>
@@ -709,6 +917,10 @@ export default function System() {
               <p>Restart the controller service?</p>
               <p className="modal-subtext">The SAVIOUR program will restart. The controller will briefly disconnect then reconnect automatically.</p>
             </>}
+            {controllerActionTarget === "mend" && <>
+              <p>Run mend on the controller?</p>
+              <p className="modal-subtext">Runs mend.sh: installs missing packages, rebuilds the Python environment and the web UI, rewrites the service file, then restarts the SAVIOUR program. Takes a few minutes; this page reconnects when it's back. Refused while a session is active. If a reboot is needed (NVMe / PoE power settings) the log says so.</p>
+            </>}
             {controllerActionTarget === "reboot" && <>
               <p>Reboot the controller?</p>
               <p className="modal-subtext">The controller Pi will reboot. It will reconnect automatically after restart. Any active recording sessions will be interrupted.</p>
@@ -730,6 +942,7 @@ export default function System() {
             <div className="modal-buttons">
               <button className="reset-button" type="button" onClick={handleControllerActionConfirm}>
                 {controllerActionTarget === "restart_service" ? "Restart"
+                  : controllerActionTarget === "mend" ? "Run mend"
                   : controllerActionTarget === "reboot" ? "Reboot"
                   : controllerActionTarget === "revert" ? "Revert"
                   : "Shutdown"}
@@ -746,6 +959,27 @@ export default function System() {
           controllerTime={displayedControllerMs ? new Date(displayedControllerMs).toISOString() : controllerHealth?.controller_time}
           onClose={() => setShowClockModal(false)}
         />
+      )}
+
+      {rebootAllTarget && (
+        <div className="modal-overlay" onClick={() => setRebootAllTarget(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <p>Reboot all {moduleList.length} module(s)?</p>
+            {recordingCount > 0 && (
+              <p className="modal-subtext val--danger">
+                {recordingCount} module(s) are recording now: their recordings will be interrupted.
+              </p>
+            )}
+            <p className="modal-subtext">
+              Each module goes offline for about a minute and reconnects by itself. The
+              controller is not included: use its own Actions menu for that.
+            </p>
+            <div className="modal-buttons">
+              <button className="reset-button" type="button" onClick={handleRebootAllConfirm}>Reboot all</button>
+              <button className="save-button" type="button" onClick={() => setRebootAllTarget(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {mendAllTarget && (

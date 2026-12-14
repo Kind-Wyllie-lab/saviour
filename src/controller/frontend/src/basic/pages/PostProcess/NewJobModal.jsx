@@ -4,12 +4,14 @@ import socket from "/src/socket";
 import { formatUtc } from "/src/basic/utils/time";
 import ComposeEditor from "./ComposeEditor";
 import EphysAlignPanel from "./EphysAlignPanel";
+import GroupFilesPanel from "./GroupFilesPanel";
 import NwbExportPanel from "./NwbExportPanel";
 
 const TOOL_TITLES = {
   compose: "Compose video",
   nwb: "NWB export",
   ephys: "Ephys alignment",
+  groups: "File by box",
 };
 
 /**
@@ -19,7 +21,7 @@ const TOOL_TITLES = {
  * the page's list; ephys is several steps (upload, align, accelerometer),
  * so it stays open until closed.
  *
- * `modal`: { tool: null | "compose" | "nwb" | "ephys", loadJob?, nwbSettings? }.
+ * `modal`: { tool: null | "compose" | "nwb" | "ephys" | "groups", loadJob?, nwbSettings? }.
  */
 export default function NewJobModal({
   modal, onTool, onClose, sessionName, session, files, hasVideo, jobs, ephysSession,
@@ -74,8 +76,13 @@ export default function NewJobModal({
       badge: ephysSession && !model ? "Do this first: the video can then show the headstage" : "",
       muted: !ephysSession && !jobs.ephysUploaded,
     },
+    groups: {
+      blurb: "The session's files sorted into a folder per group (e.g. habitat box), linked not copied.",
+      meta: "Uses each module's Group setting",
+    },
   };
-  const order = ephysSession && !model ? ["ephys", "compose", "nwb"] : ["compose", "nwb", "ephys"];
+  const order = ephysSession && !model ? ["ephys", "compose", "nwb", "groups"]
+    : ["compose", "nwb", "ephys", "groups"];
 
   return createPortal(
     <div className="modal-overlay pp-modal-overlay">
@@ -139,6 +146,7 @@ export default function NewJobModal({
             </>
           )}
           {tool === "ephys" && <EphysAlignPanel sessionName={sessionName} />}
+          {tool === "groups" && <GroupFilesPanel sessionName={sessionName} />}
         </div>
       </div>
     </div>,

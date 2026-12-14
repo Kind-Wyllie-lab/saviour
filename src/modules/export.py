@@ -13,6 +13,8 @@ Author: Andrew SG
 Created: 12/06/2025
 """
 
+import datetime
+import json
 import logging
 import os
 import pathlib
@@ -22,7 +24,7 @@ import subprocess
 import threading
 import time
 
-from src.modules.config import Config
+from src.modules.config import Config, sanitise_config
 from src.shared import timestamps
 from src.shared.cifs import cifs_mount_cmd
 
@@ -102,7 +104,9 @@ class _ExportProgress:
 
 class Export:
     """Manages Samba based file exports"""
-    def __init__(self, module_id: str, config: Config):
+    shape_traffic = True  # see __init__
+
+    def __init__(self, module_id: str, config: Config, shape_traffic: bool = True):
         self.module_id = module_id
         self.config = config
         self.logger = logging.getLogger(__name__)
@@ -132,6 +136,11 @@ class Export:
         # the egress qdisc leaves a trace, rather than the save just reporting
         # success. Kept as an attribute for a future health/readiness surface.
         self.tc_last_error: str | None = None
+        # eth0's egress qdisc is Pi-wide: on a dual_camera Pi only camera 0
+        # shapes it (its filter matches all SMB traffic to the share, so both
+        # cameras share one limit). Two processes rebuilding it at once
+        # collided and left it unshaped.
+        self.shape_traffic = shape_traffic
         self._update_samba_settings()
 
         self.exporting = False # Flag to indicate whether export in progress
@@ -641,7 +650,12 @@ class Export:
 
 
     def _export_config_file(self) -> bool:
-        """Export the module's active config for traceability."""
+        """Write the config this recording runs with to the session folder as
+        config.json: the module's live config (Config.get_all(), so a setting
+        changed but not saved to disk is included), secrets redacted, plus
+        `_exported_at` (ISO UTC). Was a copy of active_config.json from disk,
+        which missed unsaved settings and kept the source's mtime (2026-05-01
+        APA sessions carried a weeks-old shock zone). Once per session."""
         try:
             export_path = self.facade.get_current_session_name()
             export_path = self._setup_export(export_path)
@@ -653,14 +667,14 @@ class Export:
                 self.logger.info("Config already exported for this session; skipping")
                 return True
 
-            source = self.config.active_config_path
-            if os.path.exists(source):
-                shutil.copy2(source, dest_path)
-                self.logger.info(f"Exported active config: {dest_path}")
-                return True
-
-            self.logger.warning(f"Active config not found at {source}")
-            return False
+            snapshot = sanitise_config(self.config.get_all())
+            snapshot["_exported_at"] = datetime.datetime.now(
+                datetime.UTC).isoformat(timespec="seconds")
+            text = json.dumps(snapshot, indent=4, default=str)
+            with open(dest_path, "w") as f:
+                f.write(text)
+            self.logger.info(f"Exported running config: {dest_path}")
+            return True
 
         except Exception as e:
             self.logger.error(f"Error exporting config file: {e}")
@@ -737,6 +751,8 @@ class Export:
 
 
     def _clear_traffic_control_filter(self):
+        if not self.shape_traffic:
+            return
         self.logger.info("Clearing traffic control filters")
         try:
             # Check if the qdisc exists
@@ -786,6 +802,9 @@ class Export:
         set and logged loudly -- otherwise a config push that changed the rate
         would report a successful save while the OS-level shaping never changed.
         """
+        if not self.shape_traffic:
+            self.tc_last_error = None
+            return True
         self.logger.info(f"Applying new traffic control filter for {self.samba_share_ip} on samba port 445")
 
         if not self.samba_share_ip:

@@ -1,7 +1,63 @@
 # Dual-camera module: two cameras on one Pi 5
 
-Status: **planned, nothing built** (2026-12-08). Step 0 (bench test) decides
-whether to build it and sets the caps; nothing below it starts until then.
+Status (2026-12-10): **step 0.1 (encode load) done, steps 1-2 and the step 4
+basics built, not yet run on hardware.** Open: framesync with two clients on
+one Pi (step 0.2 / step 3), Pi grouping on module cards, Hailo (step 5), PoE
+power, the accept tests. Bench results: `docs/HARDWARE_NOTES.md` → "Two
+cameras on one Pi 5"; what was built: `docs/CHANGELOG.md` 2026-12-10.
+
+## Built (2026-12-10)
+
+- Type `src/modules/variants/dual_camera/`; `Module.MULTI_INSTANCE` with the
+  camera index from `SAVIOUR_CAMERA_INDEX` (`src/shared/service_unit.py`).
+- IDs `dual_camera_<mac4>c0` / `c1` (not `_c0`: keeps the controller's
+  type-from-ID and export's short ID unchanged).
+- **systemd: not a template unit.** Camera 0 stays `saviour.service` (so every
+  existing restart / journal / update path works), camera 1 is
+  `saviour-cam1.service`, `PartOf=saviour.service`. Written by
+  `saviour-config` from `CAMERA_INSTANCES=2` in `variant.conf`.
+- Camera 1 has its own config dir, recording folder, export mount, MJPEG port
+  (8081) and journal unit. Camera 0 alone restarts PTP and syncs SSH; an
+  update takes a Pi-wide lock.
+- Caps (step 2) from the bench: 2304x1296x30 px/s and 60 fps per camera, in
+  `dual_camera_config.json`; clamped at configure time, refused on save with
+  the reason shown on the card, over-limit presets greyed out.
+- System → Network: a row per module on a shared IP. Mock has a dual Pi.
+
+## Still to do
+
+Done on the rig (2026-12-11): provisioned `dual_camera_2904`, both cameras
+register, record, export and update from the controller; framesync with a
+local server + client (-37 us over 10 min, after the libcamera role-switch
+fix) and with both cameras as clients of another Pi (-192 us, agree to a few
+us); System page groups the two under one Pi row (collapsible), Pi-wide vs
+camera actions; over-cap frame rates clamped (not refused) from card, REST
+and the view editor.
+
+Open:
+- Accept tests below: compose/NWB with a single-camera Pi still to do.
+- 24 h run (2026-12-11/12, `dual_cap_24h-dual_camera-151658Z`, 2304x1296
+  @30 both, sync on): 24 h, 46 GB, 48/48 hourly exports, PTP p95 0.6 us,
+  99.6 % of frames matched (95 % within 98 us), no crash, no throttling
+  (51-60 C). **Not zero drops**: 0.30 % overall, 0.15-0.2 % in a normal
+  hour, 0.5-1.7 % in five hours where the Pi's CPU sat at ~93 % instead of
+  ~75 % for exactly one segment (rollover to rollover): two while previews
+  were watched, three at night with no UI client (20:17, 00:17, 03:17).
+  Cause of the night hours unknown: the Pi's journal is RAM-only
+  (`99-saviour.conf` missing, run `mend.sh`) and had rotated. Next long
+  run: log per-process CPU every minute.
+- Kill test (2026-12-14, `dual_kill_test-dual_camera-131706Z`): passed:
+  camera 0 recorded straight through (no frame gap > 200 ms); camera 1
+  back in 10 s, re-armed into the session once its PTP reported (47 s
+  after the kill); gap recorded (`not_recording`, 67 s, recovered). It
+  found a bug, fixed: the killed segment's timestamps CSV was empty (rows
+  sat in a 1 MiB buffer until close), so ~100 s of video had no frame
+  times. The gap record starts ~20 s before the kill (last heartbeat).
+- Camera 1 shows a rare 100-270 ms capture stall (one per session, 3
+  sessions); camera 0 none. Cause not found.
+- Quick setup previews for a dual_camera Pi (cards, confirmations,
+  rig profile count and `saviour-status` done 2026-12-11).
+- 1536x864 above 60 fps untested (cap stays 60 until it is).
 
 ## Goal
 
@@ -40,8 +96,26 @@ camera and later the Hailo camera; the APA and Loom cameras don't need it.
   Unknown until tested. If it fails, a dual-camera Pi can only be local server
   + local client (or `none`), so a rig can have one dual-camera Pi at most and
   the election (`facade.py` `reconcile_framesync`) must know.
-- Local server + local client on one Pi should work (multicast loops back to
-  the sending host by default). Test it anyway.
+- Local server + local client on one Pi **works** (first rig session
+  `dualcamerabench-104637Z`, 2026-12-11, `dual_camera_2904`, 1920x1080@30,
+  70 s, election made c1 server and c0 client): c0's frames sit a median
+  0.12 ms after c1's (p5-p95 0.08-0.16 ms), drifting ~0.06 ms over the run;
+  an unsynced camera on another Pi wandered +/-15 ms. c0 0 drops, c1 one
+  267 ms stall at 63.5 s (7 frames; CPU ~45%, no throttling, PTP within
+  200 ns, nothing in the journals; the client kept running through it).
+  Both exported to their own folders. Two *clients* on one Pi still untested.
+- **But the client doesn't hold phase.** 15 min session
+  `dualcamstall15m-105620Z` (same rig, c1 server, c0 client, 1920x1080@30):
+  no stalls on any camera (~27,030 frames each, none lost), yet c0 slid
+  steadily from +0.85 ms to +2.08 ms against c1, a straight line at ~0.08
+  ms/min (1.4 us/s) with identical median frame periods and no correction
+  (would be ~5 ms after an hour). `framesync_live` warned at +1062 us, then
+  reported "recovered ... locked again" 30 s later although the slide just
+  continued (it read the drift as a step). Open: whether the same drift
+  shows between Pis (no multi-Pi sync session on the desk share to
+  compare), whether libcamera's client corrects only at the sync point,
+  and whether `framesync_live` should treat a steady slope as drift, not a
+  re-lock.
 
 ### Frame timestamps
 Better, not worse: both cameras' `SensorTimestamp`s come from one kernel
@@ -139,6 +213,11 @@ whether two clients per Pi work, settings to lock off.
 
 - Module lists and cards group the two cameras by Pi ("camera 1 of 2 on
   10.0.0.x"); reboot / update / power warnings say both cameras are affected.
+- System → Network: `network_overview.py` builds one host row per IP with a
+  single `module`, so the second camera on a Pi overwrites the first (found
+  2026-12-09 by the screenshot harness: the mock has two modules on one IP).
+  Make `module` a list per host and show both. The row key in
+  `NetworkPanel.jsx` already includes the module id.
 - Camera card shows the caps (step 2) and why an option is greyed out.
 - Rig profiles (`rig.expected`): `dual_camera` counts as two cameras; Quick
   setup previews both.
@@ -158,6 +237,7 @@ per-camera inference rate.
   framesync p95 within the single-camera figure, no throttling.
 - Kill camera 1's process mid-session: camera 0 keeps recording; camera 1
   restarts and the controller records the gap.
-- Config over the cap is refused from the UI and the REST API.
+- Config over the cap is clamped to it from the UI and the REST API
+  (decided 2026-12-11; checked: 60 fps at 1080p -> 43).
 - Compose and NWB export of a session with a dual-camera Pi and a
   single-camera Pi.

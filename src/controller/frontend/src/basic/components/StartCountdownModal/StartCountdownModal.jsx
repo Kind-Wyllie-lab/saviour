@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import useSessions from "/src/hooks/useSessions";
 import useModules from "/src/hooks/useModules";
 import useClockOnce from "/src/hooks/useClockOnce";
@@ -8,7 +9,9 @@ import "./StartCountdownModal.css";
 // tells every module to begin at recording_start_at (LEAD_SECS, 3 s, after
 // Start was pressed, in controller time); this counts down to it on every
 // screen showing the UI, then says "Recording" with how many modules are,
-// and closes itself. Click anywhere to close it sooner.
+// and closes itself. Click anywhere to close it sooner. When the count
+// reaches zero the page moves to the Dashboard (once per start), so
+// "Recording" closes onto the live view.
 
 const AFTER_SECS = 2.5;  // how long "Recording" stays up after the start
 
@@ -39,6 +42,16 @@ export default function StartCountdownModal() {
   }, [upcoming]);
   // Watch for a session going active (its start lands in a new session list).
   useEffect(() => { setNow(Date.now()); }, [sessionList]);
+
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const navigatedFor = useRef(null);
+  const reachedStart = !!session && session.recording_start_at - nowS <= 0;
+  useEffect(() => {
+    if (!reachedStart || navigatedFor.current === sessionKey) return;
+    navigatedFor.current = sessionKey;
+    if (pathname !== "/") navigate("/");
+  }, [reachedStart, sessionKey, pathname, navigate]);
 
   if (!session) return null;
   const remaining = session.recording_start_at - nowS;

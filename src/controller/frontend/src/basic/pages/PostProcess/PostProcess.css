@@ -1006,3 +1006,21 @@ body.dark-mode .accel-chart {
   font-weight: 500;
   color: var(--secondary-text-color);
 }
+
+/* ---- File by box (GroupFilesPanel) -------------------------------------- */
+.pp-groups { display: flex; flex-direction: column; gap: 12px; }
+.pp-groups__intro { margin: 0; font-size: 0.9rem; color: var(--secondary-text-color); }
+.pp-groups__table { border-collapse: collapse; width: 100%; font-size: 0.88rem; }
+.pp-groups__table th,
+.pp-groups__table td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+.pp-groups__table th { font-weight: 600; color: var(--secondary-text-color); }
+.pp-groups__table td:nth-child(3),
+.pp-groups__table td:nth-child(4) { font-variant-numeric: tabular-nums; }
+.pp-groups__row--muted td { color: var(--secondary-text-color); }
+.pp-groups__actions { display: flex; align-items: center; justify-content: flex-end; gap: 16px; }
+.pp-groups__check { font-size: 0.88rem; }
+.pp-groups__meta { font-size: 0.82rem; color: var(--secondary-text-color); text-align: right; }

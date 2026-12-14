@@ -362,7 +362,7 @@ function HostsTable({ data, onReleased }) {
               const p = h.ping;
               const rel = releaseState(h, loggedIn, data.dhcp_release_available);
               return (
-                <tr key={h.ip} className={!h.reachable ? "sync-row--stale" : undefined}>
+                <tr key={`${h.ip}|${m?.id ?? ""}`} className={!h.reachable ? "sync-row--stale" : undefined}>
                   <td>
                     <span className="device-name">{name}</span>
                     {sub && <span className="device-id">{sub}</span>}

@@ -144,3 +144,26 @@ class TestIsModuleRecordingRequiresOnline:
         mgr = _make_modules()
         assert mgr.is_module_recording("ghost") is False
         assert mgr.is_module_online("ghost") is False
+
+
+class TestReadinessWhileRecording:
+    """A module's readiness check fails while it records; the reply must not
+    knock a RECORDING module down to NOT_READY (then DEFAULT)."""
+
+    def test_not_ready_reply_keeps_recording(self):
+        from src.controller.modules import ModuleStatus
+        mgr = _make_modules()
+        module = _register(mgr, "cam1")
+        module.status = ModuleStatus.RECORDING
+        mgr.notify_module_readiness_update("cam1", False, "Module is currently recording")
+        assert module.status == ModuleStatus.RECORDING
+        assert module.ready_message == "Module is currently recording"
+
+    def test_idle_module_follows_reply(self):
+        from src.controller.modules import ModuleStatus
+        mgr = _make_modules()
+        module = _register(mgr, "cam1")
+        mgr.notify_module_readiness_update("cam1", False, "PTP not synchronized")
+        assert module.status == ModuleStatus.NOT_READY
+        mgr.notify_module_readiness_update("cam1", True, "ok")
+        assert module.status == ModuleStatus.READY

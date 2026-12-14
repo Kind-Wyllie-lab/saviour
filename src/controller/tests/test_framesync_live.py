@@ -123,6 +123,14 @@ class TestTracker:
         assert tr.snapshot()["cli"]["state"] == "locked"
         assert tr.snapshot()["cli"]["change_us"] == 0
 
+    def test_steady_slow_drift_is_not_called_relocked(self):
+        """1.4 µs/s, the dual camera rig's client (2026-12-11): warns once
+        past 1 ms and stays drifted, instead of "locked again" 30 s later."""
+        tr = fl.FrameSyncLiveTracker()
+        events = _run(tr, lambda t: (t - 1003) * 1.4e3, steps=40)
+        assert [k for _, k in events] == ["drifted"]
+        assert tr.snapshot()["cli"]["state"] == "drifted"
+
     def test_same_heartbeat_counted_once(self):
         tr = fl.FrameSyncLiveTracker()
         thr = fl.thresholds({})

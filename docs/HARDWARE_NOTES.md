@@ -61,6 +61,22 @@ Checked 2026-11-24 from the overlays shipped with Raspberry Pi OS (Bookworm,
 - Nothing in `setup.sh` / `saviour-config` writes an audio overlay yet: it
   is set by hand in `/boot/firmware/config.txt`.
 
+### Sound output timing (DAC8x, desk rig 2026-12-11)
+
+- **Pi 5 pipes take data in bursts.** With 16 KB pages the pipe into
+  `aplay` is one buffer that only accepts data once empty, so 5 ms block
+  writes return four at a time and then wait ~20 ms. Timing blocks from each
+  write's return made sounds up to ~20 ms late in a sawtooth (the card runs
+  62.5 ppm off the PTP clock, walking cues through the cycle). Fixed by a
+  fitted play clock in `SoundStream`.
+- **Measured onset** (21 kHz 50 ms tone, two AudioMoths at 1 m, travel
+  2.9 ms removed, TTL pulse at the scheduled time as reference): a constant
+  +5.6 ms after the fix, p5-p95 spread 0.9 ms, no drift over 30 min (890
+  cues). With `sound.output_latency_offset_ms = 5.6` on `sound_96d1`:
+  -0.14 ms median (A1), +0.33 ms (A2), p5-p95 within ±0.5 ms (150 cues).
+  The offset is per output chain (card + amp + speaker); re-measure for each
+  rig with a mic at a known distance.
+
 ## Addressable LED strips ("NeoPixels") on a Pi 5 (`ttl` module)
 
 Bench test 2026-12-05 on a bare Pi 5 (not a SAVIOUR module), strip powered
@@ -147,3 +163,64 @@ The camera module supports `camera.sync_mode: "server" | "client" | "none"` — 
 - **PTP two-servo rule**: `ptp4l` disciplines the PHC; `phc2sys` disciplines `CLOCK_REALTIME`. The recording-**start** gate (`_check_ptp_sync` in `recording.py`, every start path) checks both `ptp4l_offset` and `phc2sys_offset` against **`recording.ptp_start_gate_us`** (default **50 µs**, its own key since 2026-08-28 — split off `ptp_threshold_us`, now only the looser mid-recording "degraded" *warning*, ~1 ms). Both keys are on Settings → Thresholds. `phc2sys_freq` (ppb) reflects the crystal's natural offset and is typically 20,000–30,000 ppb on settled hardware — **normal, don't gate on it**. What matters is the *difference* between cameras' freq values. Wait 5–10 min after a camera reboot before recording for phc2sys to converge.
 - **Framesync analysis**: `tools/analyse_framesync.py` reads per-session timestamp CSVs and reports inter-camera offset stats including clock drift (µs/sec) and detrended jitter. Run with `source env2/bin/activate` (needs pandas). The "mean offset" includes the fixed phase offset; the **detrended p95** is the meaningful accuracy figure (<20 µs with settling PTP, <5 µs when fully converged).
 - **On-Pi CPU/NPU load costs the sync *client* frames** (measured 2026-09-08, `tools/framesync_sweep.py`). Anything sharing the Pi with the H264 encoder — most notably `hailo_camera` preview inference — can make the encoder drop handed frames (CSV row written, no container frame) and jitter the capture cadence. It only bites the sync **client** (the server stayed 0-drop at every setting) and only past a load threshold: at 30 fps, `hailo.infer_every_n=1` (inference every frame) → ~6 capture drops + 1 encoder drop + gap-CV 0.056 per 60 s; `infer_every_n≥2` is indistinguishable from inference off. PTP offset is unaffected (~38 µs throughout) — this is throughput, not timing. Re-check `framesync_report.json` / `analyse_framesync.py` after any change to a camera's fps, sensor mode, `sync_mode`, or (hailo) `model` / `infer_every_n`. `tools/framesync_sweep.py` automates a config sweep via the REST API + SSH. See `plans/multicam-frame-alignment-and-sync-provenance.md` item 3.
+
+## Two cameras on one Pi 5 (`dual_camera`, bench 2026-12-10)
+
+`tools/dual_camera_bench.py` on a Pi 5 (fan) with two IMX708 Wide NoIR,
+both recording at once, software H.264 at 5 Mbit/s each:
+
+| Per camera | Result | Mean CPU | Max temp |
+|---|---|---|---|
+| 1536x864 @30 / @60 | clean | 32% / 64% | 61 / 68 °C |
+| 1920x1080 @30 | clean | 40% | 64 °C |
+| 2304x1296 @30 | clean (2 h: 99.95%, see below) | 63% | 76 °C |
+| 2304x1296 @40 / @50 | ~32 fps delivered either way | 77% | 74 °C |
+| one camera alone, 2304x1296 @50 | clean | 43% | 65 °C |
+
+- Encoder drops were zero throughout: the `.ts` always held every frame in
+  the CSV, so overload shows as capture gaps, never as silently missing
+  frames. Whether the ~32 fps ceiling at full view is CPU or the shared ISP
+  wasn't separated.
+- **SD writes stall capture.** A 1 GB write to the SD card mid-recording
+  froze both cameras for ~5.6 s at once (frames dropped on both). With 16
+  buffers a camera has ~0.5 s of slack at 30 fps. On the 2 h run two
+  simultaneous stalls (0.7 s, 1.1 s) with nothing in the journal were most
+  likely the card (from a known-bad batch). Keep other writes off a
+  recording camera's card.
+- Camera 0's ribbon came loose once (`Camera frontend has timed out!` on
+  that camera only, `rpicam-vid` too); re-seating fixed it.
+- Framesync on one Pi (rig, 2026-12-11, 1920x1080@30, 10 min): server and
+  client on the same Pi hold -37 us (p5-p95 -69..+36 us, drift -0.4 us/min);
+  both cameras as clients of a server on another Pi hold -192 us and agree
+  with each other to a few us. Earlier "same-Pi drift" (+85, -488 us/min)
+  was a server that sent nothing: **libcamera keeps the sync socket of a
+  camera's first role**, so a client re-elected as server in place logs
+  "Send packet" but no packet leaves (seen with `RPiSync:DEBUG`, on 0.7.1 and
+  0.8.0). Camera processes now restart on a role change.
+- **SAVIOUR at the cap (rig, 2026-12-11):** both cameras 2304x1296@30 with
+  sync on hold 30.0 fps, 0 dropped, CPU ~64 % (as the bench), callbacks
+  ~1.5 ms a frame, camera thread ~50 % of a core each. Before that, camera 0
+  ran at 25 fps because `camera.monochrome` converted every frame in Python
+  (~8 ms a frame); it is now ISP `Saturation` 0. Anything per-frame on the
+  full-size frame in Python costs a dual Pi its headroom: check the
+  "Recording alive" line's callback time after adding one.
+- **1920x1080 @40 in SAVIOUR (2026-12-14, 1 h, both cameras, sync on, on
+  PoE):** 144,091 / 144,089 frames, 2 dropped on camera 0 and none on camera
+  1, frame sync 95% within 69 us, CPU mean 63% (p95 68%), 54 C, no
+  throttling. Lower CPU than 2304x1296 @30 (~75%) at nearly the same pixel
+  rate.
+- The desk dual camera Pi runs on PoE (all its results above are on PoE).
+- Not yet tested: 1536x864 above 60 fps, Hailo on two cameras.
+
+## Camera crop vs hflip / vflip (2026-12-09)
+
+Tested on `hailo_camera_0fcc` (Camera Module 3, sensor mode 2, 1920x1080): a
+saved crop (`camera.crop_rect`, normalised to the mode's `crop_limits`) lands
+where it was drawn on the **flipped** preview. Left-half crop + `hflip`
+showed the scene's right side, mirrored, i.e. the left half of what the
+flipped preview shows; top-half crop + `vflip` likewise showed the bottom
+of the scene flipped to the top. So libcamera applies `ScalerCrop` in the
+output's (post-Transform) orientation, and `crop_geometry` needs no
+remapping for flips or for 180° rotation (done in the ISP as hflip+vflip).
+90°/270° software rotation was not tested.
+

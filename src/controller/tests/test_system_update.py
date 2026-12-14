@@ -166,6 +166,25 @@ class TestStageZip:
         assert meta["version"] == "v9.9-1-gdead"
         assert json.loads(mp.read_text())["size_bytes"] == os.path.getsize(zp)
 
+    def test_skips_every_virtualenv_not_only_env(self, tmp_path):
+        # env-nwb / env-val on the controller tripled the package (327 MB
+        # unpacked) and were installed on every module.
+        src = tmp_path / "src"
+        (src / "src").mkdir(parents=True)
+        (src / "src" / "a.py").write_text("x\n")
+        for venv in ("env-nwb", "env-val", "tools/scratch/venv"):
+            (src / venv / "lib").mkdir(parents=True)
+            (src / venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+            (src / venv / "lib" / "big.so").write_text("y" * 100)
+        (src / "env-notes").mkdir()            # not a venv: kept
+        (src / "env-notes" / "n.txt").write_text("keep\n")
+
+        zp = tmp_path / "pkg.zip"
+        su.stage_zip(src_root=str(src), zip_path=str(zp),
+                     meta_path=str(tmp_path / "m.json"))
+        names = set(zipfile.ZipFile(zp).namelist())
+        assert names == {"src/a.py", "env-notes/n.txt"}
+
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
     def test_skips_fifos_instead_of_blocking_on_them(self, tmp_path):
         """2026-10-02: lgpio's .lgd-nfy0 pipe in variants/ttl/ made

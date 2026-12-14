@@ -11,6 +11,443 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-14
+
+- **Connect emits reach the new browser on python-socketio ≥ 5.18.** A
+  broadcast from inside the Socket.IO connect handler no longer reaches the
+  client that is connecting, so a fresh browser would get no initial
+  module list or client list (CI went red on the new release; the
+  controllers still run 5.16). `modules_update`, `experiment_name_update`
+  and `clients_update` are now sent to the new client's sid, with
+  `clients_update` broadcast to everyone else.
+- **Dual camera card: limits chart.** The Image tab draws resolution
+  against frame rate with the camera's limit line, the settings measured on
+  hardware (hover for the result) and a ring at the current setting that
+  follows unsaved changes. Measured points live in
+  `src/shared/camera_limits_measured.json`, which the docs plot reads too.
+- **Dual camera at 1920x1080 @40 fps: clean over an hour** (2 of 144k
+  frames dropped, 63% CPU), and a user page with the limits plot
+  (`docs/readthedocs/dual_camera.md`, made by `tools/plot_camera_limits.py`
+  from the module's caps and the measured runs).
+- **`tools/session_by_group.py`: a session filed by box.** Set
+  `module.group` on each camera to its box (e.g. `B01`); the script reads
+  the group from each module's exported `config.json` and builds
+  `<session>/by_group/<group>/<DATE>/<module>/` as hard links (no extra
+  space, original tree untouched, works over the share) plus an
+  `index.csv` (group, module, file, kind, segment, start, size). A
+  microphone file goes to the box its AudioMoth's label names. For the
+  6-cameras-per-box habitat trial.
+- **Post-Process → New job → File by box**: the same filing from the page
+  (groups with their modules, file counts and sizes, then File; index.csv
+  only as an option). The code moved to `src/controller/session_groups.py`;
+  `tools/session_by_group.py` is a wrapper.
+- **FrameSync no longer fights a sync client's own settings.** Pinning a
+  client to the server's fps resent the client's whole camera section from
+  the controller's cached copy, overwriting a change still in flight (a
+  dual_camera client's new 1920x1080 went back to 2304x1296); and a client
+  that clamped the pinned fps to its limit was pushed again every few
+  seconds, forever. The push now builds on a pending change, and stops
+  after three identical pushes that don't take, with one warning.
+- **Camera timestamps survive a killed process.** The per-frame timestamps
+  CSV had a 1 MiB write buffer flushed only at close, so a camera process
+  killed mid-recording (watchdog restart, crash, `systemctl kill`) left its
+  video with an empty CSV: ~100 s of video without frame times in the dual
+  camera kill test. The file is now flushed to the OS every second and
+  synced to disk every 10 s (CameraBase and the Basler module).
+- **Dual camera accept tests:** 24 h at the cap ran clean apart from
+  0.3 % dropped frames, concentrated in five hours of extra CPU load (cause
+  of the three night hours not found); the kill test passed once the CSV
+  bug was fixed (`plans/dual-camera-module.md`).
+- **Module updates no longer fill /tmp.** Modules downloaded and unpacked
+  the update in `/tmp`, a RAM disk half the Pi's memory (496 MB on a 1 GB
+  Pi): `ttl_888a` failed every update with "No space left on device" and
+  kept ~500 MB of leftovers in RAM. Updates now unpack under `/var/tmp`
+  (disk) and the work folder is removed whether the update succeeds or
+  fails, along with the old `/tmp` leftovers.
+- **The update package leaves out every virtualenv**, not only `env/`: the
+  controller's `env-nwb` and `env-val` made it 164 MB (327 MB unpacked) and
+  were installed on every module; the next update removes them there.
+
+## 2026-12-11
+
+- **NWB export: timestamps were up to 1 s late in absolute time** (found by
+  validation D4). `session_start_time` kept the session start's fraction of
+  a second but timestamps were taken from the start truncated to the whole
+  second, so every stream read late by that fraction (822 ms on a test
+  session) against anything outside the file. Fixed, with a test.
+- **NWB export includes sounds played.** The sound module's events CSV
+  (behind `#` comment lines, so never recognised) becomes an events table
+  per sound module: time, file, volume, duration, output and source
+  (protocol step and lateness). The NWB panel lists it under Event logs.
+- **Validation D4, S2, S3** reports (`docs/validation/`):
+  `tools/validation/nwb_roundtrip.py`, `licence_audit.py`.
+
+- **Framesync day checks no longer all wait for the settle hour.** A
+  habitat day was validated only after `framesync_day_settle_hours` past UTC
+  midnight, and the wait applied to every past day, not just yesterday, so
+  in that hour nothing was checked (and two tests failed between 00:00 and
+  01:00 UTC). Now only yesterday waits.
+- **Validation reports S1, T2, R5, S4** (`docs/validation/`): CI green and
+  71% statement coverage (sync 80%, controller 69%, storage 66%, capture
+  60%; `tools/validation/coverage_report.py`); desk-rig clock sync p99
+  7.1 µs; security scan and firewall check; REST docs complete. Fixes from
+  them: the OpenAPI spec (`docs/openapi.yaml`) was missing the sync
+  self-test and sync-pulse routes (added, plus a test that fails if a route
+  and the spec disagree); the firewall doc now lists sshd and VNC.
+
+- **Validation scripts for the paper** (`tools/validation/`, tracking in
+  `plans/validation-tests.md`): `data_integrity.py` (D1 files decode, D2
+  timestamps, D3 session metadata) and `ptp_offsets.py` (T2/H5 clock sync,
+  H10 thermal) over any share root. Desk rig: worst module clock-error
+  bound p99 7.1 µs (criterion 1 ms), no steps, no throttling.
+- **Session metadata records versions and modules** (validation D3):
+  `session_metadata.json` now has `software_version` (controller) and
+  `modules` (id, type, name, group, IP, version of each module the session
+  targeted). Before, the version was only in health CSVs.
+- **Sound output latency calibrated on the desk rig**: offset 5.6 ms, onset
+  now -0.14 ms from schedule (`docs/HARDWARE_NOTES.md`).
+
+- **Stock stimulus sounds in every sound library.** The controller adds 15
+  presets on first start (`src/controller/sound_presets.py`), as recipes so
+  modules render them at any protocol step's length: tones at 2, 4, 8, 12,
+  16 and 20 kHz, an 8 kHz tone pulsed at 10 Hz, up and down 2-20 kHz
+  sweeps, broadband white noise, quiet pink background noise, a 40 ms
+  startle burst with a 0.5 ms rise and a 20 ms prepulse 20 dB below it, and
+  a 100 us click. Each is offered once (a deleted preset stays deleted, a
+  user's sound of the same name is kept). Levels are dBFS, not dB SPL,
+  until an output is calibrated; nothing above 21.6 kHz at the 48 kHz
+  output rate.
+
+- **dual_camera previews capped at 15 fps.** Watching both cameras'
+  previews during a 2304x1296@30 recording took the Pi from ~64 % to ~90 %
+  CPU (JPEG + overlays, ~4 ms a frame per camera) and dropped 0.5-1.5 % of
+  recorded frames. A type can now cap its preview (`_PREVIEW_MAX_FPS`);
+  dual_camera uses 15 fps, the overlay shows "15fps (cam 30)".
+
+- **Protocol sounds land on their sample (sound stream timing).** On the
+  rig (TTL + sound protocol, two AudioMoths 1 m from the speaker) sounds
+  started up to ~20 ms late in a sawtooth: `late_ms` +0.125 ms every 2 s cue,
+  and the AudioMoths heard the same walk. Cause: on a Pi 5 (16 KB pages) the
+  pipe into `aplay` is one buffer that only takes data once empty, so writes
+  return four at a time and then wait ~20 ms; each block was timed from its
+  own write, so a sound due in the wait slipped to the next burst, and the
+  card's 62.5 ppm rate offset walked the cues through the cycle.
+  `SoundStream` now times blocks from a line fitted to the last second of
+  write returns, through the writes that waited for the pipe to drain (its
+  slope is the card's real rate), so consecutive blocks are exactly one
+  block apart. Still to measure on the rig: the remaining offset
+  (`sound.output_latency_offset_ms`) and jitter.
+
+- **Monochrome is done by the ISP.** `camera.monochrome` converted every
+  frame to grey in Python (two full-frame `cvtColor`s on the recorded frame,
+  ~8 ms at 2304x1296, plus the preview). On the dual-camera Pi that was the
+  whole difference between camera 0 (monochrome, 25 fps, callback 10.5 ms a
+  frame) and camera 1 (29.5 fps, 2.5 ms). It now sets libcamera's
+  `Saturation` to 0 (at start and live), free for every stream; the software
+  path stays only for a camera without that control. The "Recording alive"
+  line now also gives the callbacks' time a frame and the camera thread's
+  CPU, which is how this was found.
+
+- **The controller's gateway goes to Raspberry Pis only.** With
+  `GATEWAY_MODE=controller` dnsmasq gave every DHCP client on the rig
+  network 10.0.0.1 as router, so a laptop plugged into the rig sent all its
+  traffic through the controller's eduroam Wi-Fi (wired beats Wi-Fi in the
+  OS's route order). dnsmasq now tags clients by Raspberry Pi MAC prefix
+  (incl. `98:fe:54`, recent Pi 5s) and only those get the router; anything
+  else gets an address but no gateway and keeps its own internet.
+  `GATEWAY_CLIENTS=all` in `/etc/saviour/config` restores the old behaviour
+  (a Pi with an unlisted prefix). Applied by `saviour-config --apply` / mend;
+  the System → Network tab reads the tagged option.
+
+- **Preview encoded once a second when nobody watches it.** Every camera
+  JPEG-encoded its preview on every frame (`is_streaming` only meant the
+  server was up), viewer or not. With two 2304x1296@30 cameras on one Pi
+  that pushed the CPU to 95 % and camera 0 down to 24 fps in the 24 h cap
+  run. With no viewer it now encodes about once a second (`/snapshot.jpg`
+  stays under a second old); a viewer gets the full rate as before.
+  `hailo_camera` keeps every frame (its detector is fed from that callback).
+
+- **Dual camera on the cards and in `saviour-status`.** A dual_camera
+  camera's Settings header reads "Camera 1 of 2 on Pi dual_camera_xxxx"; its
+  Actions menu says which actions reach the whole Pi, and the Update, Run
+  mend, Change type, Reboot and Shutdown confirmations name both cameras
+  (Update now asks first on such a Pi). Restart on camera 1 restarts only
+  it; on camera 0 it says it takes both. `saviour-status` counts camera 1's
+  `recordings_c1` queues too (total plus a line per camera). Rig profiles
+  already counted a dual_camera Pi as two cameras (now tested).
+
+- **Over-limit frame rates are clamped, not refused.** A dual_camera config
+  push (card, REST PATCH) over the per-camera limit now runs at the highest
+  fps the limit allows at that size (the module tells the controller the
+  value used, so it doesn't read as a failed sync); `set_camera_view` clamps
+  to the mode's maximum and the Pi's limit (`clamped_from_fps` in the reply);
+  the view editor shows "Clamped to N fps" and saves instead of disabling Save.
+
+- **Camera view: sensor mode → crop → scale → fps** (`plans/camera-mode-crop-model.md`).
+  The crop editor is now the **view editor**, the one place a camera's image
+  is set: pick a sensor mode from the camera's list (size, max fps, share of
+  the sensor drawn on a thumbnail, binning; previewed live before saving),
+  crop it (Full view, aspect presets, typed size in mode pixels, drag, 3 × 3
+  alignment), scale the output down (100/75/50/25 %, or fit a width), set the
+  frame rate (up to the mode's and this Pi's limit). Saved together by the
+  new `set_camera_view` command; width/height follow (crop in mode pixels ×
+  scale, never upscaled). The crop is stored in sensor pixels
+  (`crop_rect` v3, or `{"v": 3, "full": true}`), so it survives a mode change
+  and the full view is always one click away. The card's Custom resolution
+  and presets are gone (it shows a summary and **Edit view…**), and it no
+  longer re-picks the sensor mode behind your back. Existing configs are
+  migrated at module start to the v3 crop of the view they record today
+  (the centred band for a 16:9 output on a 4:3 mode, or their crop), keeping
+  width/height; a fresh `camera` / `dual_camera` / `habitat_camera` /
+  `hailo_camera` config starts at the widest full-view mode that reaches its
+  fps, full view, 100 %. `set_camera_crop` still works (maps onto the view).
+
+- **System page: a dual_camera Pi's cameras fold under its row**, collapsed by
+  default (arrow on the Pi row; open/closed remembered per browser).
+
+- **FrameSync role change restarts the camera process.** libcamera (0.7.1 and
+  0.8.0) keeps the sync socket it opened for a camera's first role: a client
+  re-elected as server in place logs "Send packet" every second but nothing
+  reaches its clients (seen twice on the rig with `RPiSync:DEBUG`: the Hailo
+  camera, then dual camera 0; a fresh process sends at once). `_configure_camera`
+  now exits for a systemd restart (~13 s) when the new `sync_mode` differs from
+  a server/client role the process already ran; never mid-recording. Tests in
+  `test_camera_base.py::TestSyncRoleSwitch`.
+
+- **libcamera log levels per camera** (debugging): `camera.libcamera_log_levels`
+  (e.g. `RPiSync:DEBUG`) PATCHed into a camera's config sets
+  `LIBCAMERA_LOG_LEVELS` before libcamera loads, at the next service start
+  (`src/shared/libcamera_log.py`, called from `camera_base` before the
+  picamera2 import; variants that import picamera2 first, apa/habitat, are not
+  covered). Not in any default config, so a web UI config save drops it again.
+
+- **No module updates mid-session.** A deploy sent from the web UI 10 s
+  before a session start (`syncdrift10m-111540Z`) was still downloading when
+  recording began; each module then installed it and restarted 12 s into
+  the session (the controller re-armed them ~50 s later). Now
+  `update_saviour` refuses while recording, and abandons a download if a
+  recording started meanwhile (nothing installed, no restart); the web UI's
+  module deploy is refused while a session is active (`modules_refused`,
+  shown as an alert), and `POST /system/update` with `deploy_modules`
+  returns `409 session_active`. Tests in `test_update_progress.py`,
+  `test_rest_api.py`.
+
+- **Live FrameSync check no longer calls a slow steady drift "locked
+  again".** After a drift warning, `framesync_live` treated the client as
+  relocked once its last 3 offsets sat within 100 us; at 30 s heartbeats a
+  client sliding at ~1.4 us/s moves only ~84 us across them, so the dual
+  camera rig's client was reported "recovered ... locked again" 30 s after
+  its drift warning while it kept sliding (`dualcamstall15m-105620Z`). The
+  hold must now also cover `framesync_live_stable_secs` (default 120 s);
+  history keeps 64 heartbeats. Test: `test_steady_slow_drift_is_not_called_relocked`
+  (the old code relocks on it).
+
+- **Update modal shows each module's progress.** Modules update in
+  parallel (every module downloads the ~126 MB package from the controller
+  at once), but reported only once, after installing, so the modal said
+  "Updating…" for minutes and then "Updated" while the module was still
+  restarting. `update_saviour` now sends `result: "progress"` acks per stage
+  (`downloading` with pct/bytes/total every 5 % or 2 s, `retrying`,
+  `unpacking`, `installing`, `sibling` for camera 1+ of a dual_camera Pi),
+  forwarded as `module_update_progress`. The modal shows a summary ("2 of 9
+  updated"), a note that updates run in parallel, the stage with a download
+  bar and elapsed time per module, and marks a module **Updated only when
+  it heartbeats with a fresh uptime** after its restart (health polled every
+  4 s meanwhile). An API deploy (`POST /system/update`) now emits the same
+  `modules_notified` event, so an open System page shows it too. The row
+  badge reads "Applied, restarting" instead of "Updated". Screenshot
+  harness: `eval` flow step; `system--update-progress` flow fires mock
+  progress. Tests: `test_update_progress.py`.
+
+- **System page groups a dual_camera Pi's modules under one Pi row.** The
+  Pi row shows IP, version, CPU, temp, memory, disk and time sync once (from
+  camera 0 while online) and holds the Pi-wide actions (Update, Mend, Change
+  type, Restart all, Reboot, Shutdown), sent to camera 0; each camera's row
+  under it shows its connection, status, preview port and last seen, with
+  only "Restart this camera" (or Remove once offline). `ModuleActionsMenu`
+  takes `scope` (`module` / `pi` / `camera`); `utils/piInstances.js` is the
+  frontend twin of `facade.same_pi_cameras`. Checked in the mock's
+  dual-camera Pi; not yet viewed on the rig.
+
+- **Run mend on the controller from the System page** (controller Actions
+  → Run mend): Socket.IO `run_controller_mend` starts `mend.sh` in its own
+  `saviour-mend` systemd unit, as modules do (as a child of
+  `saviour.service`, mend's restart step would kill it mid-run). Refused
+  while a session is active; the answer (`controller_mend_status`) says
+  started / already running / why not. Before, mend on the controller meant
+  SSH. Tests: `TestRunControllerMend`.
+
+- **Export traffic shaping on a `dual_camera` Pi: camera 0 only.** Both
+  camera processes rebuilt eth0's egress `tc` qdisc at start and collided
+  (`dual_camera_2904`: "Exclusivity flag on" / "File exists"), leaving the
+  Pi's exports **not rate-limited**. `Export(shape_traffic=...)` is now
+  false for camera 1+; camera 0's filter matches all SMB traffic from the
+  Pi to the share, so both cameras share one `export.max_bitrate_mb` limit.
+
+- **Both cameras of a `dual_camera` Pi stay listed.** The controller evicts
+  an older module at the same IP as a newly discovered one (a re-typed or
+  re-imaged Pi); `dual_camera_<mac4>c0` and `...c1` share an IP, so the
+  second to register removed the first (seen on `dual_camera_2904`, only
+  `c0` listed). IDs differing only in the `c<N>` camera index now coexist
+  (`facade.same_pi_cameras`), and every older entry at the IP is evicted,
+  not just the first (a dual Pi re-typed to `camera` leaves neither behind).
+
+- **Hardware scan suggests `dual_camera`** when `rpicam-hello --list-cameras`
+  lists two or more CSI cameras, first in the Change type dialog's "Matches
+  this Pi's hardware" group (the scan only ever suggested single-camera
+  types). Test: `test_hardware_scan_suggests_dual_camera_only_with_two_cameras`.
+
+## 2026-12-10
+
+- **Dual-camera bench (plans/dual-camera-module.md step 0)** on a Pi 5 with
+  fan and two IMX708 Wide NoIR, both cameras at once, 2 min a point:
+  2304x1296@30, 1920x1080@30, 1536x864@30 and @60 recorded with no dropped
+  frames; 2304x1296 at 40 or 50 fps only reached ~32 fps per camera (one
+  camera alone held @50, 43% CPU). No encoder drops anywhere (video always
+  matched the timestamp CSV): a frame the Pi can't keep up with is never
+  delivered, and the CSV gap records it. 2 h of both at 2304x1296@30: 99.95%
+  of frames, peak 76 °C, no throttling; the losses were two stalls of both
+  cameras at once (0.7 s, 1.1 s) on an SD card from a known-bad batch. A
+  1 GB write to the card mid-recording stalled both cameras ~5.6 s, so
+  camera capture is held up by SD write stalls (16 buffers = ~0.5 s at
+  30 fps). Bench script fixes: IMX708 default points, `.ts` frame count
+  (ffprobe prints it twice for MPEG-TS), a lock against two benches at once,
+  libcamera INFO quietened, SD write latency / dirty pages logged
+  (`system.csv`, `disk_stalls.csv`).
+- **`dual_camera` module type** (steps 1, 2 and the step 4 basics; not yet
+  run on hardware). One module process per camera connector: camera 0 under
+  `saviour.service` as usual, camera 1 under `saviour-cam1.service`
+  (`CAMERA_INSTANCES=2` in `variant.conf`; written by `saviour-config`,
+  started by `mend.sh`), `PartOf` the first so every existing restart of
+  `saviour.service` (update, mend, controller restart) restarts both, while
+  camera 1 can crash and restart alone. Each process is its own module
+  (`dual_camera_<mac4>c0` / `c1`, no separator before the index so
+  type-from-ID and export's short ID still work), with its own active
+  config (`/etc/saviour/module/c1/`), recording folder (`recordings_c1`),
+  export mount (`/mnt/export_c1`, the readiness check's mount/unmount would
+  otherwise pull the share from under camera 0), MJPEG port (8080 + index,
+  `streamUrls.cameraPort` derives it from the ID) and journal unit
+  (`src/shared/service_unit.py`). Pi-wide jobs: `restart_ptp` and the SSH
+  settings sync only on camera 0; `update_saviour` takes a Pi-wide lock
+  (`/run/saviour-update.lock`) so the second process skips instead of
+  rsyncing over the same checkout. Per-camera caps from the bench in
+  `dual_camera_config.json` (`camera._max_pixel_rate` = 2304x1296x30,
+  `camera._max_fps` = 60; `src/modules/camera_limits.py`): a save over them
+  is refused with the reason (shown as "Not saved: ..." on the card via the
+  new `config_sync_error`), the camera is clamped at configure time, and the
+  camera card greys out over-limit presets and says what fits. System →
+  Network gives each module on a shared IP its own row. `saviour-status`
+  lists `saviour-cam1`; `clone_prep.sh` and a type change clear the
+  per-camera config. Mock (`dev:mock`, basic) has a dual-camera Pi.
+- **Screenshot harness runs on Windows** (spawns `vite.js` with node instead
+  of the `.bin/vite` shell script).
+
+## 2026-12-09
+
+- **After the start countdown the page moves to the Dashboard** (once per
+  start, on every screen showing the countdown), so "Recording" closes onto
+  the live view.
+- **Dashboard protocol widget: timeline first.** The clock, next step,
+  session and zoom controls follow it (the tile scrolls), so a normal-height
+  tile shows the timeline with its now line rather than the text above it.
+- **File hashing Phase 0 measured** (`plans/recording-file-hashing.md`):
+  SD-bound at ~90 MB/s, no dropped frames while hashing 1 GiB mid-recording
+  on `hailo_camera_0fcc`; hash on a worker thread.
+- **Habitat plans' segment length works.** A plan's `segment_minutes` went
+  to the module's `start_recording`, which had no such parameter, so the
+  start raised `TypeError` on the module. The module now takes it as that
+  recording's segment length (over `recording.segment_length_mins`).
+- **Session `config.json` is the config the recording ran with.** It was a
+  copy of `active_config.json` from disk, so an unsaved setting never
+  reached it and it kept the source's mtime (every 2026-05-01 APA session
+  carried a weeks-old shock zone). Now the module's live config at
+  recording start, with `_exported_at`, and passwords/tokens shown as
+  `***` (the copy carried `export.share_password` and `.env` credentials
+  onto the share). `sanitise_config` moved to `src/modules/config.py`.
+- **Controller loss no longer stops a recording (decided 2026-12-09).** TTL
+  and RFID stopped 120 s after losing the controller; cameras and mics never
+  did (they record through the Recording component and never set
+  `Module.is_recording`). Now no module stops: segments, the low-disk stop
+  and a set duration still run, and the controller takes the recording over
+  when it is back. `module.disconnect_recording_grace_secs` is gone.
+- **The module readiness check sees camera/mic recordings** (it read
+  `Module.is_recording` only), and a "not ready" reply no longer knocks a
+  RECORDING module down to NOT_READY on the controller.
+- **Refused config saves are shown, and Save is off while a module records.**
+  `module_config_error` had no listener: a save the controller refused still
+  read "Saved". Worse, on the Settings page the save cleared the unsaved
+  flag first, so the sidebar's recording lock moved the page to the
+  Dashboard before the refusal came back, dropping the edit with no word.
+  Now a card whose module is recording (except `dmx_lighting`, as
+  `web.py`) has Save and Reset off, says "Locked while recording · your
+  changes are kept", and the page stays; a refusal that still arrives
+  (`useModuleConfigError`) shows "Not saved: <reason>" and `undoSave()`
+  marks the edits unsaved again. `save_module_config`'s refusal now goes to
+  the client that saved, not every browser.
+- **System page: Reboot All Modules** beside Mend All Modules, with a
+  confirm naming any module that is recording. (Update All is the Version
+  column's Update panel.)
+- **acoustic_startle shows fault alerts** (`FaultAlertModal`, as the other
+  variants).
+- **Preview fps overlay** reads `24fps (cam 60)` while the preview is
+  throttled (cameras over 35 fps), from the measured encode rate; was the
+  camera's rate alone.
+- **Camera preview warnings readable.** DROPPED N FRAMES and the exposure
+  warning were a thin red text over a thick black copy at the same origin;
+  OpenCV spaces glyphs wider the thicker the stroke, so the black copy
+  drifted right and the line read as two offset texts. Now a darkened box
+  behind single-weight text (`src/modules/overlay_text.py`), also used for
+  basler's recorded timestamp.
+- **New Session metadata inputs** no longer go controlled -> uncontrolled
+  when the metadata reply (or an older stored copy) lacks a field: merged
+  over the defaults (`SessionName.jsx`, `ExperimentMetadata.jsx`). Found by
+  the screenshot harness.
+- **Screenshot harness flows:** Quick setup step by step, New Session, New
+  job and each job type; a modal that won't close reloads and puts the mock
+  back at rest.
+- **Checked, no change:** the per-module "not ready" reasons (shown by the
+  readiness summary) and the APA buttons' online check were already done;
+  a crop with hflip/vflip lands where drawn on the flipped preview
+  (`docs/HARDWARE_NOTES.md`), so `crop_geometry` needs no remap.
+- **UI screenshot harness.** `npm run screenshots` (`src/controller/frontend/
+  scripts/screenshots.mjs`) runs each variant's mock dev server and drives the
+  system Chromium through `playwright-core` (new dev dependency, no browser
+  download): signs in, puts the mock rig at rest (`__mockSocket.idle()`, new),
+  clicks through the sidebar, every page tab, the Settings device list (one
+  module per type, `--all-devices` for all) and every config-card tab, and
+  writes PNGs, `report.json` (console errors, page errors, unhandled mock
+  events per shot) and an `index.html` contact sheet. All five variants: ~190
+  shots in ~4 min on the controller. `chromium --headless --screenshot` alone
+  never finishes on this app (why earlier attempts saw a blank page); CDP does.
+  First findings, fixed: System → Network rows keyed by IP only (duplicate keys
+  when two modules share an IP, as on a dual-camera Pi); the controller card's
+  Rig tab hid four of its seven columns behind a sideways scroll, now the card
+  widens on that tab. Others listed in `plans/v0.12-targets.md`.
+- **Legacy `start_recording` duration fixed, and a stale auto-stop thread.**
+  `"start_recording duration=60"` delivers the duration as a string, and
+  `duration > 0` raised `TypeError`; `_parse_duration_s` now takes int,
+  float or numeric string (non-positive or junk = no auto-stop, logged).
+  Beside it: `_recording_duration_thread` was never cleared, so a timed
+  recording followed by an untimed one called `start()` on the finished
+  thread (`RuntimeError`). It is reset on every start and is a daemon.
+  The `web.py` legacy `strftime` entry in the backlog was stale (the path
+  already uses `timestamps.stamp()`).
+- **Module updates remove files the package dropped.** `update_saviour`'s
+  rsync still has no `--delete` (the install dir holds local state), but
+  each update now writes `.saviour_package_files` listing what it installed,
+  and the next update deletes files in the old list missing from the new
+  package, pruning emptied directories (`src/modules/update_manifest.py`;
+  never touches `env/`, `.git/`, absolute or `..` paths). The first update
+  after this one only writes the manifest, so a file already orphaned
+  (e.g. the old built-in `8k.wav`) stays until removed by hand.
+- **`clone_prep.sh` clears the live configs.** Step 7 removed only the
+  in-tree `active_config.json` paths; it now removes
+  `/etc/saviour/{module,controller}/active_config.json` and the module's
+  `runtime_state.json` (AudioMoth labels/offsets, detected sound card, LED
+  strips of the source device), keeping the old paths too.
+- **Dual-camera bench script.** `tools/dual_camera_bench.py` (step 0 of
+  `plans/dual-camera-module.md`), not yet run on hardware.
+
 ## 2026-12-08
 
 - **Countdown when a session starts.** Pressing Start tells every module to
@@ -672,7 +1109,7 @@ future condensing pass, the same way this batch was moved.
 ## 2026-10-27
 
 - [x] **Controller SSH to modules: a per-rig key instead of a CA certificate** (plan `plans/ssh-certificate-auth.md`, phase 2 redone).
-  - **Why:** every rig's controller is `10.0.0.1` on its own LAN, so the phase 2 controller certificate (principal `saviour-controller`, `source-address=10.0.0.1/32`, signed by the shared CA) was valid on every rig's modules. One stolen controller key opened every rig. Its controller access also hung on the CA holder (SIDB IT on the desk fleet) and expired yearly.
+  - **Why:** every rig's controller is `10.0.0.1` on its own LAN, so the phase 2 controller certificate (principal `saviour-controller`, `source-address=10.0.0.1/32`, signed by the shared CA) was valid on every rig's modules. One stolen controller key opened every rig. Its controller access also hung on the CA holder (often an IT department, not the rig's owner) and expired yearly.
   - **Now:** the controller makes its own key (`/etc/saviour/ssh/controller_key`) on the first `saviour-config --apply-ssh` and serves the public half at `GET /ssh/controller_key.pub`. Modules install it as `/etc/ssh/saviour_controller_keys/pi` with `from="<controller ip>"`. `01-saviour-auth.conf` adds that file to `AuthorizedKeysFile` in every login mode (alone in `certs`), so certificates-only keeps the controller working. Works with no CA. `--rotate-controller-key` (and an SSH access menu item) replaces it and pushes; clone refresh drops it.
   - **Removed:** the `saviour-controller` principal from every Pi's `auth_principals/pi` (modules drop it on their next sync), `tools/ssh_ca.py certify-controller` and `--principal saviour-controller`, `saviour-config --set-controller-cert`. The status screen shows the controller key fingerprint instead of a certificate expiry.
   - Tests: 7 new in `test_ssh_access.py` (key creation without a CA, module trust with `from=`, `certs` mode keeps the controller key, removal, rotation, invalid key), 1 route test (serves the `.pub`, never the private key); the controller-certificate tests removed. Not yet on hardware: the plan's phase 2 acceptance.
@@ -773,7 +1210,7 @@ future condensing pass, the same way this batch was moved.
   - **Every setup run, both roles:** `run_configuration` applies the SSH settings after writing the config and before restarting the service (`ssh_setup_step`), never fatal.
   - **Modules sync on every connection** to a controller (`_sync_ssh_access_soon`, one run at a time): a new module, or every module after its controller set a CA during setup and restarted, is in step with no push or mend. An unchanged sync is a few HTTP requests and no sshd reload. It waits 3 s and retries at 15 s and 60 s: on the desk fleet modules reconnected over ZMQ 0.5 s before the restarted controller's web server served, so the first fetch failed.
   - **Identity refresh** on a cloned controller drops its own SSH key, certificate and `ssh_config.d` drop-in (they name the original's key and address); the CA, revocation list and login mode stay. **View current configuration** shows the SSH status.
-  - **Checked on the desk fleet:** after a deploy all 4 modules re-synced on reconnecting; with microphone_4703's CA files and recorded controller address wiped and its service restarted, it re-recorded `10.0.0.1`, re-applied the SIDB IT CA on its first connection and accepted a certificate login again. Not run on hardware: the controller's interactive CA step (it would reconfigure the desk controller's network); covered by the bash harness.
+  - **Checked on the desk fleet:** after a deploy all 4 modules re-synced on reconnecting; with microphone_4703's CA files and recorded controller address wiped and its service restarted, it re-recorded `10.0.0.1`, re-applied the rig's CA on its first connection and accepted a certificate login again. Not run on hardware: the controller's interactive CA step (it would reconfigure the desk controller's network); covered by the bash harness.
   - 11 new tests (setup step with a pasted CA, path/junk input, no-CA no-op, failure survives `set -e`, clone fix keeps the CA, wiring into `run_configuration`/`configure_device`/`run_clone_fix`/`view_config`, on-connect sync, retry and give-up); ruff clean; suite unchanged bar the known Windows-only failures.
 
 ## 2026-10-14
@@ -783,7 +1220,7 @@ future condensing pass, the same way this batch was moved.
   - **Guard:** turning passwords off is refused unless the CA is set and someone has logged in to that controller with a certificate in the last 30 days (`--force` overrides). Removing the CA puts the mode back to `any`. The note "VNC still logs in with the pi password" is printed when VNC is running.
   - **Controller certificate:** a dedicated key at `/etc/saviour/ssh/controller_key`; `tools/ssh_ca.py certify-controller --ca <ca> --host pi@<controller>` fetches it, signs it (`saviour-controller`, only from the controller's IP, 52 weeks) and installs it with an `ssh_config.d` drop-in for `pi` and `root`. A certificate for any other key is refused.
   - Status screen adds login mode, effective password login, controller certificate expiry and VNC.
-  - **Checked on the desk fleet** (SIDB IT CA): `keys` → passwords no longer offered on all 5 Pis, including the two with cloud-init's drop-in, `authorized_keys` key and certificate both work; `certs` → only the certificate works (`authorizedkeysfile none`, file untouched); back to `any` → identical to before. A module mend re-applied the setting. Left at `any`. Not yet on hardware: the controller certificate (needs the CA holder to run `certify-controller`).
+  - **Checked on the desk fleet:** `keys` → passwords no longer offered on all 5 Pis, including the two with cloud-init's drop-in, `authorized_keys` key and certificate both work; `certs` → only the certificate works (`authorizedkeysfile none`, file untouched); back to `any` → identical to before. A module mend re-applied the setting. Not yet on hardware: the controller certificate (needs the CA holder to run `certify-controller`).
   - 12 new tests (modes, guard, cloud-init-style override, module fetch, controller key/cert round trip, route); ruff clean; suite unchanged bar the known Windows-only failures.
 
 - [x] **SSH certificate login, phase 1: every Pi can trust a per-deployment SSH CA** (branch `feat/ssh-ca-access` → `staging`; `plans/ssh-certificate-auth.md`). Passwords and `authorized_keys` are untouched; this adds certificate logins alongside them.

@@ -13,8 +13,11 @@ the offset's *change* since the client was first seen in the recording:
   frame period is far off the server's (a different fps, or so far off that
   the offset can't be followed between heartbeats);
 * ``relocked``: after a drift, the offset has held still (within
-  ``stable_us``) for ``stable_samples`` heartbeats. It is then the new
-  baseline, and the step is reported.
+  ``stable_us``) for at least ``stable_secs`` and ``stable_samples``
+  heartbeats. It is then the new baseline, and the step is reported. The
+  time span matters: a client sliding steadily at ~1.4 µs/s moved only
+  ~84 µs over three 30 s heartbeats and was wrongly called locked again
+  (dual camera rig, 2026-12-11).
 
 The post-hoc ``framesync_check`` still gives the verdict on the whole run;
 this only makes a lost lock visible while it can still be fixed.
@@ -38,6 +41,8 @@ DEFAULTS = {
     # Spread of the last stable_samples offsets that counts as locked again.
     "framesync_live_stable_us": 100.0,
     "framesync_live_stable_samples": 3,
+    # ...and for at least this long, so a slow steady slide isn't "stable".
+    "framesync_live_stable_secs": 120.0,
     # Consecutive over-threshold heartbeats before warning.
     "framesync_live_strikes": 2,
     # A period mismatch this large is lost lock outright (ppm). Locked
@@ -68,7 +73,7 @@ class _Pair:
     strikes: int = 0
     drifted: bool = False
     last_hb: float = 0.0
-    history: deque = field(default_factory=lambda: deque(maxlen=12))  # (t, accum_ns)
+    history: deque = field(default_factory=lambda: deque(maxlen=64))  # (t, accum_ns)
     ppm: float | None = None
     jitter_us: float | None = None
 
@@ -156,8 +161,11 @@ class FrameSyncLiveTracker:
                                             self._drift_message(mid, pair, ppm_bad)))
             else:
                 n = int(thr["framesync_live_stable_samples"])
-                recent = [a for _, a in list(pair.history)[-n:]]
-                if (not ppm_bad and len(recent) >= n
+                span = thr["framesync_live_stable_secs"]
+                hist = list(pair.history)
+                covered = bool(hist) and hist[-1][0] - hist[0][0] >= span
+                recent = [a for t, a in hist if t >= hist[-1][0] - span] if hist else []
+                if (not ppm_bad and covered and len(recent) >= n
                         and max(recent) - min(recent) <= thr["framesync_live_stable_us"] * 1e3):
                     step_us = pair.accum_ns / 1e3
                     pair.drifted = False

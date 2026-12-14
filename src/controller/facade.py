@@ -9,12 +9,24 @@ Created: 20/01/2026
 """
 
 import logging
+import re
 import threading
 import time
 from dataclasses import asdict
 
 from src.controller.modules import ConfigSyncStatus
 
+# "<type>_<mac4>c<N>": one module process per camera connector on a
+# dual_camera Pi (Module.generate_module_id).
+_CAMERA_INSTANCE_ID = re.compile(r"^(.+_[0-9a-fA-F]{4})c\d+$")
+
+
+def same_pi_cameras(id_a: str, id_b: str) -> bool:
+    """True when two module IDs are camera instances of one Pi (same type
+    and MAC, different camera index), so they share an IP legitimately."""
+    a = _CAMERA_INSTANCE_ID.match(id_a or "")
+    b = _CAMERA_INSTANCE_ID.match(id_b or "")
+    return bool(a and b and a.group(1) == b.group(1))
 
 class ControllerFacade:
     def __init__(self, controller):
@@ -26,6 +38,10 @@ class ControllerFacade:
         self._framesync_transmitter: str | None = None
         self._framesync_waiting: list[str] = []
         self._framesync_retry: threading.Timer | None = None
+        # module_id -> (wanted, pushes): the same reconcile push repeated
+        # without taking (a dual_camera client clamps a server fps its own
+        # size can't run) stops after _FRAMESYNC_MAX_PUSHES.
+        self._framesync_pushes: dict[str, tuple[dict, int]] = {}
         self._started_mono = time.monotonic()
 
 
@@ -688,6 +704,7 @@ class ControllerFacade:
                 wanted.update(pin)
             current = {"sync_mode": "none", **camera_cfg(mid)}
             if all(current.get(k) == v for k, v in wanted.items()):
+                self._framesync_pushes.pop(mid, None)
                 continue
             target_camera = (state.target_config or {}).get("camera", {})
             if (state.status == ConfigSyncStatus.PENDING
@@ -702,9 +719,30 @@ class ControllerFacade:
                     f"recording -- deferred until it stops")
                 continue
 
-            new_camera = dict(current)
+            last_wanted, pushes = self._framesync_pushes.get(mid, (None, 0))
+            if last_wanted != wanted:
+                pushes = 0
+            if pushes >= self._FRAMESYNC_MAX_PUSHES:
+                if pushes == self._FRAMESYNC_MAX_PUSHES:
+                    self.logger.warning(
+                        f"FrameSync reconcile: {mid} didn't take {wanted} after "
+                        f"{pushes} pushes (runs {current.get('fps')} fps; its "
+                        f"size may be over its limit at the server's fps) -- "
+                        f"not retrying until the wanted values change")
+                    self._framesync_pushes[mid] = (wanted, pushes + 1)
+                continue
+            self._framesync_pushes[mid] = (wanted, pushes + 1)
+
+            # A change already in flight (PENDING: a PATCH / web UI save not
+            # yet echoed) is newer than true_config: build on it, or this
+            # push replaces it with the cached old values (2026-12-14: a
+            # client's new 1920x1080 overwritten by its cached 2304x1296).
+            base = state.true_config or {}
+            if state.status == ConfigSyncStatus.PENDING and state.target_config:
+                base = state.target_config
+            new_camera = {"sync_mode": "none", **base.get("camera", {})}
             new_camera.update(wanted)
-            new_config = dict(state.true_config or {})
+            new_config = dict(base)
             new_config["camera"] = new_camera
             # true_config carries the module's internal/private (_-prefixed) keys
             # verbatim; every other caller of set_target_module_config sends only
@@ -731,6 +769,8 @@ class ControllerFacade:
                 f"to confirm sync_mode=server")
         self._framesync_waiting = waiting_clients
         return roles
+
+    _FRAMESYNC_MAX_PUSHES = 3
 
     def _schedule_framesync_retry(self, delay_s: float) -> None:
         """Re-run reconcile_framesync once the cold-start window ends, in case
@@ -888,16 +928,18 @@ class ControllerFacade:
         # can only be one thing at a time, so evict the old entry — the new mDNS
         # announcement is proof the old identity is gone. _remove_module cleans up
         # both modules and health tracking in one call.
+        # The exception is a dual_camera Pi: one module per camera at one IP
+        # (dual_camera_2904c0 / ...c1), which stand side by side.
         if module.ip:
             for existing_id, existing in list(self.controller.modules._modules.items()):
-                if existing.ip == module.ip and existing_id != module.id:
+                if (existing.ip == module.ip and existing_id != module.id
+                        and not same_pi_cameras(existing_id, module.id)):
                     self.logger.info(
                         f"New module {module.id} at {module.ip} displacing "
                         f"{'online' if existing.online else 'offline'} "
                         f"{existing_id} — auto-removing"
                     )
                     self.controller._remove_module(existing_id)
-                    break
 
         self.controller.modules.module_discovery(module)
         self.controller.health.module_discovery(module)

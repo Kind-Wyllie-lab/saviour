@@ -13,6 +13,19 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **Export checks the share copy before deleting the local one** (v0.13
+  target 1, phase 2). After copying a file the module reads it back from
+  the share (paced to `export.verify_readback_mbps`, default 100 Mbit/s)
+  and compares SHA-256; only a match lets the file into place and the
+  local copy go. A mismatch removes the share copy and keeps the local file
+  for the next export; after `export.verify_max_retries` (3) in a row the
+  controller gets an `export_integrity_fault`. A file that changed on the
+  module's disk since staging is moved to `<recording_folder>/quarantine/`,
+  not exported, and also faulted. The controller records the fault on the
+  session (detail page, `session_events.log`) and alerts. Switch and limit
+  on the module config card's Export section; `export.verify_readback:
+  false` turns it off. Not yet checked on hardware.
+
 - **SHA-256 for every recorded file** (v0.13 target 1, phase 1). Modules
   hash each file as it's staged for export (one low-priority thread; ledger
   in `<recording_folder>/hashes/`), hash the copy again as it streams to

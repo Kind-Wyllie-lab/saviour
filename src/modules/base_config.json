@@ -41,6 +41,9 @@
   "export": {
     "auto_export": true,
     "delete_on_export": true,
+    "verify_readback": true,
+    "verify_readback_mbps": 100,
+    "verify_max_retries": 3,
     "_manifest_enabled": false,
     "share_ip": "10.0.0.1",
     "share_path": "controller_share",

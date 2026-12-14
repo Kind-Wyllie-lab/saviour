@@ -5427,6 +5427,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                                        {**status, "module_id": module_id})
 
                 case ("export_ready" | "export_failed" | "export_progress"
+                      | "export_integrity_fault"
                       | "status" | "streaming_started"
                       | "streaming_stopped" | "module_config_updated"):
                     # module_config_updated carries the whole config

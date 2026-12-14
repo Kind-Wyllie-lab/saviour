@@ -207,6 +207,8 @@ class Module(ABC):
         # Export progress for the controller's session page (files / bytes).
         self.export.on_progress = lambda p: self.facade.send_status(
             {"type": "export_progress", **p})
+        self.export.on_integrity_fault = lambda f: self.facade.send_status(
+            {"type": "export_integrity_fault", **f})
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {

@@ -133,8 +133,8 @@ def test_file_without_a_staging_hash_is_hashed_at_export(tmp_path):
     assert any("hashed at export" in str(c) for c in exp.logger.info.call_args_list)
 
 
-def test_file_changed_after_staging_is_reported(tmp_path):
-    exp, nas = _exp(tmp_path)
+def test_file_changed_after_staging_is_reported_without_verify(tmp_path):
+    exp, nas = _exp(tmp_path, **{"export.verify_readback": False})
     _stage(exp, tmp_path)
     (tmp_path / "to_export" / FILE).write_bytes(DATA + b"!")   # disk fault
     _export(exp, nas)
@@ -241,3 +241,87 @@ def test_verify_flags_folders_without_sums(tmp_path, capsys):
     assert _verify(root) == 0
     assert "microphone_4703: no SHA256SUMS" in capsys.readouterr().out
     assert _verify(root, "--strict") == 1
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2: verify before delete
+# --------------------------------------------------------------------------- #
+
+def _faults(exp):
+    exp.on_integrity_fault = MagicMock()
+    return exp.on_integrity_fault
+
+
+def test_share_copy_is_read_back_before_the_local_copy_goes(tmp_path):
+    exp, nas = _exp(tmp_path, **{"export.delete_on_export": True})
+    _stage(exp, tmp_path)
+    with patch("src.modules.export._hash_throttled",
+               wraps=__import__("src.modules.export", fromlist=["x"])._hash_throttled
+               ) as rb:
+        assert _export(exp, nas) == {"sessA-100744": True}
+    rb.assert_called_once()
+    assert rb.call_args.args[0].endswith(f"PENDING_{FILE}")   # before the rename
+    assert sha256_file(str(nas / FILE)) == _digest(DATA)
+    assert os.listdir(exp.to_export_folder) == []
+    assert any("share copy verified 1" in str(c)
+               for c in exp.logger.info.call_args_list)
+
+
+def test_readback_mismatch_keeps_the_local_copy_and_removes_the_share_copy(tmp_path):
+    exp, nas = _exp(tmp_path, **{"export.delete_on_export": True})
+    faults = _faults(exp)
+    _stage(exp, tmp_path)
+    with patch("src.modules.export._hash_throttled", return_value="0" * 64):
+        assert _export(exp, nas) == {"sessA-100744": False}
+    assert sorted(os.listdir(nas)) == []                      # no copy, no sums
+    assert os.listdir(exp.to_export_folder) == [FILE]         # kept for the retry
+    assert exp.hash_ledger.get(FILE) == _digest(DATA)
+    faults.assert_not_called()                                # once is not a fault
+
+    # The retry, with the share fixed, goes through.
+    assert _export(exp, nas) == {"sessA-100744": True}
+    assert parse_sums((nas / "SHA256SUMS").read_text()) == {FILE: _digest(DATA)}
+    assert exp.readback_failures == {}
+
+
+def test_repeated_readback_mismatch_raises_one_fault(tmp_path):
+    exp, nas = _exp(tmp_path, **{"export.verify_max_retries": 3})
+    faults = _faults(exp)
+    _stage(exp, tmp_path)
+    with patch("src.modules.export._hash_throttled", return_value="0" * 64):
+        for _ in range(5):
+            _export(exp, nas)
+    faults.assert_called_once()
+    f = faults.call_args.args[0]
+    assert f["kind"] == "readback_mismatch" and f["attempts"] == 3
+    assert f["filename"] == FILE and f["session"] == "sessA-100744"
+    assert os.listdir(exp.to_export_folder) == [FILE]         # still retrying
+
+
+def test_file_changed_after_staging_is_quarantined(tmp_path):
+    exp, nas = _exp(tmp_path, **{"export.delete_on_export": True})
+    faults = _faults(exp)
+    _stage(exp, tmp_path)
+    (tmp_path / "to_export" / FILE).write_bytes(DATA + b"!")   # disk fault
+    assert _export(exp, nas) == {"sessA-100744": False}
+    assert os.listdir(nas) == []                              # nothing exported
+    assert os.listdir(exp.to_export_folder) == []
+    assert os.listdir(exp.quarantine_folder) == [FILE]
+    assert exp.hash_ledger.get(FILE) == _digest(DATA)         # the staging hash
+    f = faults.call_args.args[0]
+    assert f["kind"] == "source_changed" and f["filename"] == FILE
+    # The next pass has nothing left to retry.
+    assert _export(exp, nas) == {"sessA-100744": True}
+
+
+def test_readback_throttle_paces_the_read(tmp_path):
+    from src.modules import export as export_mod
+    p = tmp_path / "f"
+    p.write_bytes(b"x" * (2 * 1024 * 1024))
+    with patch.object(export_mod.time, "sleep") as sleep:
+        assert export_mod._hash_throttled(str(p), 8) == _digest(b"x" * 2 * 1024 * 1024)
+    # 2 MiB at 1 MB/s: about 2 s of sleeping in all.
+    assert 1.5 < sum(c.args[0] for c in sleep.call_args_list) < 2.2
+    with patch.object(export_mod.time, "sleep") as sleep:
+        export_mod._hash_throttled(str(p), 0)
+    sleep.assert_not_called()

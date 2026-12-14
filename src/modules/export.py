@@ -58,6 +58,35 @@ def _copy_with_progress(src: str, dst: str, on_chunk=None) -> str:
     return h.hexdigest()
 
 
+def _hash_throttled(path: str, mbit_per_s: float = 0) -> str:
+    """Read `path` back and hash it, at most `mbit_per_s` (0 = no limit).
+
+    The read-back of the share copy comes in on the module's link, which the
+    egress `tc` shaping doesn't cover; pacing it keeps a recording module's
+    PTP traffic clear of a full-speed burst."""
+    h = hashlib.sha256()
+    bytes_per_s = mbit_per_s * 1e6 / 8 if mbit_per_s and mbit_per_s > 0 else 0
+    start = time.monotonic()
+    done = 0
+    with open(path, "rb") as f:
+        while buf := f.read(_COPY_CHUNK):
+            h.update(buf)
+            done += len(buf)
+            if bytes_per_s:
+                ahead = done / bytes_per_s - (time.monotonic() - start)
+                if ahead > 0:
+                    time.sleep(ahead)
+    return h.hexdigest()
+
+
+class _ReadbackMismatchError(Exception):
+    """The share copy read back differs from what was sent."""
+
+
+class _SourceChangedError(Exception):
+    """The local file no longer matches the hash taken at staging."""
+
+
 class _ExportProgress:
     """Files and bytes done for one export pass, reported through
     `send(dict)` at most every PROGRESS_INTERVAL_S (plus a final report)."""
@@ -136,6 +165,8 @@ class Export:
         self.mount_point = "/mnt/export"  # This is where the samba share gets mounted
         # Set by the module: called with a progress dict during each export.
         self.on_progress = None
+        # Set by the module: called with an export_integrity_fault dict.
+        self.on_integrity_fault = None
 
         # Samba details (configurable)
         self.samba_share_ip = None
@@ -406,7 +437,10 @@ class Export:
             exported_count = 0
             exported: list[str] = []
             session_results: dict[str, bool] = {}
-            hash_counts = {"staging": 0, "export": 0, "changed": 0}
+            hash_counts = {"staging": 0, "export": 0, "changed": 0,
+                           "verified": 0, "quarantined": 0, "mismatch": 0}
+            verify = bool(self.config.get("export.verify_readback", True))
+            readback_mbps = self.config.get("export.verify_readback_mbps", 100)
 
             for (session, date_str), files in session_file_map.items():
                 target = session
@@ -464,10 +498,20 @@ class Export:
                     try:
                         digest = _copy_with_progress(
                             temp_source_path, temp_dest_path, on_chunk)
-                        self._record_digest(filename, digest, hash_counts)
+                        outcome = self._record_digest(filename, digest, hash_counts)
+                        if verify and outcome == "changed":
+                            raise _SourceChangedError(digest)
                         digests[filename] = digest
                         with open(temp_dest_path, "rb") as _f:
                             os.fsync(_f.fileno())
+                        if verify:
+                            # cache=none on the CIFS mount: this read comes
+                            # from the server, not our page cache.
+                            back = _hash_throttled(temp_dest_path, readback_mbps)
+                            if back != digest:
+                                raise _ReadbackMismatchError(back)
+                            hash_counts["verified"] += 1
+                            self.readback_failures.pop(filename, None)
                         os.rename(temp_dest_path, dest_path)
                         os.rename(temp_source_path, source_path)
                         shutil.move(source_path, f"{self.exported_folder}/{filename}")
@@ -475,7 +519,16 @@ class Export:
                         exported_count += 1
                         exported.append(filename)
                     except Exception as e:
-                        self.logger.exception(f"Failed to export {filename}: {e}")
+                        if isinstance(e, _SourceChangedError):
+                            hash_counts["quarantined"] += 1
+                            self._quarantine(temp_source_path, filename, session,
+                                             staged=self.hash_ledger.get(filename),
+                                             now=str(e))
+                        elif isinstance(e, _ReadbackMismatchError):
+                            hash_counts["mismatch"] += 1
+                            self._readback_mismatch(filename, session, digest, str(e))
+                        else:
+                            self.logger.exception(f"Failed to export {filename}: {e}")
                         # Roll back PENDING_ rename so the source file is recoverable
                         try:
                             if os.path.exists(temp_source_path):
@@ -519,7 +572,10 @@ class Export:
                 f"across {len(sessions)} session(s); SHA-256 from staging "
                 f"{hash_counts['staging']}, taken at export "
                 f"{hash_counts['export']}, changed since staging "
-                f"{hash_counts['changed']}")
+                f"{hash_counts['changed']}; share copy verified "
+                f"{hash_counts['verified']}, read-back mismatch "
+                f"{hash_counts['mismatch']}, quarantined "
+                f"{hash_counts['quarantined']}")
 
             # The caller (`_run_export`) checks session_results[triggered_session].
             # The loop keys results by _extract_session_from_filename(), which
@@ -739,9 +795,9 @@ class Export:
             return False
 
 
-    def _record_digest(self, filename: str, digest: str, counts: dict) -> None:
-        """Check the copy's hash against the one taken at staging. Phase 1
-        logs a mismatch (phase 2 quarantines); a missing entry is filled."""
+    def _record_digest(self, filename: str, digest: str, counts: dict) -> str:
+        """Check the copy's hash against the one taken at staging; a missing
+        entry is filled. Returns "staging", "export" or "changed"."""
         staged = self.hash_ledger.get(filename)
         if staged is None:
             counts["export"] += 1
@@ -751,13 +807,66 @@ class Export:
                 self.hash_ledger.put(filename, digest)
             except OSError as e:
                 self.logger.warning(f"Could not store the hash of {filename}: {e}")
-        elif staged != digest:
+            return "export"
+        if staged != digest:
             counts["changed"] += 1
             self.logger.error(
                 f"{filename} changed on the local disk since it was staged "
                 f"(SHA-256 {staged[:12]}... then, {digest[:12]}... now)")
-        else:
-            counts["staging"] += 1
+            return "changed"
+        counts["staging"] += 1
+        return "staging"
+
+    @property
+    def readback_failures(self) -> dict[str, int]:
+        """filename -> consecutive read-back mismatches (reset on a match).
+        Lazy, like hash_ledger: tests build Export via __new__."""
+        return self.__dict__.setdefault("_readback_failures", {})
+
+    @property
+    def quarantine_folder(self) -> str:
+        return f'{self.config.get("recording.recording_folder")}/quarantine'
+
+    def _quarantine(self, path: str, filename: str, session, staged, now) -> None:
+        """Hold back a file that changed since staging: neither copy can be
+        trusted to be what was recorded, so it is not exported or deleted.
+        The ledger keeps the staging hash."""
+        os.makedirs(self.quarantine_folder, exist_ok=True)
+        dest = os.path.join(self.quarantine_folder, filename)
+        if os.path.exists(dest):
+            dest = f"{dest}.{int(time.time())}"
+        os.rename(path, dest)
+        self.logger.error(f"Quarantined {filename} in {dest}: not exported")
+        self._send_integrity_fault(
+            filename, session, "source_changed", 1,
+            f"{filename} changed on the module's disk after it was recorded "
+            f"(SHA-256 {str(staged)[:12]}... at staging, {now[:12]}... now). "
+            f"Held in {dest}, not exported.")
+
+    def _readback_mismatch(self, filename, session, sent, back) -> None:
+        n = self.readback_failures.get(filename, 0) + 1
+        self.readback_failures[filename] = n
+        limit = int(self.config.get("export.verify_max_retries", 3))
+        self.logger.error(
+            f"{filename}: the share copy reads back as {back[:12]}..., "
+            f"{sent[:12]}... was sent (mismatch {n}); share copy removed, "
+            f"local file kept for the next export")
+        if n == limit:
+            self._send_integrity_fault(
+                filename, session, "readback_mismatch", n,
+                f"{filename}: the copy on the share did not match the "
+                f"recording {n} times in a row. The module keeps its copy and "
+                f"keeps retrying; check the share's disk and network.")
+
+    def _send_integrity_fault(self, filename, session, kind, attempts, message):
+        send = getattr(self, "on_integrity_fault", None)
+        if send is None:
+            return
+        try:
+            send({"filename": filename, "session": session, "kind": kind,
+                  "attempts": attempts, "message": message})
+        except Exception:  # noqa: BLE001 -- reporting must never break an export
+            self.logger.exception("Could not report an export integrity fault")
 
     def _create_export_manifest(self, files_to_export: list, export_folder: str,
                                 session_name: str = None,

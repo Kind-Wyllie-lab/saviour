@@ -822,6 +822,33 @@ class TestReportModuleFault:
         facade.update_sessions.assert_not_called()
 
 
+class TestExportIntegrityFault:
+    FAULT = {"filename": "exp1_cam1_(0_20261214-100000).ts",
+             "session": "exp1", "kind": "readback_mismatch", "attempts": 3,
+             "message": "the copy on the share did not match 3 times"}
+
+    def test_stopped_session_gets_the_fault_recorded_not_its_state(self):
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        rec.sessions["exp1"] = _session(state=SessionState.STOPPED, modules=["cam1"])
+        rec.report_export_integrity_fault("cam1", dict(self.FAULT))
+        s = rec.sessions["exp1"]
+        assert s.state == SessionState.STOPPED
+        assert "did not match" in s.error_message and s.error_time
+        rec._log_session_event.assert_called_once()
+        assert rec._log_session_event.call_args.args[:2] == ("exp1", "FAULT")
+        facade.send_alert.assert_called_once()
+        assert "cam1" in facade.send_alert.call_args.kwargs["key"]
+
+    def test_unknown_session_still_alerts(self):
+        rec, facade = _make_recording()
+        rec._log_session_event = MagicMock()
+        rec.report_export_integrity_fault("cam1", dict(self.FAULT, session="gone"))
+        rec._log_session_event.assert_not_called()
+        facade.update_sessions.assert_not_called()
+        facade.send_alert.assert_called_once()
+
+
 class TestRetryFailedExports:
     def test_unknown_session_returns_error(self):
         rec, _facade = _make_recording()

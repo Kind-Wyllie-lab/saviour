@@ -851,6 +851,9 @@ class ControllerFacade:
         self.controller.recording.module_export_update(module_id, export_path, "failed", final=is_final)
         self.export_queue_changed()
 
+    def export_integrity_fault(self, module_id: str, data: dict) -> None:
+        self.controller.recording.report_export_integrity_fault(module_id, data)
+
     def export_progress(self, module_id: str, progress: dict) -> None:
         self.controller.export_queue.update_progress(module_id, progress)
         self.export_queue_changed()

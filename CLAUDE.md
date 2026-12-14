@@ -237,7 +237,7 @@ Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run un
 
 **v1.0 / data loss**
 - Recording liveness (roadmap A1) is code-complete; RFID and TTL liveness are not yet checked on hardware.
-- Export deletes the local copy with no content check. Per-file SHA-256 (ledger at staging, `SHA256SUMS` per module folder, `tools/verify_session.py`) built and checked on the desk fleet 2026-12-14; verify-before-delete is phase 2 → `plans/recording-file-hashing.md`.
+- Export deletes the local copy with no content check. Per-file SHA-256 (ledger at staging, `SHA256SUMS` per module folder, `tools/verify_session.py`) built and checked on the desk fleet 2026-12-14; verify-before-delete (read-back of the share copy, quarantine, `export_integrity_fault`) built 2026-12-14, hardware check open → `plans/recording-file-hashing.md`.
 - `_check_ptp_health` restart-loop fix owes a 24 h habitat validation (roadmap A8).
 - Module builds can drift from the controller's (nothing compares them; `ttl_888a` sat on v0.9 for two months behind failing updates): the controller's staged package becomes the rig's build, modules converge to it on connect/after updates/every 10 min (never mid-recording), mismatches show on the rig check and gate sessions. Proposed → `plans/module-version-sync.md`.
 - `pyproject.toml`: build isolation still breaks offline `pip install -e .` in `mend.sh` (the update paths no longer run pip); also `requires-python`/mypy say 3.8, `pytest` is a runtime dep.

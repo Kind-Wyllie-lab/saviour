@@ -2,7 +2,8 @@
 
 - **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
   (`src/modules/file_hashes.py`, `tools/verify_session.py`); checked on the
-  desk fleet the same day; Phase 2 next
+  desk fleet the same day; Phase 2 built 2026-12-14 (tests pass), hardware
+  check open
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -100,7 +101,7 @@ Config (module `base_config.json`):
 |-----|---------|---------|
 | `export.hash_algorithm` | `"sha256"` | Kept configurable only so the sums filename/format is explicit; not expected to change. |
 | `export.verify_readback` | `true` | Re-read and hash the share copy before deleting the source. |
-| `export.verify_readback_mbps` | TBD (Phase 0) | Read-back throttle. |
+| `export.verify_readback_mbps` | `100` (Mbit/s, as `max_bitrate_mb`) | Read-back throttle. |
 | `export.verify_max_retries` | `3` | Consecutive mismatches before a fault. |
 
 ### On the share: `SHA256SUMS` per module folder
@@ -197,6 +198,24 @@ the export path.
 **Phase 2: verify-before-delete (~1-2 days).**
 Hash-checked copy, read-back, quarantine, retry cap, `export_integrity_fault`
 plus the controller handler and frontend alert. Delivers motivation 1.
+Built 2026-12-14: after the copy and `fsync`, the module re-reads the
+`PENDING_` share copy (`_hash_throttled`, paced to
+`export.verify_readback_mbps`, default 100 Mbit/s, the same as the egress
+shaping) and only renames it into place and lets the local copy go on a
+match. A mismatch removes the share copy and keeps the local file in
+`to_export/` for the next pass; the `verify_max_retries`-th mismatch in a
+row (in memory, reset on a match or a restart) sends one
+`export_integrity_fault` and the module keeps retrying. A file whose hash
+differs from its staging hash goes to `<recording_folder>/quarantine/` and
+is neither exported nor deleted (fault `source_changed`). On the
+controller the fault is written on the session (error message and time
+without changing its state, so a stopped session shows it on its detail
+page and a running one raises the fault modal), as a `FAULT` line in
+`session_events.log`, and as an alert (Teams/ntfy, `notify_session_faults`).
+The module config card's Export section has the switch and the read-back
+limit. `export.verify_readback: false` restores phase 1 behaviour.
+Not yet checked on hardware: export time with read-back on a long camera
+segment, and `ptp4l` offset during a read-back.
 
 **Phase 3 (optional): controller-side digest record** (tamper-evidence,
 cheap option), if requested.

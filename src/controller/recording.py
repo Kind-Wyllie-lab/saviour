@@ -2186,6 +2186,37 @@ class Recording:
                 )
 
 
+    def report_export_integrity_fault(self, module_id: str, data: dict) -> None:
+        """A module's export found a file that doesn't match its SHA-256
+        (plans/recording-file-hashing.md, phase 2): changed on the module's
+        disk since staging (quarantined there), or the share copy read back
+        wrong ``verify_max_retries`` times running (the module keeps its copy
+        and retries). Exports usually run after the session stopped, so this
+        records the fault on the session (detail page, session_events.log)
+        and alerts, without changing the session's state."""
+        message = data.get("message") or (
+            f"export integrity fault ({data.get('kind', 'unknown')}) "
+            f"on {data.get('filename', '?')}")
+        self.logger.error(f"Export integrity fault from {module_id}: {message}")
+        session_name = (data.get("session") or "").split("/")[0]
+        if session_name not in self.sessions:
+            session_name = self.get_session_name_from_target(module_id)
+        session = self.sessions.get(session_name) if session_name else None
+        if session is not None:
+            with self._lock:
+                session.error_message = f"{module_id}: {message}"
+                session.error_time = timestamps.stamp()
+            self.facade.update_sessions(self.sessions)
+            self._save_sessions()
+            self._log_session_event(session_name, "FAULT", f"{module_id}: {message}")
+        if self._notify_enabled("notify_session_faults"):
+            self.facade.send_alert(
+                key=f"export_integrity_{module_id}_{data.get('filename', '')}",
+                title=(f"Recorded file failed its hash check — "
+                       f"{session_name or module_id}"),
+                message=f"Module **{module_id}**: {message}",
+            )
+
     def module_self_stopped(self, module_id: str, data: dict) -> None:
         """A module stopped recording on its own, for a reason other than an
         operator stop (recording_stopped with reason != "operator") -- today

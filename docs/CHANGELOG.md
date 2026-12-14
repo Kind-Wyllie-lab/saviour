@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **Connect emits reach the new browser on python-socketio ≥ 5.18.** A
+  broadcast from inside the Socket.IO connect handler no longer reaches the
+  client that is connecting, so a fresh browser would get no initial
+  module list or client list (CI went red on the new release; the
+  controllers still run 5.16). `modules_update`, `experiment_name_update`
+  and `clients_update` are now sent to the new client's sid, with
+  `clients_update` broadcast to everyone else.
 - **Dual camera card: limits chart.** The Image tab draws resolution
   against frame rate with the camera's limit line, the settings measured on
   hardware (hover for the result) and a ring at the current setting that

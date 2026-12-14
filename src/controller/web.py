@@ -1733,11 +1733,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             # including export.share_password.
             self.logger.info(
                 f"Sending {len(modules)} modules to new client: {sorted(modules)}")
-            self.socketio.emit('modules_update', modules)
+            # Every emit here names the new client's sid: since
+            # python-socketio 5.18 a broadcast from inside the connect
+            # handler no longer reaches the client that is connecting.
+            self.socketio.emit('modules_update', modules, room=request.sid)
 
             # Send current experiment name to new client
             if self.current_experiment_name:
-                self.socketio.emit('experiment_name_update', {"experiment_name": self.current_experiment_name})
+                self.socketio.emit('experiment_name_update', {"experiment_name": self.current_experiment_name},
+                                   room=request.sid)
                 self.logger.info(f"Sent current experiment name to new client: {self.current_experiment_name}")
 
             # First-run setup: a freshly (re)configured controller has a
@@ -1749,7 +1753,9 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             self.socketio.emit("client_self", {"id": self._client_id(request.sid)},
                                room=request.sid)
             self._emit_rig_check(room=request.sid)
-            self._broadcast_clients()
+            payload = self._clients_payload()
+            self.socketio.emit("clients_update", payload, room=request.sid)
+            self.socketio.emit("clients_update", payload, skip_sid=request.sid)
 
 
         @self.socketio.on('get_rig_check')

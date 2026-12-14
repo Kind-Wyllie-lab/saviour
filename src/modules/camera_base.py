@@ -1006,11 +1006,39 @@ class CameraBase(Module):
         self._ts_layout_main  = None
         self._ts_layout_lores = None
 
+    # The CSV file has a 1 MiB write buffer (~3.5 min of rows at 30 fps):
+    # push it to the OS every second so a killed or restarted process
+    # (watchdog, crash, systemctl kill) keeps its timestamps, and to disk
+    # every 10 s for power loss. Before this a killed camera left its
+    # video with an empty timestamps CSV.
+    _CSV_OS_FLUSH_S = 1.0
+    _CSV_FSYNC_S = 10.0
+
     def _csv_flush_worker(self) -> None:
-        """Drain _csv_row_buffer to disk every 50 ms until stopped."""
+        """Drain _csv_row_buffer every 50 ms until stopped; flush the file
+        to the OS every _CSV_OS_FLUSH_S and fsync every _CSV_FSYNC_S."""
+        last_flush = last_sync = time.monotonic()
         while not self._csv_flush_stop.wait(0.05):
             self._drain_csv_buffer()
+            now = time.monotonic()
+            if now - last_flush >= self._CSV_OS_FLUSH_S:
+                last_flush = now
+                sync = now - last_sync >= self._CSV_FSYNC_S
+                if sync:
+                    last_sync = now
+                self._flush_csv_file(sync)
         self._drain_csv_buffer()  # final flush after stop
+
+    def _flush_csv_file(self, sync: bool) -> None:
+        f = self._timestamp_csv_file
+        if f is None:
+            return
+        try:
+            f.flush()
+            if sync:
+                os.fsync(f.fileno())
+        except (OSError, ValueError) as e:     # ValueError: closed meanwhile
+            self.logger.warning(f"CSV file flush error: {e}")
 
     def _drain_csv_buffer(self) -> None:
         if self._timestamp_csv_writer is None:

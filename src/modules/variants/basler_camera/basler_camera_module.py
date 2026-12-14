@@ -363,6 +363,7 @@ class BaslerCameraModule(Module):
         self.facade.add_session_file(self._csv_path)
         self._frame_id = 0
         self._prev_grab_ns = None
+        self._csv_last_flush = time.monotonic()
 
     def _close_segment(self) -> None:
         if self._ffmpeg is not None:
@@ -413,6 +414,12 @@ class BaslerCameraModule(Module):
         ]
         self._csv_file.write(",".join(str(x) for x in row) + "\n")
         self._frame_id += 1
+        # 1 MiB buffer: push it to the OS every second so a killed process
+        # keeps its timestamps (CameraBase does the same).
+        now = time.monotonic()
+        if now - self._csv_last_flush >= 1.0:
+            self._csv_last_flush = now
+            self._csv_file.flush()
 
     def _overlay_timestamp(self, frame: np.ndarray, grab_ns: int) -> np.ndarray:
         scale = _TEXT_SIZE_SCALE.get(self.config.get("basler.text_size", "medium"), 0.8)

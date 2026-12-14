@@ -35,7 +35,24 @@ camera actions; over-cap frame rates clamped (not refused) from card, REST
 and the view editor.
 
 Open:
-- Accept tests below (24 h at the cap, kill camera 1, compose/NWB).
+- Accept tests below: compose/NWB with a single-camera Pi still to do.
+- 24 h run (2026-12-11/12, `dual_cap_24h-dual_camera-151658Z`, 2304x1296
+  @30 both, sync on): 24 h, 46 GB, 48/48 hourly exports, PTP p95 0.6 us,
+  99.6 % of frames matched (95 % within 98 us), no crash, no throttling
+  (51-60 C). **Not zero drops**: 0.30 % overall, 0.15-0.2 % in a normal
+  hour, 0.5-1.7 % in five hours where the Pi's CPU sat at ~93 % instead of
+  ~75 % for exactly one segment (rollover to rollover): two while previews
+  were watched, three at night with no UI client (20:17, 00:17, 03:17).
+  Cause of the night hours unknown: the Pi's journal is RAM-only
+  (`99-saviour.conf` missing, run `mend.sh`) and had rotated. Next long
+  run: log per-process CPU every minute.
+- Kill test (2026-12-14, `dual_kill_test-dual_camera-131706Z`): passed:
+  camera 0 recorded straight through (no frame gap > 200 ms); camera 1
+  back in 10 s, re-armed into the session once its PTP reported (47 s
+  after the kill); gap recorded (`not_recording`, 67 s, recovered). It
+  found a bug, fixed: the killed segment's timestamps CSV was empty (rows
+  sat in a 1 MiB buffer until close), so ~100 s of video had no frame
+  times. The gap record starts ~20 s before the kill (last heartbeat).
 - Camera 1 shows a rare 100-270 ms capture stall (one per session, 3
   sessions); camera 0 none. Cause not found.
 - Quick setup previews for a dual_camera Pi (cards, confirmations,

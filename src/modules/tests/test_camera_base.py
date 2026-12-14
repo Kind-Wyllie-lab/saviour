@@ -1519,3 +1519,50 @@ class TestPreviewMaxFps:
     def test_dual_camera_caps_its_preview(self):
         from src.modules.variants.dual_camera.dual_camera_module import DualCameraModule
         assert DualCameraModule._PREVIEW_MAX_FPS == 15.0
+
+
+class TestTimestampCsvSurvivesAKill:
+    """A killed camera process (systemctl kill, watchdog, crash) left its
+    video with an empty timestamps CSV: rows sat in the file's 1 MiB write
+    buffer until close. The flush worker now pushes them to the OS every
+    _CSV_OS_FLUSH_S, so a reader sees them with the file still open."""
+
+    def _cam(self, path):
+        import collections
+        import csv
+        import threading
+
+        cam = _make_camera(_csv_row_buffer=collections.deque(),
+                           _csv_flush_stop=threading.Event())
+        cam._CSV_OS_FLUSH_S = 0.1
+        cam._CSV_FSYNC_S = 0.2
+        cam._timestamp_csv_file = open(path, "w", newline="", buffering=1 << 20)
+        cam._timestamp_csv_writer = csv.writer(cam._timestamp_csv_file)
+        return cam
+
+    def test_rows_reach_the_file_while_it_is_open(self, tmp_path):
+        import threading
+
+        path = tmp_path / "ts.csv"
+        cam = self._cam(path)
+        t = threading.Thread(target=cam._csv_flush_worker, daemon=True)
+        t.start()
+        try:
+            for i in range(30):
+                cam._csv_row_buffer.append([i, 1_000 + i])
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if path.read_text().count("\n") == 30:
+                    break
+                time.sleep(0.05)
+            assert path.read_text().count("\n") == 30   # file still open
+        finally:
+            cam._csv_flush_stop.set()
+            t.join(2)
+            cam._timestamp_csv_file.close()
+
+    def test_flush_after_close_only_warns(self, tmp_path):
+        cam = self._cam(tmp_path / "ts.csv")
+        cam._timestamp_csv_file.close()
+        cam._flush_csv_file(sync=True)             # no exception
+        cam.logger.warning.assert_called_once()

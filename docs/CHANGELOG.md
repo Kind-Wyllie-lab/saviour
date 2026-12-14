@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **Camera timestamps survive a killed process.** The per-frame timestamps
+  CSV had a 1 MiB write buffer flushed only at close, so a camera process
+  killed mid-recording (watchdog restart, crash, `systemctl kill`) left its
+  video with an empty CSV: ~100 s of video without frame times in the dual
+  camera kill test. The file is now flushed to the OS every second and
+  synced to disk every 10 s (CameraBase and the Basler module).
+- **Dual camera accept tests:** 24 h at the cap ran clean apart from
+  0.3 % dropped frames, concentrated in five hours of extra CPU load (cause
+  of the three night hours not found); the kill test passed once the CSV
+  bug was fixed (`plans/dual-camera-module.md`).
 - **Module updates no longer fill /tmp.** Modules downloaded and unpacked
   the update in `/tmp`, a RAM disk half the Pi's memory (496 MB on a 1 GB
   Pi): `ttl_888a` failed every update with "No space left on device" and

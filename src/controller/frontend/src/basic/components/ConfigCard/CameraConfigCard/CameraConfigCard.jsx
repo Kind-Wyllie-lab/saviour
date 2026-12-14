@@ -8,6 +8,7 @@ import { useConfigForm } from "../useConfigForm";
 import { useHashTab } from "../useHashTab";
 import LoomRoiLineEditorModal from "/src/basic/components/LoomRoiLineEditorModal/LoomRoiLineEditorModal";
 import ViewEditorModal from "/src/basic/components/ViewEditorModal/ViewEditorModal";
+import CameraLimitsChart from "./CameraLimitsChart";
 import { cropRect as v3CropRect, capFps, modeLabel, nativeSize, viewRect } from "/src/basic/utils/cameraView";
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigFields from "../ConfigFields";
@@ -627,6 +628,10 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
               <div className="sensor-mode-info sensor-mode-info--muted">
                 {`Two cameras share this Pi: up to ${limitFps ?? "–"} fps at this size${limits.fps ? `, ${limits.fps} fps at most` : ""}.`}
               </div>
+            )}
+            {limits && (
+              <CameraLimitsChart moduleType={module.type} caps={limits}
+                width={Number(currentWidth)} height={Number(currentHeight)} fps={Number(currentFps)} />
             )}
             {module.type === "loom_camera" && roiInfo?.hasPolygon && roiInfo.width && roiInfo.height &&
               (Number(roiInfo.width) !== Number(currentWidth) || Number(roiInfo.height) !== Number(currentHeight)) && (

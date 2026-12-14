@@ -1003,3 +1003,21 @@ min-width: 300px;
 .camera-view-summary .copy-btn {
   margin-top: 4px;
 }
+
+/* ---- Camera load caps chart (CameraLimitsChart) -------------------------- */
+.camera-limits-chart { margin: 6px 0 2px; }
+.camera-limits-chart > svg { display: block; width: 100%; max-width: 420px; height: auto; }
+.camera-limits-chart__legend svg { flex: none; }
+.camera-limits-chart__allowed { fill: var(--accent-color, #257de0); opacity: 0.1; }
+.camera-limits-chart__line { fill: none; stroke: var(--accent-color, #257de0); stroke-width: 2; stroke-linejoin: round; }
+.camera-limits-chart__grid { stroke: var(--border-color, #e7e7e7); stroke-width: 0.6; }
+.camera-limits-chart__tick,
+.camera-limits-chart__axis { fill: var(--secondary-text-color, #666); font-size: 9px; }
+.camera-limits-chart__current { fill: none; stroke: var(--text-color, #191919); stroke-width: 2.2; }
+.camera-limits-chart__current--over { stroke: #dc3c3d; }
+.camera-limits-chart__legend {
+  display: flex; flex-wrap: wrap; gap: 4px 12px;
+  font-size: 0.75rem; color: var(--secondary-text-color);
+}
+.camera-limits-chart__legend span { display: inline-flex; align-items: center; gap: 4px; }
+.camera-limits-chart__note { flex-basis: 100%; }

@@ -5,7 +5,7 @@ and the settings measured on hardware marked with what they did.
 
 The line comes from the type's config (`camera._max_pixel_rate`,
 `camera._max_fps`), so it follows the caps when they change; the measured
-points are the table below (update it when a new run is analysed).
+points come from src/shared/camera_limits_measured.json (add a run there).
 
     env-val/bin/python tools/plot_camera_limits.py            # dual_camera
     env-val/bin/python tools/plot_camera_limits.py --out x.png
@@ -20,25 +20,28 @@ import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Measured with both cameras recording at once (per camera), from
-# docs/HARDWARE_NOTES.md "Two cameras on one Pi 5" and the dual camera
-# accept tests (plans/dual-camera-module.md).
-#   result: "clean"  = no dropped frames on the run
-#           "drops"  = ran at the set rate but dropped some frames
-#           "slower" = could not keep the set rate
-MEASURED = {
-    "dual_camera": [
-        # (width, height, fps, result, note); note None = no label (a
-        # neighbour's label covers it)
-        (1536, 864, 30, "clean", "bench, 32% CPU"),
-        (1536, 864, 60, "clean", "bench, 64% CPU"),
-        (1920, 1080, 30, "clean", "bench, 40% CPU"),
-        (1920, 1080, 40, "clean", "1 h in SAVIOUR: 2 of\n144k frames dropped"),
-        (2304, 1296, 30, "drops", "24 h in SAVIOUR:\n0.3% dropped"),
-        (2304, 1296, 40, "slower", None),
-        (2304, 1296, 50, "slower", "@40 and @50:\nonly ~32 fps delivered"),
-    ],
+# Measured settings live in src/shared/camera_limits_measured.json (the
+# camera card's chart reads the same file).
+MEASURED_JSON = os.path.join(ROOT, "src", "shared", "camera_limits_measured.json")
+
+# Labels on the docs figure: one label covers both over-limit 2304x1296 points.
+_DOC_NOTES = {
+    (2304, 1296, 30): "24 h in SAVIOUR:\n0.3% dropped",
+    (2304, 1296, 40): None,
+    (2304, 1296, 50): "@40 and @50:\nonly ~32 fps delivered",
+    (1920, 1080, 40): "1 h in SAVIOUR: 2 of\n144k frames dropped",
 }
+
+
+def load_measured(module_type: str) -> list[tuple]:
+    with open(MEASURED_JSON) as f:
+        rows = json.load(f).get(module_type, [])
+    out = []
+    for r in rows:
+        key = (r["width"], r["height"], r["fps"])
+        out.append((*key, r["result"], _DOC_NOTES.get(key, r.get("note"))))
+    return out
+
 
 # Reference palette (dataviz skill), light surface.
 INK, INK2 = "#191919", "#666666"
@@ -67,7 +70,7 @@ def plot(module_type: str, out: str) -> None:
     import numpy as np
 
     rate, max_fps = load_caps(module_type)
-    points = MEASURED.get(module_type, [])
+    points = load_measured(module_type)
 
     # Heights of 16:9 outputs; the line is the highest 16:9 output allowed
     # at each frame rate (width x height x fps <= rate, fps <= max_fps).

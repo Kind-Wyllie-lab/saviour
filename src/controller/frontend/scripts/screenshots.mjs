@@ -66,6 +66,22 @@ const FLOWS = [
     ["shoot", "cropped"],
     ["close", ".view-editor button:has-text('Cancel')"],
   ] },
+  { page: "settings", name: "dual-camera-limits", steps: [
+    // The load-caps chart on a dual camera's card, scrolled into view.
+    ["eval", `() => {
+      const sel = document.querySelector("select.settings-device-select");
+      const opt = sel && [...sel.options].find(o => /dual_camera_\\w+c0$/.test(o.value));
+      if (!opt) return;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, opt.value);
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }`],
+    ["click", ".config-card :text-is('Image')"],
+    ["eval", `async () => {
+      await new Promise(r => setTimeout(r, 400));
+      document.querySelector(".camera-limits-chart")?.scrollIntoView({ block: "center" });
+    }`],
+    ["shoot"],
+  ] },
   { page: "settings", name: "dual-camera-reboot", steps: [
     // Camera 1 of the mock dual_camera Pi: the Pi-wide confirm names both.
     ["eval", `() => {

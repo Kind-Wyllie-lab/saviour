@@ -12,7 +12,9 @@ Both cameras share the Pi's processor and image pipeline, so each camera
 has a limit: **width x height x frame rate at most 89.6 million pixels a
 second (2304x1296 at 30 fps), and at most 60 fps.** A frame rate over the
 limit (from the settings card or the REST API) is lowered to the highest
-the resolution allows, and options over it are greyed out on the card.
+the resolution allows, and options over it are greyed out on the card. The
+card's Image tab draws the same chart as below, with a ring at the
+camera's current setting that moves as you change it.
 
 ![Dual camera recording limits](images/dual_camera_limits.png)
 

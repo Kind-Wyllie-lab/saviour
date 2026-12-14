@@ -13,6 +13,11 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-14
 
+- **Dual camera card: limits chart.** The Image tab draws resolution
+  against frame rate with the camera's limit line, the settings measured on
+  hardware (hover for the result) and a ring at the current setting that
+  follows unsaved changes. Measured points live in
+  `src/shared/camera_limits_measured.json`, which the docs plot reads too.
 - **Dual camera at 1920x1080 @40 fps: clean over an hour** (2 of 144k
   frames dropped, 63% CPU), and a user page with the limits plot
   (`docs/readthedocs/dual_camera.md`, made by `tools/plot_camera_limits.py`

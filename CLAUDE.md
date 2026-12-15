@@ -245,6 +245,7 @@ Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run un
 - FrameSync sticky election, server-before-client restarts, and the wedged-camera `stop()` guard: built, awaiting validation on the APA rig → `plans/framesync-sticky-election-and-ordered-restarts.md`.
 - Sync-client camera lags the server in compose (CSV rows for discarded pre-`SyncReady` frames) → `plans/multicam-frame-alignment-and-sync-provenance.md`.
 - `habitat_camera`: shipped motion-trigger defaults catch 0/28 real events; a clip mid-trigger at session start exports with the next session.
+- Share file layout (v0.14, before v1.0): module folders by `module_id` (name/group/labels into metadata), diagnostics (health, journal, config) in `_diagnostics/`, no brackets in segment tags, dated session names, optional project level; one shared parser for both layouts, readers switched before writers, old sessions never rewritten. Proposed → `plans/session-file-layout.md`.
 
 **Security hardening (closed-LAN model above; details live in each plan)**
 - Web UI authentication → `plans/remote-access-auth-hardening.md`.

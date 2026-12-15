@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-15
 
+- **Flash AudioMoth firmware from the module Pi** (`tools/audiomoth_flash.py`):
+  lists units and their firmware, downloads the latest USB Microphone
+  release (SHA-256 and Flash CRC from GitHub), and flashes over the unit's
+  own bootloader without replacing it, checking the CRC the bootloader
+  reports. Used on the rack Pi to take three units from 1.3.2 to 1.3.4; a
+  flashed unit needed a power cycle (Pi reboot) to come back on USB.
+  `saviour-config` now also writes udev rules for the AudioMoth's HID and
+  bootloader devices so the tool runs without root.
+
 - **Status LED on any module** (`module.status_led_pin`, BCM 2-27, null =
   none; `module.status_led_active_low`): on while the module records, slow
   blink while it reports a hardware fault (no camera, no AudioMoth, no sound

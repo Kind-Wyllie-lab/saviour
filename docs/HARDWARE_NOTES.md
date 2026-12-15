@@ -10,6 +10,30 @@ Full hardware findings, moved verbatim from `CLAUDE.md` on 2026-10-06
 - **External microphone input** (hardware ≥ AudioMoth 1.2.1 / USB Microphone 1.0.0, firmware ≥ 1.3.2): `AudioMoth-USB-Microphone microphone` lists each unit's inputs, `(…)` round the active one (`int (ext)` = external available and in use). It takes no serial on the query form (`microphone <serial>` → "Could not parse arguments"); `microphone int|ext <serial>` switches. Found 2026-11-11 with an EM258: the firmware switches to the external mic by itself when one is plugged in, and switching either way does **not** re-enumerate the USB device (same PipeWire device, nothing in `dmesg`). Buzz-to-audio timing on the EM258 matched the internal mic within ~0.2 ms (`docs/AV_SYNC_TEST.md` → External microphones), so one sync calibration serves both inputs. **A switch sent soon after an `update`/`config`, with a `microphone` query in between, is silently dropped** (firmware 1.3.2: "Sent MICROPHONE command", but the unit stays put and the *next* switch lands it one behind); a switch takes ~0.7 s to show in the query. The module waits 1 s after an update before any `microphone` command and confirms each switch by polling, resending once.
 - **Monitoring and recording use separate soundcard recorders** on the same physical device. PipeWire supports multiple simultaneous readers, so this is intentional and works correctly.
 
+### Flashing AudioMoth firmware from the Pi (2026-12-15)
+
+`tools/audiomoth_flash.py` (`list`, `download`, `flash --all|--device`)
+does the AudioMoth Flash App's non-destructive flash from the module Pi:
+HID message 0x0A puts a unit on USB Microphone or standard firmware into its
+serial bootloader (`2544:0003`, "EFM32 USB CDC serial port device"), XMODEM-CRC
+upload, bootloader `c` CRC checked against the release's Flash CRC
+(CRC-16/XMODEM of the 240 KB area, 0xFF-padded: 1.3.4 = `1CB3`). First run on
+the rack Pi (`microphone_8803`): three units 1.3.2 → 1.3.4, bootloader 1.02,
+421 blocks each, CRC matched. Two things seen:
+
+- **The bootloader greets the port as it opens** and the tty echoes that
+  back before pyserial turns echo off, so the unit answers `?` to each echoed
+  character for a moment; the tool waits for the line to go quiet first.
+- **After the reset the unit stayed off USB** (disconnect, no re-enumeration)
+  until the Pi was rebooted, which power-cycles the USB ports. A missing unit
+  after a matched CRC is not a failed flash.
+
+USB Microphone firmware shows as the configuration device `10c4:0002`
+("AudioMoth") while the unit's switch is at **USB/OFF**, and as a microphone
+(`16d0:06f3`) at **DEFAULT** or **CUSTOM**; the module only sees the latter.
+`/dev/hidraw*` is root-only unless `saviour-config`'s udev rules (2026-12-15)
+are in place.
+
 ### 19-inch microphone rack unit (2026-12-15)
 
 Four microphone module Pis in one 1U rack unit, 16 front-panel 3.5 mm line

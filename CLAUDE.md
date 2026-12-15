@@ -302,7 +302,7 @@ Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run un
 
 ## Hardware gotchas (condensed; full findings in `docs/HARDWARE_NOTES.md`)
 
-- **AudioMoth:** the USB device name encodes the sample rate, so after `configure_audiomoth()` any stored PulseAudio device ID is stale; re-discover. Usable bandwidth is well below Nyquist (~5 kHz at 48 kHz, ~70 kHz+ at 192 kHz); 192 kHz is the only rate for USV work. Monitoring and recording are separate recorders on one device by design.
+- **AudioMoth:** the USB device name encodes the sample rate, so after `configure_audiomoth()` any stored PulseAudio device ID is stale; re-discover. Usable bandwidth is well below Nyquist (~5 kHz at 48 kHz, ~70 kHz+ at 192 kHz); 192 kHz is the only rate for USV work. Monitoring and recording are separate recorders on one device by design. USB Microphone firmware is a microphone only with the switch at DEFAULT/CUSTOM (USB/OFF = config device `10c4:0002`); flash from the Pi with `tools/audiomoth_flash.py` (power-cycle the unit after).
 - **Controller clock:** `phc2sys` disciplines it, so `timedatectl set-time` fails while NTP is on; `set-ntp false` → set → `set-ntp true` in a try/finally.
 - **Hailo:** `dkms` must be installed before `hailort-pcie-driver` (ordered in `variant.conf`). Fix a broken Pi with `apt install dkms && apt install --reinstall hailort-pcie-driver && reboot`. Diagnose: `lspci | grep -i hailo` → `lsmod` → `dmesg` → `dkms status`; confirm 8 vs 8L with `hailortcli fw-control identify`.
 - **Sound HATs:** HiFiBerry DAC8x = 8 ch / 4 stereo outputs, but its overlay uses a dummy codec, so the card appears even with no board fitted; Pi DAC Pro = 1 output, probed over I2C. Output count from ALSA `--dump-hw-params` (`sound_hardware.py`).

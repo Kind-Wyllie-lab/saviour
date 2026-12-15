@@ -2,8 +2,8 @@
 
 - **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
   (`src/modules/file_hashes.py`, `tools/verify_session.py`); checked on the
-  desk fleet the same day; Phase 2 built 2026-12-14 (tests pass), hardware
-  check open
+  desk fleet the same day; Phase 2 built 2026-12-14, clean session on the
+  desk fleet 2026-12-15; fault path on hardware open
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -214,8 +214,14 @@ page and a running one raises the fault modal), as a `FAULT` line in
 `session_events.log`, and as an alert (Teams/ntfy, `notify_session_faults`).
 The module config card's Export section has the switch and the read-back
 limit. `export.verify_readback: false` restores phase 1 behaviour.
-Not yet checked on hardware: export time with read-back on a long camera
-segment, and `ptp4l` offset during a read-back.
+Desk fleet 2026-12-15, `readback-124752Z` (hailo_camera, microphone,
+sound, TTL; 2 min): every export complete, 17 files in 4 module folders,
+`sha256sum -c` and `verify_session.py --strict` clean; the hailo, sound and
+TTL logs show every file read back and matched (5, 3 and 3 verified, no
+mismatch, nothing quarantined), every hash from staging. Not yet checked on
+hardware: the fault path (a corrupted share copy or a file changed on the
+module's disk, end to end to the controller), export time with read-back on
+a long camera segment, and `ptp4l` offset during a read-back.
 
 **Phase 3 (optional): controller-side digest record** (tamper-evidence,
 cheap option), if requested.

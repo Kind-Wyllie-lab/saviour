@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import StatusLedField from "/src/basic/components/ConfigCard/StatusLedField";
 import socket from "/src/socket";
 import { useConfigForm } from "../useConfigForm";
 import { useHashTab } from "../useHashTab";
@@ -410,6 +411,8 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
               value={formData?.module?.group ?? ""}
               onChange={e => handleChange(["module", "group"], e)} />
           </div>
+          <StatusLedField value={formData?.module?.status_led_pin}
+            onChange={v => handleChange(["module", "status_led_pin"], { target: { type: "text", value: v } })} />
         </>
       )}
 

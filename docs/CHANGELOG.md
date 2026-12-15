@@ -11,6 +11,18 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-15
+
+- **Status LED on any module** (`module.status_led_pin`, BCM 2-27, null =
+  none; `module.status_led_active_low`): on while the module records, slow
+  blink while it reports a hardware fault (no camera, no AudioMoth, no sound
+  card), off otherwise. `src/modules/status_led.py` polls the module's
+  state every 0.5 s, so segment rotation, self-stops and recovery all show;
+  a pin already used by `sync_pulse` or `ttl` is refused (logged once), a
+  GPIO error never stops the module. Picked on every module config card's
+  Basic tab (GPIO with its header pin). For the microphone rack unit's
+  front-panel lights (GPIO21); not yet on hardware.
+
 ## 2026-12-14
 
 - **Export checks the share copy before deleting the local one** (v0.13

@@ -10,6 +10,23 @@ Full hardware findings, moved verbatim from `CLAUDE.md` on 2026-10-06
 - **External microphone input** (hardware ≥ AudioMoth 1.2.1 / USB Microphone 1.0.0, firmware ≥ 1.3.2): `AudioMoth-USB-Microphone microphone` lists each unit's inputs, `(…)` round the active one (`int (ext)` = external available and in use). It takes no serial on the query form (`microphone <serial>` → "Could not parse arguments"); `microphone int|ext <serial>` switches. Found 2026-11-11 with an EM258: the firmware switches to the external mic by itself when one is plugged in, and switching either way does **not** re-enumerate the USB device (same PipeWire device, nothing in `dmesg`). Buzz-to-audio timing on the EM258 matched the internal mic within ~0.2 ms (`docs/AV_SYNC_TEST.md` → External microphones), so one sync calibration serves both inputs. **A switch sent soon after an `update`/`config`, with a `microphone` query in between, is silently dropped** (firmware 1.3.2: "Sent MICROPHONE command", but the unit stays put and the *next* switch lands it one behind); a switch takes ~0.7 s to show in the query. The module waits 1 s after an update before any `microphone` command and confirms each switch by polling, resending once.
 - **Monitoring and recording use separate soundcard recorders** on the same physical device. PipeWire supports multiple simultaneous readers, so this is intentional and works correctly.
 
+### 19-inch microphone rack unit (2026-12-15)
+
+Four microphone module Pis in one 1U rack unit, 16 front-panel 3.5 mm line
+inputs (4 AudioMoths per Pi, external input), a red recording LED per Pi.
+Per Pi, BCM numbering:
+
+| Part | GPIO | Header pin | Ground | Config |
+|---|---|---|---|---|
+| Piezo for the sync self-test | GPIO17 | 11 | 9 | `sync_pulse`: `buzzer_pin: 17`, `drive: "pwm"`, `tone_hz: 25000`, `led_pin: null`; `dtoverlay=pwm-pio,gpio=17` in `/boot/firmware/config.txt` |
+| Red recording LED (330 ohm) | GPIO21 | 40 | 39 | `module.status_led_pin: 21` |
+
+One piezo calibrates all four AudioMoths on its Pi (the self-test switches
+each to its internal mic), so mount it close to and roughly equidistant
+from the four boards, or set `mic_distance_m`. GPIO21 is I2S data out: fine
+on a microphone Pi, not on a sound module with a DAC HAT. Not yet checked:
+4 AudioMoths on a 1 GB Pi 5 for an hour (memory, dropped blocks).
+
 ## Controller clock (PTP grandmaster)
 
 - The controller runs `phc2sys` to discipline the system clock from its PTP hardware clock. This means `systemd-timesyncd` / NTP is active and `timedatectl set-time` will fail with *"Automatic time synchronization is enabled"*. Any code that sets the system time must disable NTP first (`timedatectl set-ntp false`), set the time, then re-enable it (`timedatectl set-ntp true`) — ideally in a try/finally.

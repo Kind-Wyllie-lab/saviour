@@ -72,6 +72,7 @@ from src.modules.health import Health
 from src.modules.network import Network
 from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
+from src.modules.status_led import BLINK, OFF, ON, StatusLed
 from src.shared import sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
 from src.shared.service_unit import PRIMARY_UNIT, camera_index, service_unit
@@ -209,6 +210,10 @@ class Module(ABC):
             {"type": "export_progress", **p})
         self.export.on_integrity_fault = lambda f: self.facade.send_status(
             {"type": "export_integrity_fault", **f})
+        # Front-panel light (module.status_led_pin): on while recording,
+        # blinking on a hardware fault.
+        self.status_led = StatusLed(self.config.get, self._status_led_state,
+                                    logger=self.logger)
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {
@@ -1094,6 +1099,7 @@ class Module(ABC):
 
         self.is_running = True
         self.start_time = timestamps.iso()
+        self.status_led.start()
         self.logger.info(f"Module started at {self.start_time}")
 
         # Update start time in command handler
@@ -1221,11 +1227,20 @@ class Module(ABC):
             self.logger.error(f"Error stopping module: {e}")
             return False
 
+        self.status_led.stop()
+
         # Confirm the module is stopped
         self.is_running = False
         self.logger.info(f"Module stopped at {timestamps.iso()}")
         return True
 
+
+    def _status_led_state(self) -> str:
+        if getattr(self.recording, "is_recording", False):
+            return ON
+        if getattr(self, "hardware_fault", None):
+            return BLINK
+        return OFF
 
     def generate_session_id(self, module_id="unknown"):
         """Start a new session for a module"""

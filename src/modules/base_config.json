@@ -2,7 +2,10 @@
   "module": {
     "_heartbeat_interval": 30,
     "name": "",
-    "group": ""
+    "group": "",
+    "status_led_pin": null,
+    "status_led_active_low": false,
+    "_status_led_note": "Front-panel light on a GPIO (BCM 2-27; null = none): on while recording, slow blink on a hardware fault (no camera / AudioMoth), off otherwise. Wire GPIO -> 330 ohm -> LED -> GND; active_low when wired to 3V3 instead. Refused if sync_pulse or ttl already uses the pin."
   },
   "network": {
     "_zeroconf_port": 5353,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import StatusLedField from "/src/basic/components/ConfigCard/StatusLedField";
 import socket from "/src/socket";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import { useConfigForm } from "../useConfigForm";
@@ -284,6 +285,8 @@ function DmxLightingConfigCard({ id, module, clipboard, onCopy }) {
               <input type="text" value={formData?.module?.group ?? ""}
                 onChange={(e) => setFormData((p) => setIn(p, ["module", "group"], e.target.value))} />
             </div>
+            <StatusLedField value={formData?.module?.status_led_pin}
+              onChange={v => setFormData((p) => setIn(p, ["module", "status_led_pin"], v))} />
             <p className="dmx-muted">This module never changes the lights because a session started; it joins sessions only to log a lighting CSV. Its settings stay editable while it records.</p>
           </>
         )}

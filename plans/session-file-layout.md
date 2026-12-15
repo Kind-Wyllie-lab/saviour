@@ -173,10 +173,13 @@ default, REST `project` on `POST /sessions`, session list grouping.
 
 ## Open questions
 
-- Is the module's user-set name wanted in the **filename** (some analysis
-  scripts in the lab may key on it)? Proposal: no, id only, plus the group
-  view from `session_by_group.py`; check with the habitat users first, since
-  their mic folders are named by column today.
+- Is the module's user-set name wanted in the **filename**? Settled
+  2026-12-15: the habitat users have no analysis scripts yet, so id only.
+  The view they want is **by box**: each AudioMoth with its box's camera
+  (e.g. `A1/` = AudioMoth `A1` + camera group `A1`). `session_by_group.py`
+  already files mic files by AudioMoth label when it names a group; make
+  that the documented habitat view (generated at session end, hard links),
+  so the raw tree stays by module and the box tree is what people open.
 - Rename `session_metadata.json`? Cheap to keep; renaming only buys
   tidiness. Proposal: keep the name.
 - Project level: free text, or a list managed on the controller? Start

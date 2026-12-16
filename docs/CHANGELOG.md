@@ -13,6 +13,9 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Microphone monitor defaults to the rat call bands:** alarm (18–32 kHz,
+  orange) and appetitive (45–96 kHz, blue) coloured and labelled, over an
+  18–96 kHz view (was 20–70 kHz, one palette).
 - **Microphone live monitor as tiles, one per AudioMoth.** The module
   serves every AudioMoth's plot (no header or meter) stacked in one stream,
   `/video_feed/_stack?serials=..&w=&h=` (also `/video_feed/<serial>` for one),

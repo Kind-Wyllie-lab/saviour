@@ -531,7 +531,17 @@ const ROUTER = {
   get_modules() { this._fire("modules_update", clone(state.modules)); },
   // Dashboard saved views (backend: src/controller/dashboard_views.py), kept
   // in memory so the view builder works in dev:mock.
-  get_dashboard_views() { this._fireViews(); },
+  // localStorage "mock_dashboard_views" (a JSON list) seeds them, so a
+  // test can start with a view (e.g. one with cards for absent modules).
+  get_dashboard_views() {
+    if (!state.dashViews) {
+      try {
+        const seed = JSON.parse(localStorage.getItem("mock_dashboard_views") || "null");
+        if (Array.isArray(seed)) state.dashViews = Object.fromEntries(seed.map((v) => [v.id, v]));
+      } catch { /* ignore */ }
+    }
+    this._fireViews();
+  },
   save_dashboard_view(view) {
     state.dashViews ??= {};
     const id = view.id || String(view.name || "view").toLowerCase().replace(/[^a-z0-9]+/g, "-")

@@ -240,3 +240,8 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 .dash-tile:hover > .dash-tile__remove { opacity: 0.8; }
 .dash-tile > .dash-tile__remove:hover { opacity: 1; }
 @media (hover: none) { .dash-tile > .dash-tile__remove { opacity: 0.8; } }
+
+/* Locked (not arranging): title rows aren't drag handles. */
+.dash-tile--locked .mjpeg-stream-header, .dash-tile--locked .am-card__bar,
+.dash-tile--locked .dcard__head, .dash-tile--locked .hsw-header,
+.dash-tile--locked .module-list-title { cursor: auto; }

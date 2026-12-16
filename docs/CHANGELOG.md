@@ -13,6 +13,11 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard builder: Arrange mode, stale cards, wall display.**
+  - Views are locked until **Arrange** (no grip, resize corner or ✕; title rows don't drag), so a stray drag mid-experiment can't move an auto-saving view. While arranging the grid shows, with **↶ / ↷** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag = one step, history per Arrange session) and **Done**. Reset layout / Shuffle work only while arranging; adding a card starts arranging.
+  - Cards whose module isn't on the rig (a re-imaged Pi comes back with a new id) are listed in a floating banner: **Remove them**, or while arranging each card offers **Point at…** another module (or AudioMoth) of its kind, keeping its place and size.
+  - **Wall display link** (toolbar) copies `/?view=<id>&kiosk=1&fit=1`: one view, no sidebar or toolbar, scaled to fit the screen (up to 2x), an exit button in the corner on hover. `view=` takes an id or name; `cycle=<s>` steps through the saved views. **Fit to screen** is also a per-browser toggle.
+  - dev:mock seeds saved views from localStorage `mock_dashboard_views`.
 - **Dashboard card ✕ top-right** (on hover), where a close button is expected; cards that have one keep that corner free (their ⚙, ⋯, System → and the AudioMoth chip step left).
 - **TTL dashboard card drawn at its own size.** The TTL module serves
   `/video_feed/fit?w=&h=` (and `/snapshot/fit.jpg`): the logic-analyser view

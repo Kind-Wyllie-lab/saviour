@@ -27,7 +27,7 @@ const MIN_H = 120;
 export default function DraggableTile({
   x, y, width, height, maxHeight, ratio = 16 / 9, resize = "aspect", zIndex,
   bounds, onChange, onRemove, onAutoHeight, onActivate, children, tileId,
-  gap = 12, onGuides,
+  gap = 12, onGuides, locked = false,
 }) {
   const rootRef = useRef(null);
   const onGuidesRef = useRef(onGuides);
@@ -141,23 +141,24 @@ export default function DraggableTile({
   return (
     <div
       ref={rootRef}
-      className="dash-tile"
+      className={`dash-tile${locked ? " dash-tile--locked" : ""}`}
       data-tile-id={tileId}
       style={{ left: x, top: y, width, zIndex }}
       // Capture so it still fires when the grip/resize handlers stopPropagation.
       onPointerDownCapture={() => onActivate?.()}
       onPointerDown={(e) => {
+        if (locked) return;
         const t = e.target;
         if (t.closest?.(HANDLES) && !t.closest(NOT_HANDLES)) startPointer("drag")(e);
       }}
     >
-      <div
+      {!locked && <div
         className="dash-tile__grip"
         onPointerDown={startPointer("drag")}
         title="Drag to move (snaps to other cards and the grid; hold Alt to place freely)"
       >
         <span aria-hidden="true">⠿⠿⠿</span>
-      </div>
+      </div>}
       <div
         ref={bodyRef}
         className={`dash-tile__body${free ? " dash-tile__body--free" : ""}${hasFixedH ? " dash-tile__body--fixed" : ""}`}
@@ -169,7 +170,7 @@ export default function DraggableTile({
       >
         {children}
       </div>
-      {onRemove && (
+      {onRemove && !locked && (
         <button
           type="button"
           className="dash-tile__remove"
@@ -181,11 +182,11 @@ export default function DraggableTile({
           ✕
         </button>
       )}
-      <div
+      {!locked && <div
         className="dash-tile__resize"
         onPointerDown={startPointer("resize")}
         title={free ? "Drag to resize" : "Drag to resize (keeps aspect ratio)"}
-      />
+      />}
     </div>
   );
 }

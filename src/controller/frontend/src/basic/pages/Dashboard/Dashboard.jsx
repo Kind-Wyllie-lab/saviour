@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router";
 import "./Dashboard.css";
 
 import useModules from "/src/hooks/useModules";
@@ -117,6 +118,9 @@ function packStreams(boxW, boxH, shapes) {
 const LS_VIEW = "saviour_dashboard_view";       // last-selected view id (per browser)
 const LS_LEGACY_LAYOUT = "saviour_dashboard_layout"; // dead Phase 1 key — cleared on mount
 const LS_TOOLBAR = "saviour_dashboard_toolbar_open"; // "1" = view toolbar shown (per browser)
+const LS_FIT = "saviour_dashboard_fit";               // "1" = scale the view to fit (per browser)
+const HISTORY_MAX = 50;
+const HISTORY_SETTLE_MS = 350; // a drag's many steps count as one change
 
 const SYNTHETIC = "__unsaved__";
 
@@ -236,6 +240,18 @@ function Dashboard() {
   const bringToFront = (id) =>
     setZOrder((o) => (o[o.length - 1] === id ? o : [...o.filter((x) => x !== id), id]));
 
+  // Wall display (?view=<id or name>&kiosk=1&fit=1&cycle=<s>): one view,
+  // no sidebar or toolbar, scaled to fit, optionally cycling views.
+  const [params, setParams] = useSearchParams();
+  const kiosk = params.get("kiosk") === "1";
+  const cycleS = Math.max(0, Number(params.get("cycle")) || 0);
+  const [fitPref, setFitPref] = useState(() => readLS(LS_FIT, "") === "1");
+  const fit = params.get("fit") === "1" || (params.get("fit") !== "0" && fitPref);
+
+  // Arrange mode: views are locked (no drag, resize, ✕) until "Arrange",
+  // so a stray drag mid-experiment can't move a saved, auto-saving view.
+  const [arranging, setArranging] = useState(false);
+
   const [activeViewId, setActiveViewId] = useState(() => readLS(LS_VIEW, ""));
   // The view toolbar stays tucked behind a tab at the top of the canvas until
   // asked for, so the tiles get the full height; remembered per browser.
@@ -271,6 +287,32 @@ function Dashboard() {
       writeLS(LS_VIEW, fallback);
     }
   }, [loaded, views, defaultId, activeViewId]);
+
+  useEffect(() => { setArranging(false); }, [activeViewId]);
+
+  // ?view= picks a view by id or name (not remembered as this browser's
+  // choice); ?cycle=N steps through the saved views every N seconds.
+  const urlView = params.get("view");
+  useEffect(() => {
+    if (!loaded || !urlView) return;
+    const v = views.find((x) => x.id === urlView)
+      ?? views.find((x) => x.name.toLowerCase() === urlView.toLowerCase());
+    if (v && v.id !== activeViewId) setActiveViewId(v.id);
+  }, [loaded, urlView, views]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!cycleS || views.length < 2) return undefined;
+    const t = setInterval(() => {
+      setActiveViewId((cur) => {
+        const i = views.findIndex((v) => v.id === cur);
+        return views[(i + 1) % views.length].id;
+      });
+    }, cycleS * 1000);
+    return () => clearInterval(t);
+  }, [cycleS, views]);
+  useEffect(() => {
+    document.body.classList.toggle("saviour-kiosk", kiosk);
+    return () => document.body.classList.remove("saviour-kiosk");
+  }, [kiosk]);
 
   // Load the draft from the selected view. Keyed on the id (not the view
   // object) so a background broadcast doesn't stomp an in-progress drag.
@@ -394,6 +436,73 @@ function Dashboard() {
   // without re-arming on every render.
   const draftRef = useRef(draft); draftRef.current = draft;
   const widgetsRef = useRef(widgets); widgetsRef.current = widgets;
+
+  // ── Undo / redo (while arranging) ────────────────────────────────────
+  // Snapshots of {widgets, layout}; a change is recorded once it settles
+  // (HISTORY_SETTLE_MS), so one drag is one step. Cleared on view switch.
+  const hist = useRef({ past: [], future: [], cur: null, applying: false, reset: true, timer: 0 });
+  const [, setHistTick] = useState(0);
+  const snapOf = (d) => ({ widgets: d.widgets, layout: d.layout });
+  const sameSnap = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // History covers one Arrange session: starts from the view as it stands.
+  useEffect(() => {
+    const h = hist.current;
+    clearTimeout(h.timer);
+    h.past = []; h.future = []; h.cur = snapOf(draftRef.current); h.reset = false;
+    setHistTick((n) => n + 1);
+  }, [arranging, activeViewId]);
+  const commitHistory = () => {
+    const h = hist.current;
+    clearTimeout(h.timer);
+    const now = snapOf(draftRef.current);
+    if (h.cur && !sameSnap(h.cur, now)) {
+      h.past = [...h.past, h.cur].slice(-HISTORY_MAX);
+      h.future = [];
+      setHistTick((n) => n + 1);
+    }
+    h.cur = now;
+  };
+  useEffect(() => {
+    const h = hist.current;
+    if (h.reset || !h.cur) {
+      h.reset = false; h.past = []; h.future = []; h.cur = snapOf(draft);
+      setHistTick((n) => n + 1);
+      return;
+    }
+    if (h.applying) { h.applying = false; return; }
+    clearTimeout(h.timer);
+    h.timer = setTimeout(commitHistory, HISTORY_SETTLE_MS);
+  }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepHistory = (back) => {
+    commitHistory();
+    const h = hist.current;
+    const from = back ? h.past : h.future;
+    if (!from.length) return;
+    const target = from[from.length - 1];
+    if (back) { h.past = h.past.slice(0, -1); h.future = [...h.future, h.cur]; }
+    else { h.future = h.future.slice(0, -1); h.past = [...h.past, h.cur]; }
+    h.cur = target;
+    h.applying = true;
+    setDraft((d) => ({ ...d, widgets: target.widgets, layout: target.layout }));
+    setHistTick((n) => n + 1);
+  };
+  const canUndo = hist.current.past.length > 0
+    || (hist.current.cur && !sameSnap(hist.current.cur, snapOf(draft)));
+  const canRedo = hist.current.future.length > 0;
+  useEffect(() => {
+    if (!arranging) return undefined;
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" || k === "y") {
+        e.preventDefault();
+        stepHistory(k === "z" && !e.shiftKey);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }); // re-bound each render: stepHistory reads the latest refs
   const effLayoutRef = useRef(effectiveLayout); effLayoutRef.current = effectiveLayout;
 
   const materialisedLayout = () => {
@@ -455,6 +564,54 @@ function Dashboard() {
     delete layout[id];
     return { ...d, widgets: d.widgets.filter((w) => w.id !== id), layout };
   });
+  // Cards whose module isn't on the rig (a swapped Pi comes back with a new
+  // id): listed in a banner, removable at once or re-pointed one by one.
+  const moduleIdOf = (w) => String(w.target ?? "").split(":")[0];
+  const missingWidgets = draft.id && moduleList.length
+    ? widgets.filter((w) => (w.type === "stream" || w.type === "sound")
+      && !moduleList.some((m) => m.id === moduleIdOf(w)))
+    : [];
+  const removeMissing = () => {
+    setArranging(true);
+    setDraft((d) => {
+      const gone = new Set(missingWidgets.map((w) => w.id));
+      const layout = Object.fromEntries(Object.entries(d.layout).filter(([k]) => !gone.has(k)));
+      return { ...d, widgets: d.widgets.filter((w) => !gone.has(w.id)), layout };
+    });
+  };
+  // What a missing card can be pointed at instead: modules (and AudioMoths)
+  // of its kind not already on the view.
+  const retargetOptions = (w) => {
+    const present = new Set(widgets.map((x) => x.id));
+    if (w.type === "sound") {
+      return moduleList.filter(isSoundModule)
+        .filter((m) => !present.has(`sound:${m.id}`))
+        .map((m) => ({ target: m.id, label: m.name || m.id }));
+    }
+    return moduleList.filter(isStreamModule).flatMap((m) => (m.type === "microphone"
+      ? mothSerials(m, audioLevels).map((sn) => ({
+        target: `${m.id}:${sn}`,
+        label: `${m.config?.audiomoth_labels?.[sn] || sn} · ${m.name || m.id} (AudioMoth)` }))
+      : [{ target: m.id, label: streamInfo(m).label }]))
+      .filter((o) => !present.has(`stream:${o.target}`));
+  };
+  const retarget = (w, target) => {
+    const id = `${w.type === "sound" ? "sound" : "stream"}:${target}`;
+    setDraft((d) => {
+      const layout = { ...d.layout };
+      const old = layout[w.id];
+      delete layout[w.id];
+      if (old) {
+        // A camera keeps its own shape: drop a height set for another card.
+        const mod = moduleList.find((m) => m.id === target.split(":")[0]);
+        const free = target.includes(":") || isFitStream(mod) || w.type === "sound";
+        const { height: _h, ...rest } = old;
+        layout[id] = free ? old : rest;
+      }
+      return { ...d, widgets: d.widgets.map((x) => (x.id === w.id ? { ...x, id, target } : x)), layout };
+    });
+  };
+
   const widgetFor = (key) => {
     if (key === "widget:health") return { id: key, type: "health" };
     if (key === "widget:module-list") return { id: key, type: "module-list" };
@@ -480,6 +637,7 @@ function Dashboard() {
   };
   const addFromCatalog = (key) => {
     const w = widgetFor(key);
+    setArranging(true);
     if (!draftRef.current.id) {
       // The Default layout follows the modules and can't hold extra cards:
       // adding one saves it as a named view first, with the card on it.
@@ -647,10 +805,100 @@ function Dashboard() {
     </select>
   );
 
+  // Arrange / Done, and Undo · Redo while arranging. Saved views need an
+  // admin; the unsaved Default layout can be arranged by anyone (nothing is
+  // kept until it's saved as a view).
+  const canArrange = canManage || !draft.id;
+  const arrangeControls = arranging ? (
+    <>
+      <button type="button" className="dashboard-tab-btn" onClick={() => stepHistory(true)}
+        disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+      <button type="button" className="dashboard-tab-btn" onClick={() => stepHistory(false)}
+        disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+      <button type="button" className="dashboard-tab-btn dashboard-tab-btn--on"
+        onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
+        title="Lock the cards in place">Done</button>
+    </>
+  ) : (
+    <button type="button" className="dashboard-tab-btn" onClick={() => setArranging(true)}
+      disabled={!canArrange}
+      title={canArrange ? "Move, resize and remove cards" : "Log in to arrange this view"}>
+      Arrange
+    </button>
+  );
+
+  // A link that opens this view on a wall monitor: no sidebar or toolbar,
+  // scaled to fit the screen.
+  const [copied, setCopied] = useState(false);
+  const copyWallLink = () => {
+    const u = new URL(window.location.href);
+    u.search = "";
+    u.hash = "";
+    if (draft.id) u.searchParams.set("view", draft.id);
+    u.searchParams.set("kiosk", "1");
+    u.searchParams.set("fit", "1");
+    const done = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
+    navigator.clipboard?.writeText(u.toString()).then(done, () => window.prompt("Wall display link:", u.toString()));
+  };
+  const exitKiosk = () => {
+    const next = new URLSearchParams(params);
+    ["kiosk", "cycle", "fit"].forEach((k) => next.delete(k));
+    setParams(next);
+  };
+
+  // Fit to screen: scale the cards so the whole view fits the canvas (up to
+  // 2x on a big wall screen). Off while arranging, so drags stay 1:1.
+  const fitRef = useRef(null);
+  const [fitScale, setFitScale] = useState(1);
+  useEffect(() => {
+    if (!fit || arranging || isCompact) { setFitScale(1); return undefined; }
+    const measure = () => {
+      const box = fitRef.current;
+      const canvas = canvasNode;
+      if (!box || !canvas) return;
+      let right = 0;
+      let bottom = 0;
+      for (const el of box.querySelectorAll(":scope > .dash-tile")) {
+        right = Math.max(right, el.offsetLeft + el.offsetWidth);
+        bottom = Math.max(bottom, el.offsetTop + el.offsetHeight);
+      }
+      if (!right || !bottom) return;
+      const sc = Math.min(2, (canvas.clientWidth - 8) / right, (canvas.clientHeight - 8) / bottom);
+      setFitScale((cur) => (Math.abs(cur - sc) < 0.01 ? cur : Math.round(sc * 1000) / 1000));
+    };
+    measure();
+    const t = setInterval(measure, 1000);
+    return () => clearInterval(t);
+  }, [fit, arranging, isCompact, canvasNode, effectiveLayout]);
+
+  // A card whose module isn't connected; while arranging, "Point at…"
+  // moves it (place and size kept) to another module of its kind.
+  const missingCard = (w) => {
+    const opts = arranging ? retargetOptions(w) : [];
+    return (
+      <div className="dashboard-widget-missing">
+        <span>{w.target}</span>
+        <span>not on the rig</span>
+        {opts.length > 0 && (
+          <select className="dashboard-retarget" value="" aria-label="Point this card at another module"
+            onChange={(e) => { if (e.target.value) retarget(w, e.target.value); }}>
+            <option value="">Point at…</option>
+            {opts.map((o) => <option key={o.target} value={o.target}>{o.label}</option>)}
+          </select>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="dashboard">
-      {!isCompact && !toolbarOpen && !error && (
+    <div className={`dashboard${arranging ? " dashboard--arranging" : ""}${kiosk ? " dashboard--kiosk" : ""}`}>
+      {kiosk && (
+        <button type="button" className="dashboard-kiosk-exit" onClick={exitKiosk}
+          title="Leave the wall display (sidebar and toolbar back)">Exit wall display</button>
+      )}
+      {!kiosk && !isCompact && !toolbarOpen && !error && (
         <div className="dashboard-toolbar-tabs">
+        {arrangeControls}
         {addCard}
         <button
           type="button"
@@ -665,7 +913,7 @@ function Dashboard() {
         </button>
         </div>
       )}
-      {!isCompact && (toolbarOpen || error) && (
+      {!kiosk && !isCompact && (toolbarOpen || error) && (
         <div className="dashboard-toolbar">
           <div className="dashboard-view-picker">
             <label htmlFor="view-select">View:</label>
@@ -729,10 +977,29 @@ function Dashboard() {
                 </select>
               </div>
             )}
+            {arrangeControls}
             {addCard}
             <button
               type="button"
               className="dashboard-panel-toggle"
+              aria-pressed={fit}
+              onClick={() => { setFitPref(!fit); writeLS(LS_FIT, fit ? "" : "1"); }}
+              title="Scale the whole view to fit this screen (this browser)"
+            >
+              {fit ? "Fit: on" : "Fit to screen"}
+            </button>
+            <button
+              type="button"
+              className="dashboard-panel-toggle"
+              onClick={copyWallLink}
+              title="Copy a link that opens this view on a wall monitor: no sidebar or toolbar, scaled to fit"
+            >
+              {copied ? "Link copied" : "Wall display link"}
+            </button>
+            <button
+              type="button"
+              className="dashboard-panel-toggle"
+              disabled={!arranging}
               onClick={resetLayout}
               title="Clear the custom positions and re-flow the tiles"
             >
@@ -741,6 +1008,7 @@ function Dashboard() {
             <button
               type="button"
               className="dashboard-panel-toggle"
+              disabled={!arranging}
               onClick={shuffleLayout}
               title="Move every tile to a random spot, keeping sizes, none overlapping"
             >
@@ -814,9 +1082,23 @@ function Dashboard() {
       ) : (
         /* ── Wide: every widget is a free-positioned tile on one canvas ── */
         <div className="dashboard-main">
-          <div className={`dashboard-arrange-canvas${guides ? " dashboard-arrange-canvas--snapping" : ""}`} ref={canvasRef}>
+          {missingWidgets.length > 0 && canManage && !kiosk && (
+            <div className="dashboard-stale-banner" role="status">
+              {missingWidgets.length === 1 ? "1 card shows a module" : `${missingWidgets.length} cards show modules`}
+              {" "}that {missingWidgets.length === 1 ? "isn't" : "aren't"} on the rig
+              <span className="dashboard-stale-ids">({missingWidgets.map(moduleIdOf).filter((x, i, a) => a.indexOf(x) === i).join(", ")})</span>
+              <button type="button" onClick={removeMissing}>Remove {missingWidgets.length === 1 ? "it" : "them"}</button>
+              {!arranging && (
+                <button type="button" onClick={() => setArranging(true)}
+                  title="Each card then offers Point at… another module">Point at another module…</button>
+              )}
+            </div>
+          )}
+          <div className={`dashboard-arrange-canvas${guides ? " dashboard-arrange-canvas--snapping" : ""}${arranging ? " dashboard-arrange-canvas--arranging" : ""}`} ref={canvasRef}>
             {guides?.v.map((gx) => <div key={`v${gx}`} className="dashboard-snap-guide dashboard-snap-guide--v" style={{ left: gx }} />)}
             {guides?.h.map((gy) => <div key={`h${gy}`} className="dashboard-snap-guide dashboard-snap-guide--h" style={{ top: gy }} />)}
+            <div className="dashboard-fit" ref={fitRef}
+              style={fitScale !== 1 ? { transform: `scale(${fitScale})` } : undefined}>
             {widgets.map((w) => {
               const t = effectiveLayout[w.id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
               const isStream = w.type === "stream";
@@ -845,17 +1127,14 @@ function Dashboard() {
                   bounds={canvasSize}
                   onChange={(patch) => updateTile(w.id, patch)}
                   onRemove={draft.id ? () => removeWidget(w.id) : undefined}
+                  locked={!arranging}
                   onAutoHeight={isStream && !mothSerial && !isFitStream(mod) ? undefined : noteAutoHeight(w.id)}
                   onActivate={() => bringToFront(w.id)}
                 >
                   {isStream && mothSerial ? (
                     mod ? (
                       <AudioMothStreamCard module={mod} serial={mothSerial} />
-                    ) : (
-                      <div className="dashboard-widget-missing">
-                        {w.target}<br />not connected
-                      </div>
-                    )
+                    ) : missingCard(w)
                   ) : isStream && isFitStream(mod) && info ? (
                     <FitStreamCard module={mod} port={info.port} label={info.label} />
                   ) : isStream ? (
@@ -870,17 +1149,9 @@ function Dashboard() {
                         settingsId={mod.id}
                         module={mod}
                       />
-                    ) : (
-                      <div className="dashboard-widget-missing">
-                        {w.target}<br />not connected
-                      </div>
-                    )
+                    ) : missingCard(w)
                   ) : isSound ? (
-                    mod ? <SoundPlayWidget module={mod} /> : (
-                      <div className="dashboard-widget-missing">
-                        {w.target}<br />not connected
-                      </div>
-                    )
+                    mod ? <SoundPlayWidget module={mod} /> : missingCard(w)
                   ) : w.type === "health" ? (
                     <HealthSummaryWidget />
                   ) : w.type === "protocol" ? (
@@ -897,6 +1168,7 @@ function Dashboard() {
                 </DraggableTile>
               );
             })}
+            </div>
           </div>
         </div>
       )}

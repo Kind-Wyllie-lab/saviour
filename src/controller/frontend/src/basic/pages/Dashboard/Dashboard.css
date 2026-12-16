@@ -304,3 +304,91 @@
 }
 .dashboard-snap-guide--v { top: 0; bottom: 0; width: 1px; min-height: 100%; }
 .dashboard-snap-guide--h { left: 0; right: 0; height: 1px; min-width: 100%; }
+
+/* Cards sit in this layer so "Fit to screen" can scale them all at once. */
+.dashboard-fit {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+
+/* Arrange / Undo / Redo / Done, beside "+ Add card" in the hanging tabs. */
+.dashboard-tab-btn {
+  font-size: 0.75em;
+  padding: 2px 10px 3px;
+  border: 1px solid var(--border-color);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  opacity: 0.85;
+  cursor: pointer;
+  line-height: 1.3;
+}
+.dashboard-tab-btn:hover:not(:disabled) { opacity: 1; border-color: var(--accent-color, #4a9eff); }
+.dashboard-tab-btn:disabled { opacity: 0.4; cursor: default; }
+.dashboard-tab-btn--on {
+  background: var(--accent-color, #4a9eff);
+  border-color: var(--accent-color, #4a9eff);
+  color: #fff;
+  opacity: 1;
+  font-weight: 600;
+}
+.dashboard-toolbar .dashboard-tab-btn { border-top: 1px solid var(--border-color); border-radius: 20px; }
+/* While arranging, the canvas shows its grid, so the mode is obvious. */
+.dashboard-arrange-canvas:not(.dashboard-arrange-canvas--arranging) { background-image: none; }
+
+/* Cards for modules not on the rig. */
+.dashboard-main { position: relative; }
+/* Floats over the bottom of the canvas: never pushes the cards about. */
+.dashboard-stale-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: calc(100% - 64px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning-color, #e8a020) 55%, var(--border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning-color, #e8a020) 10%, var(--card-bg-color));
+  font-size: 0.85em;
+}
+.dashboard-stale-ids { opacity: 0.65; }
+.dashboard-stale-banner button {
+  padding: 2px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  font-size: 0.95em;
+}
+.dashboard-widget-missing { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.dashboard-retarget { margin-top: 4px; max-width: 90%; font-size: 0.85em; }
+
+/* Wall display (?kiosk=1): no sidebar, toolbar or tabs; a small exit
+   button shows on hover in the corner. */
+body.saviour-kiosk .sidebar,
+body.saviour-kiosk .sidebar-reopen { display: none !important; }
+.dashboard-kiosk-exit {
+  position: fixed;
+  top: 6px;
+  right: 8px;
+  z-index: 50;
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  font-size: 0.75em;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  cursor: pointer;
+}
+.dashboard-kiosk-exit:hover, .dashboard-kiosk-exit:focus-visible { opacity: 0.9; }

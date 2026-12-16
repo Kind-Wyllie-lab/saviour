@@ -134,3 +134,97 @@ body.dash-tile-dragging,
 body.dash-tile-dragging * {
   user-select: none !important;
 }
+
+/* ── Chrome on hover ──────────────────────────────────────────────────────
+   The tile's content gets the whole tile: the drag grip is a small pill
+   overlaid at the top centre, and it, the ✕ and the resize corner appear
+   only while the pointer is over the tile (always shown on touch screens,
+   which have no hover). */
+.dash-tile__grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  height: 16px;
+  min-width: 64px;
+  padding: 0 22px 0 10px;
+  border-radius: 0 0 8px 8px;
+  background: color-mix(in srgb, var(--card-bg-color, #1e1e1e) 70%, var(--border-color, #888));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.dash-tile__grip,
+.dash-tile__resize {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:hover .dash-tile__grip,
+.dash-tile:focus-within .dash-tile__grip,
+body.dash-tile-dragging .dash-tile__grip { opacity: 1; }
+.dash-tile:hover .dash-tile__resize,
+body.dash-tile-dragging .dash-tile__resize { opacity: 0.75; }
+.dash-tile__resize { z-index: 6; }
+.dash-tile__body { flex: 1; }
+@media (hover: none) {
+  .dash-tile__grip { opacity: 1; }
+  .dash-tile__resize { opacity: 0.75; }
+}
+
+/* Stream cards on a tile: the header (label + buttons) overlays the
+   picture instead of sitting above it. The label stays, on a shade; the
+   buttons fade in on hover. */
+.dash-tile__body .mjpeg-stream-card { position: relative; }
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  padding: 3px 6px 10px;
+  background: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+  pointer-events: none;
+}
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > * { pointer-events: auto; }
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header .mjpeg-stream-label {
+  color: #f0f0f0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  font-size: 0.8rem;
+}
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:hover .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label),
+.dash-tile:focus-within .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) { opacity: 1; }
+}
+
+/* Cards with a title row are dragged by it; the pill is for the rest. */
+.dash-tile:has(.mjpeg-stream-header, .am-card__bar, .dcard__head, .hsw-header, .module-list-title) > .dash-tile__grip {
+  display: none;
+}
+.dash-tile .mjpeg-stream-header, .dash-tile .am-card__bar, .dash-tile .dcard__head,
+.dash-tile .hsw-header, .dash-tile .module-list-title { cursor: grab; }
+body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
+
+/* ✕ in the bottom-left corner on hover, mirroring the resize corner. */
+.dash-tile > .dash-tile__remove {
+  top: auto;
+  bottom: 2px;
+  left: 2px;
+  right: auto;
+  transform: none;
+  z-index: 6;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--card-bg-color, #1e1e1e) 75%, transparent);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:hover > .dash-tile__remove { opacity: 0.8; }
+.dash-tile > .dash-tile__remove:hover { opacity: 1; }
+@media (hover: none) { .dash-tile > .dash-tile__remove { opacity: 0.8; } }

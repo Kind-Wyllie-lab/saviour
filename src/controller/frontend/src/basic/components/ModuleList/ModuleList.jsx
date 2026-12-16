@@ -1,9 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import socket from "/src/socket";
 import UpdateProgressModal from "../UpdateProgressModal/UpdateProgressModal";
 import "./ModuleList.css";
 
+// Status word and dot colour per module status (the dot used to stay blank
+// for anything but READY / RECORDING / WAITING / OFFLINE).
+const STATUS = {
+  READY: ["Ready", "ready"],
+  RECORDING: ["Recording", "recording"],
+  WAITING: ["Waiting", "waiting"],
+  NOT_READY: ["Not ready", "waiting"],
+  OFFLINE: ["Offline", "offline"],
+  ERROR: ["Error", "error"],
+};
+const statusOf = (m) => {
+  const raw = String(m.online === false ? "OFFLINE" : m.status || "").toUpperCase();
+  const [text, cls] = STATUS[raw] ?? [raw.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()) || "-", "offline"];
+  return { raw, text, cls };
+};
+
 function ModuleList({ modules }) {
+  const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = (e) => { if (!menuRef.current?.contains(e.target)) setMenuOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [menuOpen]);
   const [showRebootConfirm, setShowRebootConfirm] = useState(false);
   const [updateStatuses, setUpdateStatuses] = useState({}); // { module_id: "updating" | { success, output } }
   const [showUpdateProgress, setShowUpdateProgress] = useState(false);
@@ -62,17 +88,44 @@ function ModuleList({ modules }) {
 
   // Track which group labels we've already rendered
   let lastGroup = undefined;
+  const online = modules.filter((m) => m.online !== false && m.status !== "OFFLINE").length;
+  const updating = modules.some((m) => updateStatuses[m.id] === "updating");
 
   return (
     <div className="module-list-container card">
-      <h2>Module List</h2>
+      {/* Title row: the count, and the fleet actions behind ⋯ (they used to
+          be a row of buttons under the list, Reboot All one click away). */}
+      <div className="module-list-title">
+        <span className="module-list-title__name">Modules</span>
+        <span className={`module-list-title__count ${online < modules.length ? "is-warn" : ""}`}>
+          {online}/{modules.length} online
+        </span>
+        {modules.length > 0 && (
+          <span className="module-list-menu" ref={menuRef}>
+            <button type="button" className="module-list-menu__btn" aria-haspopup="menu"
+              aria-expanded={menuOpen} title="Update or reboot every module"
+              onClick={() => setMenuOpen((o) => !o)}>⋯</button>
+            {menuOpen && (
+              <span className="module-list-menu__list" role="menu">
+                <button type="button" role="menuitem" disabled={updating}
+                  onClick={() => { setMenuOpen(false); handleUpdateAll(); }}>
+                  {updating ? "Updating…" : "Update all modules"}
+                </button>
+                <button type="button" role="menuitem" className="is-danger"
+                  onClick={() => { setMenuOpen(false); setShowRebootConfirm(true); }}>
+                  Reboot all modules…
+                </button>
+              </span>
+            )}
+          </span>
+        )}
+      </div>
 
       <div className="module-list">
-        {/* Header row */}
+        {/* Header row. No group column: the group headings already say it. */}
         <div className="module-list-header">
           <span>Module</span>
           <span>Status</span>
-          <span>Group</span>
           <span>IP</span>
           <span>Ver</span>
         </div>
@@ -92,17 +145,16 @@ function ModuleList({ modules }) {
               {showGroupHeader && !group && sortedModules.some(m => m.group) && (
                 <div className="module-group-header module-group-header--ungrouped">No group</div>
               )}
-              <div className="module-list-item">
+              <div className="module-list-item" role="link" tabIndex={0}
+                title={`${module.name || module.id} (${module.id}): open its settings`}
+                onClick={() => navigate(`/settings#${module.id}`)}
+                onKeyDown={(e) => { if (e.key === "Enter") navigate(`/settings#${module.id}`); }}>
                 <div className="module-list-item-start">
-                  <div className={`status-icon ${module.status?.toLowerCase()}`} />
-                  <span>{module.name}</span>
+                  <div className={`status-icon ${statusOf(module).cls}`} />
+                  <span>{module.name || module.id}</span>
                 </div>
-                <span>{module.status}</span>
-                <span className="module-group-cell">
-                  {group
-                    ? <span className="module-group-badge">{group}</span>
-                    : <span className="cell--muted">-</span>
-                  }
+                <span className={`module-status module-status--${statusOf(module).cls}`} title={statusOf(module).raw}>
+                  {statusOf(module).text}
                 </span>
                 <span className="module-ip" title={module.ip}>{lastOctet(module.ip)}</span>
                 <span className="module-version" title={module.version}>
@@ -113,18 +165,6 @@ function ModuleList({ modules }) {
           );
         })}
       </div>
-
-      {modules.length > 0 && (
-        <div className="bulk-actions">
-          <button className="bulk-btn" type="button" onClick={handleUpdateAll}
-            disabled={modules.some(m => updateStatuses[m.id] === "updating")}>
-            {modules.some(m => updateStatuses[m.id] === "updating") ? "Updating…" : "Update All"}
-          </button>
-          <button className="bulk-btn bulk-btn--danger" type="button" onClick={() => setShowRebootConfirm(true)}>
-            Reboot All
-          </button>
-        </div>
-      )}
 
       {showUpdateProgress && (
         <UpdateProgressModal

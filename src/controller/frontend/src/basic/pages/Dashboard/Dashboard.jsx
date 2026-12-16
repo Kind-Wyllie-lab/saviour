@@ -12,6 +12,9 @@ import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
 import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
 import ModuleList from "/src/basic/components/ModuleList/ModuleList";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
+import SessionTimerCard from "/src/basic/components/DashboardCards/SessionTimerCard";
+import SyncCard from "/src/basic/components/DashboardCards/SyncCard";
+import ExportsCard from "/src/basic/components/DashboardCards/ExportsCard";
 import ProtocolPlaybackWidget from "/src/basic/components/ProtocolPlaybackWidget/ProtocolPlaybackWidget";
 import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
@@ -29,7 +32,7 @@ const COMPACT_BREAKPOINT = 760;
 // stacked view.
 const ARRANGE_GAP = 12;
 const DEFAULT_TILE_W = 440;
-const TILE_CHROME_PX = 64; // grip strip + card label header + padding, for flow layout
+const TILE_CHROME_PX = 2;  // tile border: grip and card header overlay the content (shown on hover)
 // The default ("unsaved") layout puts the status widgets in a fixed-width
 // right-hand column, same width for both, with the streams filling the rest —
 // mirroring the old fixed dashboard. Both start content-sized (no dead space);
@@ -42,8 +45,8 @@ const PANEL_H_ESTIMATE = 210; // fallback until a widget reports its real height
 // box instead of a widget that pushes the rest of the canvas off-screen.
 const PANEL_MAX_H_CAP = 480;
 const PANEL_MIN_H = 160;
-const TILE_GRIP_PX = 20;      // .dash-tile__grip height — the drag strip above every body
-const STREAM_TILE_CHROME = 46; // grip + stream-card header, per stream-tile row
+const TILE_GRIP_PX = 2;       // tile border: the drag grip overlays the body, shown on hover
+const STREAM_TILE_CHROME = 2;  // tile border: grip and stream header overlay the picture
 
 // Random non-overlapping positions for tiles of the given sizes, all inside
 // a boxW x boxH canvas with `gap` between tiles and from the edges (so a
@@ -442,6 +445,9 @@ function Dashboard() {
     if (key === "widget:health") return { id: key, type: "health" };
     if (key === "widget:module-list") return { id: key, type: "module-list" };
     if (key === "widget:protocol") return { id: key, type: "protocol" };
+    if (key === "widget:session") return { id: key, type: "session" };
+    if (key === "widget:sync") return { id: key, type: "sync" };
+    if (key === "widget:exports") return { id: key, type: "exports" };
     if (key.startsWith("sound:")) return { id: key, type: "sound", target: key.slice("sound:".length) };
     return { id: key, type: "stream", target: key.slice("stream:".length) };
   };
@@ -570,6 +576,9 @@ function Dashboard() {
     if (!present.has("widget:health")) out.push({ key: "widget:health", label: "Health summary" });
     if (!present.has("widget:module-list")) out.push({ key: "widget:module-list", label: "Module list" });
     if (!present.has("widget:protocol")) out.push({ key: "widget:protocol", label: "Protocol playback" });
+    if (!present.has("widget:session")) out.push({ key: "widget:session", label: "Session timer" });
+    if (!present.has("widget:sync")) out.push({ key: "widget:sync", label: "Sync (PTP offsets)" });
+    if (!present.has("widget:exports")) out.push({ key: "widget:exports", label: "Exports" });
     groupModules.filter(isStreamModule).forEach((m) => {
       const id = `stream:${m.id}`;
       if (!present.has(id) && m.type !== "microphone") out.push({ key: id, label: streamInfo(m).label });
@@ -857,6 +866,12 @@ function Dashboard() {
                     <HealthSummaryWidget />
                   ) : w.type === "protocol" ? (
                     <ProtocolPlaybackWidget />
+                  ) : w.type === "session" ? (
+                    <SessionTimerCard />
+                  ) : w.type === "sync" ? (
+                    <SyncCard />
+                  ) : w.type === "exports" ? (
+                    <ExportsCard />
                   ) : (
                     <ModuleList modules={groupModules} />
                   )}

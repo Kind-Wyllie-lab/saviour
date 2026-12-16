@@ -77,28 +77,30 @@ function AudioMothStreamCard({ module, serial, port = 8081 }) {
 
   return (
     <div className="mjpeg-stream-card card am-card">
-      {/* One slim row: label, meter, dBFS, buttons; the plot gets the rest. */}
-      <div className="am-card__bar">
-        <span className="am-card__label" title={`${module.name || module.id} · ${serial}`}>
-          {label} <span className="am-card__module">· {module.name || module.id}</span>
-        </span>
-        <div className="am-meter am-card__meter">
-          <div className={`am-meter__fill am-meter__fill--${meterClass(level?.level_db)}`} style={{ width: `${fill}%` }} />
-          {hold > 0 && <div className="am-meter__hold" style={{ left: `${hold}%` }} />}
-        </div>
-        <span className="am-card__db">
-          {level?.clipping && !stale && <span className="am-tile__clip">CLIP</span>}
-          {stale ? "" : `${Number(level.level_db).toFixed(0)} dB`}
-        </span>
-        <button type="button" className="am-card__btn"
-          onClick={(e) => { e.stopPropagation(); reconnectAudioMoths(module.id); }}
-          title="Restart stream" aria-label="Restart stream">⟳</button>
-        <Link to={`/settings#${module.id}`} className="am-card__btn"
-          title="Module settings" aria-label="Module settings"
-          onClick={(e) => e.stopPropagation()}>⚙</Link>
-      </div>
       <MothPlot module={module} serial={serial} port={port} label={label}
         className="am-card__plot" onClick={() => setFull(true)}>
+        {/* A chip over the plot's top-right corner (high frequencies, usually
+              empty; band labels sit top-left): label, meter, dB always; the
+              buttons on hover. The plot gets the whole card. */}
+        <div className="am-card__bar" onClick={(e) => e.stopPropagation()}>
+          <span className="am-card__label" title={`${module.name || module.id} · ${serial}`}>
+            {label} <span className="am-card__module">· {module.name || module.id}</span>
+          </span>
+          <div className="am-meter am-card__meter">
+            <div className={`am-meter__fill am-meter__fill--${meterClass(level?.level_db)}`} style={{ width: `${fill}%` }} />
+            {hold > 0 && <div className="am-meter__hold" style={{ left: `${hold}%` }} />}
+          </div>
+          <span className="am-card__db">
+            {level?.clipping && !stale && <span className="am-tile__clip">CLIP</span>}
+            {stale ? "" : `${Number(level.level_db).toFixed(0)} dB`}
+          </span>
+          <button type="button" className="am-card__btn"
+            onClick={(e) => { e.stopPropagation(); reconnectAudioMoths(module.id); }}
+            title="Restart stream" aria-label="Restart stream">⟳</button>
+          <Link to={`/settings#${module.id}`} className="am-card__btn"
+            title="Module settings" aria-label="Module settings"
+            onClick={(e) => e.stopPropagation()}>⚙</Link>
+        </div>
         {module.status === "RECORDING" && <span className="mjpeg-rec-dot" title="Recording" />}
         {(off || stale) && (
           <div className="mjpeg-stream-restarting-overlay">

@@ -3,6 +3,10 @@ import "./DraggableTile.css";
 import { snapMove, snapResize } from "./snap";
 
 const MIN_W = 160;
+// A card's own title row is its drag handle (the grip pill then hides, see
+// DraggableTile.css); its buttons, links and fields still work as usual.
+const HANDLES = ".mjpeg-stream-header, .am-card__bar, .dcard__head, .hsw-header, .module-list-title";
+const NOT_HANDLES = "button, a, select, input, textarea, label, [role=menu], [role=menuitem]";
 const MIN_H = 120;
 
 // A free-positioned dashboard tile. Two resize modes:
@@ -78,9 +82,12 @@ export default function DraggableTile({
     const chrome = totalH0 - oh;            // grip (+ header) above the body
     const aspectChrome = totalH0 - ow / (ratio || 16 / 9);
 
+    let moved = false;
     const move = (ev) => {
       const dx = ev.clientX - sx;
       const dy = ev.clientY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return; // a click, not a drag
+      moved = true;
       const loose = ev.altKey;
       if (mode === "drag") {
         let nx = Math.min(Math.max(0, bw - 80), Math.max(0, ox + dx));
@@ -117,6 +124,13 @@ export default function DraggableTile({
       window.removeEventListener("pointercancel", up);
       document.body.classList.remove("dash-tile-dragging");
       onGuidesRef.current?.(null);
+      if (moved) {
+        // The click that ends a drag must not open what it ended on (the
+        // session card opens Recording, a camera picture goes fullscreen).
+        const swallow = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
+        window.addEventListener("click", swallow, true);
+        setTimeout(() => window.removeEventListener("click", swallow, true), 60);
+      }
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -132,6 +146,10 @@ export default function DraggableTile({
       style={{ left: x, top: y, width, zIndex }}
       // Capture so it still fires when the grip/resize handlers stopPropagation.
       onPointerDownCapture={() => onActivate?.()}
+      onPointerDown={(e) => {
+        const t = e.target;
+        if (t.closest?.(HANDLES) && !t.closest(NOT_HANDLES)) startPointer("drag")(e);
+      }}
     >
       <div
         className="dash-tile__grip"
@@ -139,17 +157,6 @@ export default function DraggableTile({
         title="Drag to move (snaps to other cards and the grid; hold Alt to place freely)"
       >
         <span aria-hidden="true">⠿⠿⠿</span>
-        {onRemove && (
-          <button
-            type="button"
-            className="dash-tile__remove"
-            title="Remove this widget from the view"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => { e.stopPropagation(); onRemove(); }}
-          >
-            ✕
-          </button>
-        )}
       </div>
       <div
         ref={bodyRef}
@@ -162,6 +169,18 @@ export default function DraggableTile({
       >
         {children}
       </div>
+      {onRemove && (
+        <button
+          type="button"
+          className="dash-tile__remove"
+          aria-label="Remove this card"
+          title="Remove this card from the view"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onRemove(); }}
+        >
+          ✕
+        </button>
+      )}
       <div
         className="dash-tile__resize"
         onPointerDown={startPointer("resize")}

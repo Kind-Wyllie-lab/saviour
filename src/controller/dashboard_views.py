@@ -39,7 +39,10 @@ import os
 import re
 import tempfile
 
-WIDGET_TYPES = frozenset({"stream", "health", "module-list", "sound", "protocol"})
+WIDGET_TYPES = frozenset({
+    "stream", "health", "module-list", "sound", "protocol",
+    "session", "sync", "exports",
+})
 # Widget types that name a module (``target``).
 _TARGETED = frozenset({"stream", "sound"})
 

@@ -1,5 +1,5 @@
 .health-summary-widget {
-  padding: 12px 16px;
+  padding: 8px 12px;
   /* Sized by the widget's own rendered box, not the page viewport — see the
      @container rules below. */
   container: health-summary / inline-size;
@@ -12,13 +12,18 @@
 .hsw-header {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 0.8em;
 }
-
-.hsw-header h2 {
-  margin: 0;
+.hsw-title {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.75;
 }
+.hsw-verdict { font-weight: 600; }
+.hsw-header .hsw-view-link { margin-left: auto; font-size: 1em; }
 
 .hsw-view-link {
   font-size: 0.82em;
@@ -123,3 +128,14 @@
 .val--ok     { color: #2d9e4f; }
 .val--warn   { color: #d4820a; }
 .val--danger { color: #cc3333; }
+
+/* Wider card: the stats flow into columns instead of leaving the right of
+   the card empty. */
+.hsw-grid { display: block; }
+@container health-summary (min-width: 520px) {
+  .hsw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+  .hsw-grid .hsw-row:last-of-type { border-bottom: 1px solid color-mix(in srgb, var(--border-color) 40%, transparent); }
+}
+@container health-summary (min-width: 820px) {
+  .hsw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

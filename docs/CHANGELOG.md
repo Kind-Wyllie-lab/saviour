@@ -13,6 +13,25 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard cards give their area to content.** The drag grip, ✕ and
+  resize corner show only on hover (always on touch screens); cards with a
+  title row (cameras, AudioMoths, Health, Modules, the new cards) are dragged
+  by it and the grip pill shows only on the rest; ✕ sits bottom-left. Camera
+  headers overlay the picture (label on a shade, buttons on hover); the
+  AudioMoth bar is a chip over the plot's top-right. The click that ends a
+  drag no longer opens what it ended on.
+- **Health card:** one small title row with a verdict (All good / Needs a
+  look) and a System link; stats flow into 2-3 columns as the card widens.
+- **Modules card:** "Modules 3/4 online" title row; Update all / Reboot all
+  moved behind ⋯ (Reboot still confirms); no Group column (the group
+  headings say it); statuses in words with a coloured dot for every state
+  (Not ready had none); a row opens that module's settings.
+- **New cards** (`DashboardCards/`, view widget types `session`, `sync`,
+  `exports`): **Session timer** (elapsed time in digits that grow with the
+  card, name, time left, module dots; idle shows the last session),
+  **Sync** (each module's PTP offset as a log-scale bar, worst first, marks
+  at 1 and 10 µs), **Exports** (what is copying to the share now, bytes,
+  files and current file; what waits).
 - **AudioMoth cards: text 1:1, slim header, fullscreen.** Each card's plot is
   rendered at its own on-screen size (`ws=`/`hs=` per serial on
   `/video_feed/_stack`, narrower plots padded to the widest; up to

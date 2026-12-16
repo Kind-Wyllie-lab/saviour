@@ -96,6 +96,12 @@ def test_rejects_unknown_widget_type():
         _store().save(_view(widgets=[{"id": "x", "type": "bogus"}]))
 
 
+def test_accepts_the_status_cards():
+    widgets = [{"id": f"widget:{t}", "type": t} for t in ("session", "sync", "exports")]
+    saved = _store().save(_view(widgets=widgets))
+    assert [w["type"] for w in saved["widgets"]] == ["session", "sync", "exports"]
+
+
 def test_rejects_stream_widget_without_target():
     with pytest.raises(ViewError):
         _store().save(_view(widgets=[{"id": "stream:x", "type": "stream"}]))

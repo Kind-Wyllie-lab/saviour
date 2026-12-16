@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **AudioMoth cards: text 1:1, slim header, fullscreen.** Each card's plot is
+  rendered at its own on-screen size (`ws=`/`hs=` per serial on
+  `/video_feed/_stack`, narrower plots padded to the widest; up to
+  2400×1400), so band labels and axis text are no longer scaled down; band
+  labels are larger (0.42, anti-aliased). Label, meter, dB and buttons sit
+  in one 22 px row. Clicking the plot opens it fullscreen (Esc closes),
+  rendered at screen size on the same shared connection.
 - **Dashboard cards snap.** Moving or resizing a card snaps its edges to
   other cards' edges (aligned, or the standard 12 px gap apart; nearest
   within 8 px wins) and otherwise to a 20 px grid; guide lines show what it

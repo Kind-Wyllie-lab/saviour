@@ -1502,9 +1502,10 @@ class AudiomothModule(Module):
             colour = palette.band_key_colour(band)
             cv2.rectangle(cell, (px0, y_top), (px0 + 2, max(y_top, y_bot - 1)),
                           colour, -1)
-            if band.label and y_bot - y_top >= 14:
-                cv2.putText(cell, band.label, (px0 + 6, y_top + 11),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.33, colour, 1)
+            if band.label and y_bot - y_top >= 16:
+                cv2.putText(cell, band.label, (px0 + 6, y_top + 13),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.42, colour, 1,
+                            cv2.LINE_AA)
 
     def _render_cell(self, cell_w: int, cell_h: int, serial: str, data: dict,
                      mode: str, freq_range: str, sample_rate: int,
@@ -1882,8 +1883,10 @@ class AudiomothModule(Module):
         plot alone. /video_feed/_stack?serials=A,B,..: those units' plots
         stacked top to bottom in that order, each h px tall, so a page shows
         every tile from one connection (browsers open at most 6 per host).
-        args (query string): w, h in px; hs = a height per serial (comma
-        list, for cards of different shapes; missing or bad entries use h);
+        args (query string): w, h in px; hs / ws = a height / width per
+        serial (comma lists, for cards of different sizes, so each is drawn
+        1:1 on screen; missing or bad entries use h / w; narrower plots are
+        padded on the right to the widest);
         mode (else monitoring.plot_mode, spectrogram where that isn't a
         single-plot mode)."""
         def px(name, default, lo, hi):
@@ -1903,15 +1906,24 @@ class AudiomothModule(Module):
                 return None
         else:
             serials = [key]
-        heights = [h] * len(serials)
-        for i, raw in enumerate(str(args.get("hs", "")).split(",")[:len(serials)]):
-            try:
-                heights[i] = max(60, min(900, int(raw)))
-            except (TypeError, ValueError):
-                pass
+        def per_serial(name, default, lo, hi):
+            out = [default] * len(serials)
+            for i, raw in enumerate(str(args.get(name, "")).split(",")[:len(serials)]):
+                try:
+                    out[i] = max(lo, min(hi, int(raw)))
+                except (TypeError, ValueError):
+                    pass
+            return out
+        # Up to a full screen (a card's fullscreen view).
+        heights = per_serial("hs", h, 60, 1400)
+        widths = per_serial("ws", w, 160, 2400)
         try:
-            cells = [self._tile_array(sn, w, hh, mode)
-                     for sn, hh in zip(serials, heights)]
+            cells = [self._tile_array(sn, ww, hh, mode)
+                     for sn, ww, hh in zip(serials, widths, heights)]
+            full = max(widths)
+            cells = [c if c.shape[1] == full else
+                     np.pad(c, ((0, 0), (0, full - c.shape[1]), (0, 0)))
+                     for c in cells]
         except Exception as e:
             self.logger.error(f"Tile render error ({key}): {e}")
             return None

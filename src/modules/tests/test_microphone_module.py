@@ -1010,4 +1010,11 @@ def test_stack_takes_a_height_per_unit(tmp_path):
                                      "h": "100", "hs": "200,x"})
     assert _jpeg_size(jpeg) == (300, 200 + 100 + 100)
     jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300", "hs": "5,5000"})
-    assert _jpeg_size(jpeg) == (300, 60 + 900)
+    assert _jpeg_size(jpeg) == (300, 60 + 1400)
+
+
+def test_stack_takes_a_width_per_unit_padded_to_the_widest(tmp_path):
+    m = _tile_module(tmp_path)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300",
+                                     "ws": "500,240", "hs": "100,80"})
+    assert _jpeg_size(jpeg) == (500, 180)

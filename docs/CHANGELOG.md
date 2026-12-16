@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Fullscreen camera covers the whole page**: `FullscreenVideo` renders into `<body>` (portal), so dashboard cards above the camera's tile (the AudioMoth meter chips) no longer show through it.
 - **Camera stream picture shows the zoom-in cursor** (click opens fullscreen), like the AudioMoth and TTL cards; was a plain pointer.
 - **Dashboard builder: Arrange mode, stale cards, wall display.**
   - Views are locked until **Arrange** (no grip, resize corner or ✕; title rows don't drag), so a stray drag mid-experiment can't move an auto-saving view. While arranging the grid shows, with **↶ / ↷** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag = one step, history per Arrange session) and **Done**. Reset layout / Shuffle work only while arranging; adding a card starts arranging.

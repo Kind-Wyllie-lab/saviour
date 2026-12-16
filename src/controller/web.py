@@ -59,6 +59,8 @@ from src.controller.storage_forecast import fill_forecast
 # packets in payload"), dropping every request in it (seen 2026-12-16: saved
 # dashboard views missing on about half of page loads).
 SOCKETIO_MAX_DECODE_PACKETS = 256
+# Where releases are published (.github/workflows/release-site.yml).
+DEFAULT_RELEASE_URL = "https://kind-wyllie-lab.github.io/saviour/releases/"
 Payload.max_decode_packets = SOCKETIO_MAX_DECODE_PACKETS
 from src.controller.themes import ThemeError, ThemeStore
 from src.shared import timestamps
@@ -3391,6 +3393,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 "running_version": running,
                 "staged": staged,
                 "git": _git_checkout_info(),
+                # The browser checks for releases itself (plans/rig-updates.md).
+                "release_url": self.config.get("updates.release_url",
+                                               DEFAULT_RELEASE_URL),
+                "auto_check": bool(self.config.get("updates.auto_check", True)),
             })
 
         @self.socketio.on("check_git_remote")
@@ -3421,6 +3427,11 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     "filename":     data.get("filename", "saviour-update.zip"),
                     "total_chunks": int(data.get("total_chunks", 0)),
                     "total_bytes":  int(data.get("total_bytes", 0)),
+                    # A release downloaded by the browser from the release
+                    # site (plans/rig-updates.md): staged only if it is
+                    # exactly what was published.
+                    "expected_sha256": str(data.get("expected_sha256") or ""),
+                    "tag":             str(data.get("tag") or ""),
                 }
             _emit("upload_update_ack", {"status": "ready"})
 
@@ -3445,6 +3456,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 received = len(self._upload_chunks)
                 total    = self._upload_meta.get("total_chunks", 0)
                 filename = self._upload_meta.get("filename", "")
+                expected_sha = self._upload_meta.get("expected_sha256", "")
+                release_tag  = self._upload_meta.get("tag", "")
             _emit("upload_update_progress", {"received": received, "total": total})
             if received < total:
                 return
@@ -3456,12 +3469,21 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 if not zipfile.is_zipfile(io.BytesIO(assembled)):
                     _emit("upload_update_error", {"error": "File is not a valid ZIP archive"})
                     return
+                if expected_sha or release_tag:
+                    problem = su.check_release_package(assembled, expected_sha,
+                                                       release_tag)
+                    if problem:
+                        self.logger.warning(f"Release package refused: {problem}")
+                        _emit("upload_update_error", {"error": problem})
+                        return
                 # Try version sources in order of reliability:
                 # 1. v<digits> tag in the filename (release ZIPs from GitHub)
                 # 2. src/__version__.py inside the ZIP (tracked file, updated at tag time)
                 # 3. Filename stem as a last resort
                 m = re.search(r'v(\d[\d\.\-\w]*)', filename)
-                if m:
+                if release_tag:
+                    version = release_tag
+                elif m:
                     version = f"v{m.group(1)}"
                 else:
                     version = None
@@ -3489,6 +3511,8 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     "size_bytes":  len(assembled),
                     "uploaded_at": timestamps.iso(),
                 }
+                if release_tag:
+                    meta.update(source="release-site", sha256=expected_sha.lower())
                 with open(_UPDATE_META, "w") as f:
                     json.dump(meta, f, indent=2)
                 self.logger.info(
@@ -3616,6 +3640,27 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 _emit("deploy_update_error",
                      {"error": "No update staged — upload a package first"})
                 return
+            # One-button update: after its restart the controller rolls the
+            # same build out to every module itself (resume_after_update),
+            # so the browser may close meanwhile.
+            if (data or {}).get("then_modules"):
+                st = self.facade.get_system_state()
+                if st.get("sessions_active") or st.get("recording"):
+                    _emit("deploy_update_error", {
+                        "error": "A session is active: stop it before updating "
+                                 "(the controller and every module restart)."})
+                    return
+                try:
+                    with open(_UPDATE_META) as f:
+                        staged_version = json.load(f).get("version")
+                    tmp = su.AFTER_RESTART + ".tmp"
+                    with open(tmp, "w") as f:
+                        json.dump({"version": staged_version, "at": time.time()}, f)
+                    os.replace(tmp, su.AFTER_RESTART)
+                except Exception as e:
+                    _emit("deploy_update_error",
+                          {"error": f"Couldn't plan the module roll-out: {e}"})
+                    return
 
             def _apply_to_controller():
                 try:
@@ -3721,6 +3766,43 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
 
             threading.Thread(target=_do_stage, daemon=True,
                              name="saviour-stage").start()
+
+        def _resume_after_update():
+            """One-button update, second half: the controller has restarted
+            on the release it was asked to install; once the modules have
+            reconnected, roll the same build out to them."""
+            action, marker = su.take_after_restart(_read_running_version(),
+                                                   time.time())
+            if action == "none":
+                return
+            if action != "deploy":
+                self.logger.warning(
+                    f"Update follow-up skipped ({action}): asked to install "
+                    f"{marker.get('version')}, running {_read_running_version()}")
+                return
+            # Wait for the modules to come back (they restarted with us):
+            # a count that has held for 20 s, at most 3 min.
+            last, steady_since, start = -1, time.time(), time.time()
+            while time.time() - start < 180:
+                n = len(self.facade.get_modules() or {})
+                if n != last:
+                    last, steady_since = n, time.time()
+                elif n > 0 and time.time() - steady_since >= 20:
+                    break
+                time.sleep(2)
+            self.logger.info(
+                f"Update follow-up: rolling {marker.get('version')} out to "
+                f"{last} module(s)")
+            try:
+                meta = _stage_current_version_zip()
+                self.socketio.emit("upload_update_complete", meta)
+                _broadcast_update_to_modules()
+            except Exception as e:
+                self.logger.error(f"Update follow-up failed: {e}")
+                self.socketio.emit("deploy_update_error", {"error": str(e)})
+
+        threading.Thread(target=_resume_after_update, daemon=True,
+                         name="saviour-update-followup").start()
 
         @self.socketio.on("stage_and_deploy_modules")
         def handle_stage_and_deploy_modules(data=None):

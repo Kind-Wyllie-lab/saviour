@@ -116,6 +116,71 @@ SRC_ROOT = "/usr/local/src/saviour"
 UPDATE_STORE = "/var/lib/saviour/updates"
 UPDATE_ZIP = os.path.join(UPDATE_STORE, "saviour-latest.zip")
 UPDATE_META = os.path.join(UPDATE_STORE, "update_meta.json")
+# Written when a release is installed on the controller with "then the
+# modules" (one-button update): after its restart the controller rolls the
+# same build out to every module (resume_after_update).
+AFTER_RESTART = os.path.join(UPDATE_STORE, "after_restart.json")
+# Give up on the module roll-out if the controller restarts more than this
+# long after the install was asked for (a stale marker).
+AFTER_RESTART_MAX_AGE_S = 30 * 60
+
+
+def take_after_restart(running_version: str, now: float,
+                       path: str = AFTER_RESTART) -> tuple[str, dict]:
+    """Read and remove the one-button update's marker. ("deploy", marker)
+    when the modules should now get this build; ("none" | "stale" |
+    "mismatch", marker) otherwise (no marker, too old, or the controller
+    isn't running the version it was asked to install: the install failed,
+    so the modules are left alone)."""
+    try:
+        with open(path) as f:
+            marker = json.load(f)
+    except FileNotFoundError:
+        return "none", {}
+    except (OSError, ValueError):
+        marker = {}
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    if now - float(marker.get("at") or 0) > AFTER_RESTART_MAX_AGE_S:
+        return "stale", marker
+    if marker.get("version") != running_version:
+        return "mismatch", marker
+    return "deploy", marker
+
+
+def package_version(data: bytes) -> str | None:
+    """The version in a package's ``src/__version__.py`` (top folder or
+    not), else None."""
+    import io
+    import re
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for name in z.namelist():
+                if name == "src/__version__.py" or name.endswith("/src/__version__.py"):
+                    m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']',
+                                  z.read(name).decode(errors="replace"))
+                    return m.group(1) if m else None
+    except zipfile.BadZipFile:
+        return None
+    return None
+
+
+def check_release_package(data: bytes, expected_sha256: str, tag: str) -> str | None:
+    """Why a downloaded release package must not be staged, or None if it's
+    the release it claims to be: the SHA-256 published with it, and its own
+    version file naming the tag (plans/rig-updates.md)."""
+    import hashlib
+    got = hashlib.sha256(data).hexdigest()
+    if got != (expected_sha256 or "").strip().lower():
+        return (f"The download doesn't match the published release "
+                f"(SHA-256 {got[:12]}…, expected {(expected_sha256 or '?')[:12]}…). "
+                "Try again.")
+    version = package_version(data)
+    if version != tag:
+        return f"The package says it is {version or 'no version'}, not {tag}."
+    return None
 # Dirs never shipped in the module package.
 STAGE_SKIP_DIRS = {".git", "env", "__pycache__", ".pytest_cache", "dist",
                    ".eggs", "node_modules"}

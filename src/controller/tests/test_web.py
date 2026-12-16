@@ -3412,3 +3412,51 @@ def test_socketio_accepts_a_large_polling_batch():
     from src.controller import web
 
     assert Payload.max_decode_packets == web.SOCKETIO_MAX_DECODE_PACKETS >= 64
+
+
+class TestReleasePackageUpload:
+    """A release the browser downloaded from the release site is staged only
+    if it is exactly what was published (plans/rig-updates.md)."""
+
+    @staticmethod
+    def _zip(version):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(f"saviour-{version}/src/__version__.py",
+                       f'__version__ = "{version}"\n')
+        return buf.getvalue()
+
+    def _upload(self, tmp_path, data, sha, tag):
+        from src.controller import system_update as su
+        store = str(tmp_path / "updates")
+        os.makedirs(store)
+        with patch.object(su, "UPDATE_STORE", store), \
+                patch.object(su, "UPDATE_ZIP", os.path.join(store, "z.zip")), \
+                patch.object(su, "UPDATE_META", os.path.join(store, "m.json")):
+            web, _facade = _make_web_with_facade()
+            client = _connected_client(web)
+            _login(web, client, str(tmp_path))
+            client.emit("upload_update_start", {
+                "filename": f"saviour-{tag}.zip", "total_chunks": 1,
+                "total_bytes": len(data), "expected_sha256": sha, "tag": tag})
+            client.emit("upload_update_chunk", {"index": 0, "data": data})
+            events = {e["name"]: e["args"][0] for e in client.get_received()}
+        return events, store
+
+    def test_published_package_is_staged_as_its_tag(self, tmp_path):
+        import hashlib
+        data = self._zip("v0.13")
+        events, store = self._upload(tmp_path, data,
+                                     hashlib.sha256(data).hexdigest(), "v0.13")
+        meta = events["upload_update_complete"]
+        assert meta["version"] == "v0.13" and meta["source"] == "release-site"
+        assert os.path.exists(os.path.join(store, "z.zip"))
+
+    def test_corrupt_download_is_refused(self, tmp_path):
+        data = self._zip("v0.13")
+        events, store = self._upload(tmp_path, data, "0" * 64, "v0.13")
+        assert "SHA-256" in events["upload_update_error"]["error"]
+        assert "upload_update_complete" not in events
+        assert not os.path.exists(os.path.join(store, "z.zip"))

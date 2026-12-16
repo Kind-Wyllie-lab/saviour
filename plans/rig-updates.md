@@ -1,6 +1,23 @@
 # Rig updates: check and update with one button
 
-- **Status:** proposed 2026-12-16, v0.13 target
+- **Status:** built 2026-12-16 (Pages on, Actions source; `github-pages`
+  environment allows `main` and `v*` tags). Not yet run for real: the site
+  is first published when the workflow reaches `main` (the v0.13 release),
+  and rigs on v0.12 or older take that one release by ZIP, since the button
+  ships in it. Open: the desk-rig "done when" run below; the controller
+  fetching by itself (§4) is not built.
+- **Built as:** `src/controller/release_site.py` + `.github/workflows/release-site.yml`
+  (newest 3 release tags merged into `origin/main`, 40 MB parts, `latest.json`
+  / `index.json` / `<tag>/release.json`); `src/shared/versions.py` + JS twin
+  `basic/utils/versions.js`; `hooks/useReleaseCheck.js` (once a day,
+  `updates.auto_check`, `updates.release_url`), `basic/utils/releaseDownload.js`,
+  `basic/components/ReleaseUpdate/` (Releases box in System → Update, badge
+  under the sidebar version); upload takes `expected_sha256` + `tag`
+  (`su.check_release_package`); `deploy_update_to_controller {then_modules}`
+  writes `after_restart.json`, and after its restart the controller stages
+  its running code and rolls it out to every module (`su.take_after_restart`).
+  The browser can't hash (no `crypto.subtle` over plain HTTP), so the
+  controller checks the SHA-256.
 - **Goal:** a user updates their rig to the latest release from the web UI:
   **Check for updates** (or an automatic check), then **Update** with one
   confirmation. Their own PC's internet is enough; the rig needs none. The

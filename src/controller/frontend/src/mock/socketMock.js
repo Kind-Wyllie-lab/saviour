@@ -684,10 +684,35 @@ const ROUTER = {
   },
   get_update_info() {
     this._fire("update_info", {
-      running_version: "v0.6.1-mock", latest_version: "v0.6.1-mock",
-      update_available: false, staged_version: null,
+      running_version: state.runningVersion ?? "v0.11", staged: null,
       git: { available: true, branch: "staging", remote: "git@github.com:mock/saviour.git" },
+      release_url: "https://kind-wyllie-lab.github.io/saviour/releases/",
+      auto_check: true,
     });
+  },
+  // Release update: chunks counted, then staged; install "restarts".
+  upload_update_start(payload) {
+    state.upload = { total: payload?.total_chunks ?? 0, got: 0, tag: payload?.tag };
+  },
+  upload_update_chunk() {
+    const u = state.upload;
+    if (!u) return;
+    u.got += 1;
+    this._fire("upload_update_progress", { received: u.got, total: u.total });
+    if (u.got >= u.total) {
+      this._fire("upload_update_complete", {
+        version: u.tag || "v0.13", filename: "saviour-mock.zip", source: "release-site",
+      });
+    }
+  },
+  deploy_update_to_controller() {
+    this._fire("deploy_update_status", { stage: "backup", ok: true });
+    setTimeout(() => this._fire("deploy_update_status", { stage: "building_frontend" }), 800);
+    setTimeout(() => {
+      state.runningVersion = state.upload?.tag || "v0.13";
+      this._fire("disconnect");
+      setTimeout(() => this._fire("connect"), 1500);
+    }, 2500);
   },
   // APA grid state and shock mode (controller-side in the real system; no
   // auto decisions or recording-start arming here: use Arm by hand).

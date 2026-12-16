@@ -350,3 +350,59 @@ class TestReclaimTree:
     def test_missing_path_is_fine(self, tmp_path):
         with patch.object(su.os, "geteuid", return_value=0):
             assert su._reclaim_tree(str(tmp_path / "nope"), "pi") == 0
+
+
+def _release_zip(version: str, top: str = "saviour-v0.13/") -> bytes:
+    import io
+    import zipfile as zf
+    buf = io.BytesIO()
+    with zf.ZipFile(buf, "w") as z:
+        z.writestr(f"{top}src/__version__.py", f'__version__ = "{version}"\n')
+        z.writestr(f"{top}README", "hi")
+    return buf.getvalue()
+
+
+def test_package_version_reads_the_version_file():
+    from src.controller import system_update as su
+    assert su.package_version(_release_zip("v0.13")) == "v0.13"
+    assert su.package_version(_release_zip("v0.13", top="")) == "v0.13"
+    assert su.package_version(b"not a zip") is None
+
+
+def test_check_release_package():
+    import hashlib
+
+    from src.controller import system_update as su
+    data = _release_zip("v0.13")
+    sha = hashlib.sha256(data).hexdigest()
+    assert su.check_release_package(data, sha, "v0.13") is None
+    assert su.check_release_package(data, sha.upper(), "v0.13") is None
+    assert "SHA-256" in su.check_release_package(data[:-1] + b"x", sha, "v0.13")
+    assert "not v0.14" in su.check_release_package(data, sha, "v0.14")
+    other = _release_zip("v0.12-3-gabc")
+    assert "v0.12-3-gabc" in su.check_release_package(
+        other, hashlib.sha256(other).hexdigest(), "v0.13")
+
+
+def test_take_after_restart(tmp_path):
+    import json as _json
+
+    from src.controller import system_update as su
+    p = str(tmp_path / "after_restart.json")
+    assert su.take_after_restart("v0.13", 1000.0, p) == ("none", {})
+
+    def put(version, at):
+        with open(p, "w") as f:
+            _json.dump({"version": version, "at": at}, f)
+
+    put("v0.13", 900.0)
+    assert su.take_after_restart("v0.13", 1000.0, p)[0] == "deploy"
+    assert not os.path.exists(p)                      # taken: runs once
+    put("v0.13", 900.0)
+    assert su.take_after_restart("v0.12", 1000.0, p)[0] == "mismatch"
+    put("v0.13", 0.0)
+    assert su.take_after_restart("v0.13", su.AFTER_RESTART_MAX_AGE_S + 1, p)[0] == "stale"
+    with open(p, "w") as f:
+        f.write("{broken")
+    assert su.take_after_restart("v0.13", 1000.0, p)[0] in ("stale", "mismatch")
+    assert not os.path.exists(p)

@@ -3840,9 +3840,12 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     for mid in due:
                         self.logger.info(
                             f"Module sync: {mid} is on another build, updating it")
-                        self.facade.send_command(
-                            mid, "update_saviour",
-                            {"controller_url": url, "force": False})
+                        params = {"controller_url": url}
+                        # force=False (respect update.pinned) only to module
+                        # code that knows it: such code reports a build.
+                        if self.facade.build_sync.reports_build(mid):
+                            params["force"] = False
+                        self.facade.send_command(mid, "update_saviour", params)
                         self.facade.build_sync.sent(mid, time.time())
                     self.facade.controller.modules.broadcast_updated_modules()
                 except Exception as e:  # noqa: BLE001 -- keep the loop alive

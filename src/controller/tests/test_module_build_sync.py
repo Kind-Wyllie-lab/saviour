@@ -94,3 +94,11 @@ def test_needs_packages_and_the_mixed_list():
     assert s.state("a") == "needs_packages"
     assert "pynwb" in s.info("a")["build_error"]
     assert s.mixed(["a", "b", "c", "zz"]) == ["a", "c"]
+
+
+def test_reports_build_tells_old_module_code_apart():
+    s = _sync()
+    s.observe("old", build=None)
+    s.observe("new", build="")
+    assert not s.reports_build("old") and s.reports_build("new")
+    assert not s.reports_build("never-seen")

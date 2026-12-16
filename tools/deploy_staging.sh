@@ -12,6 +12,10 @@
 #
 # Exit codes: 0 deployed, 1 refused (rig busy / bad reply), 2 timed out.
 # FORCE=1 skips the signed-in-admin check (sessions/recording still refuse).
+# SYNC_ONLY=1 doesn't push to the modules: module version sync brings them
+# onto the new build by itself, two at a time (plans/module-version-sync.md).
+# Either way, done also waits for every module to be on the controller's
+# build (`modules.behind` 0), when the controller reports it.
 set -u
 PW=$(sudo cat /etc/saviour/admin_credentials | tr -d "\n")
 B=http://10.0.0.1:5000
@@ -37,22 +41,27 @@ fi
 
 code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
     -H "Content-Type: application/json" -H "Authorization: Bearer $PW" \
-    -d '{"apply_controller": true, "deploy_modules": true}' \
+    -d "{\"apply_controller\": true, \"deploy_modules\": $([ "${SYNC_ONLY:-0}" = 1 ] && echo false || echo true)}" \
     "$B/api/v1/system/update")
 [ "$code" = "202" ] || { echo "update refused: HTTP $code"; exit 1; }
 echo "update accepted (uptime before: ${up0}s, $total modules)"
 
-start=$(date +%s); restarted=0; good=0
+start=$(date +%s); restarted=0; good=0; restarted_at=0
 while [ $(( $(date +%s) - start )) -lt "$TIMEOUT_S" ]; do
     sleep 5
     s=$(state) || continue          # down while restarting
     up=$(echo "$s" | field "d['uptime_s']") || continue
     online=$(echo "$s" | field "d['modules']['online']")
+    behind=$(echo "$s" | field "d['modules'].get('behind', 0)")
     [ -n "$up" ] || continue
     if [ "$restarted" = 0 ] && python3 -c "import sys; sys.exit(not $up < $up0)"; then
-        restarted=1; echo "controller restarted ($(( $(date +%s) - start ))s)"
+        restarted=1; restarted_at=$(date +%s)
+        echo "controller restarted ($(( restarted_at - start ))s)"
     fi
-    if [ "$restarted" = 1 ] && [ "$online" = "$total" ]; then
+    # Builds are known only after the modules' first heartbeats: give
+    # them 40 s after the restart before trusting behind=0.
+    if [ "$restarted" = 1 ] && [ "$online" = "$total" ] && [ "${behind:-0}" = "0" ] \
+            && [ $(( $(date +%s) - restarted_at )) -ge 40 ]; then
         good=$((good + 1))
         if [ "$good" -ge 2 ]; then
             ver=$(echo "$s" | field "d['version']")
@@ -64,5 +73,5 @@ while [ $(( $(date +%s) - start )) -lt "$TIMEOUT_S" ]; do
         good=0
     fi
 done
-echo "timed out after ${TIMEOUT_S}s (restarted=$restarted, online=${online:-?}/$total)"
+echo "timed out after ${TIMEOUT_S}s (restarted=$restarted, online=${online:-?}/$total, behind=${behind:-?})"
 exit 2

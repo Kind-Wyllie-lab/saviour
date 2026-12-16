@@ -93,6 +93,12 @@ class ModuleBuildSync:
         if not ok:
             m.sent_at, m.last_error = None, output or "update failed"
 
+    def reports_build(self, module_id: str) -> bool:
+        """Whether the module's code reports a build at all (code from
+        before version sync doesn't, and takes no ``force`` argument)."""
+        m = self._mods.get(module_id)
+        return m is not None and m.build is not None
+
     # ── outputs ─────────────────────────────────────────────────────────
     def _expire(self, m: _Mod, now: float) -> None:
         if m.sent_at is not None and now - m.sent_at > UPDATE_TIMEOUT_S:

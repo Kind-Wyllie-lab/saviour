@@ -106,7 +106,7 @@ function makeModules() {
                       layout: "stacked", colormap: "inferno", colormap_stops: [],
                       colour_mode: "bands",
                       call_bands: [
-                        { id: "rat_alarm", label: "Alarm (22 kHz)", lo_hz: 18000,
+                        { id: "rat_alarm", label: "Aversive (22 kHz)", lo_hz: 18000,
                           hi_hz: 32000, palette: "band_orange", enabled: true },
                         { id: "rat_appetitive", label: "Appetitive (50 kHz)", lo_hz: 45000,
                           hi_hz: 96000, palette: "band_blue", enabled: true },

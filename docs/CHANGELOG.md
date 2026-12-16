@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **22 kHz call band renamed "Aversive (22 kHz)"** (was "Alarm"), pairing with "Appetitive (50 kHz)"; its id stays `rat_alarm` so saved bands still match.
 - **Status LED Test button** no longer runs off the card while it says "Blinking" (the pin list shrinks instead).
 - **Microphone module sets up the sync buzzer's hardware PWM itself.** With
   the buzzer saved as a passive piezo, it writes `dtoverlay=pwm-pio,gpio=<pin>`

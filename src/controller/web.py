@@ -33,6 +33,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from engineio.payload import Payload
 from flask import (
     Flask,
     Response,
@@ -51,6 +52,14 @@ from src.controller.fonts import MAX_UPLOAD_BYTES as FONT_MAX_UPLOAD_BYTES
 from src.controller.fonts import MIME_BY_EXT as FONT_MIME_BY_EXT
 from src.controller.fonts import FontError, FontStore
 from src.controller.storage_forecast import fill_forecast
+
+# A browser batches the requests it sends before its websocket is up into one
+# long-polling POST; the web UI's pages ask for ~20 things at once on load,
+# and engineio rejects a POST of more than 16 packets outright ("Too many
+# packets in payload"), dropping every request in it (seen 2026-12-16: saved
+# dashboard views missing on about half of page loads).
+SOCKETIO_MAX_DECODE_PACKETS = 256
+Payload.max_decode_packets = SOCKETIO_MAX_DECODE_PACKETS
 from src.controller.themes import ThemeError, ThemeStore
 from src.shared import timestamps
 from src.shared.cifs import cifs_mount_cmd, unmount

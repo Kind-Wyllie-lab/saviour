@@ -33,8 +33,14 @@ export default function useDashboardViews() {
     socket.on("dashboard_views", onViews);
     socket.on("dashboard_view_saved", onSaved);
     socket.on("dashboard_view_error", onError);
-    socket.emit("get_dashboard_views");
+    // Ask again on every (re)connect: a request sent while the first
+    // connection was being set up can be lost, which left a fresh page on
+    // "Default layout" with no saved views (seen on the rig, 2026-12-16).
+    const request = () => socket.emit("get_dashboard_views");
+    request();
+    socket.on("connect", request);
     return () => {
+      socket.off("connect", request);
       socket.off("dashboard_views", onViews);
       socket.off("dashboard_view_saved", onSaved);
       socket.off("dashboard_view_error", onError);

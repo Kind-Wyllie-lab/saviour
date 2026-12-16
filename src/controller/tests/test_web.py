@@ -3402,3 +3402,13 @@ class TestSessionProvenance:
         web.facade = MagicMock()
         web.facade.get_modules_by_target.side_effect = RuntimeError("boom")
         assert web._session_provenance("all")["modules"] == []
+
+
+def test_socketio_accepts_a_large_polling_batch():
+    """Before the websocket is up a page's opening requests share one polling
+    POST; engineio's default cap (16) dropped the lot on a busy page."""
+    from engineio.payload import Payload
+
+    from src.controller import web
+
+    assert Payload.max_decode_packets == web.SOCKETIO_MAX_DECODE_PACKETS >= 64

@@ -962,6 +962,23 @@ class ControllerFacade:
     def update_module_version(self, module_id: str, version: str) -> None:
         self.controller.modules.update_module_version(module_id, version)
 
+    # ── Module version sync (plans/module-version-sync.md) ──
+    @property
+    def build_sync(self):
+        return self.controller.modules.build_sync
+
+    def observe_module_build(self, module_id: str, health: dict) -> None:
+        self.controller.modules.observe_build(module_id, health)
+
+    def module_build_due(self) -> list[str]:
+        return self.controller.modules.build_sync_due()
+
+    def modules_on_other_builds(self, module_ids=None) -> list[str]:
+        """Modules (all, or these) not on the controller's build."""
+        ids = list(module_ids if module_ids is not None
+                   else self.controller.modules.get_modules().keys())
+        return self.build_sync.mixed(ids, time.time())
+
     def module_ip_changed(self, module_id: str, new_module_ip: str) -> None:
         self.controller.modules.module_ip_changed(module_id, new_module_ip)
 

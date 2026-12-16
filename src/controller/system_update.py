@@ -28,7 +28,7 @@ import subprocess
 import zipfile
 from datetime import UTC, datetime
 
-from src.shared import timestamps
+from src.shared import build_id, timestamps
 from src.shared.dep_check import missing_dependencies
 
 try:
@@ -116,40 +116,6 @@ SRC_ROOT = "/usr/local/src/saviour"
 UPDATE_STORE = "/var/lib/saviour/updates"
 UPDATE_ZIP = os.path.join(UPDATE_STORE, "saviour-latest.zip")
 UPDATE_META = os.path.join(UPDATE_STORE, "update_meta.json")
-# Written when a release is installed on the controller with "then the
-# modules" (one-button update): after its restart the controller rolls the
-# same build out to every module (resume_after_update).
-AFTER_RESTART = os.path.join(UPDATE_STORE, "after_restart.json")
-# Give up on the module roll-out if the controller restarts more than this
-# long after the install was asked for (a stale marker).
-AFTER_RESTART_MAX_AGE_S = 30 * 60
-
-
-def take_after_restart(running_version: str, now: float,
-                       path: str = AFTER_RESTART) -> tuple[str, dict]:
-    """Read and remove the one-button update's marker. ("deploy", marker)
-    when the modules should now get this build; ("none" | "stale" |
-    "mismatch", marker) otherwise (no marker, too old, or the controller
-    isn't running the version it was asked to install: the install failed,
-    so the modules are left alone)."""
-    try:
-        with open(path) as f:
-            marker = json.load(f)
-    except FileNotFoundError:
-        return "none", {}
-    except (OSError, ValueError):
-        marker = {}
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-    if now - float(marker.get("at") or 0) > AFTER_RESTART_MAX_AGE_S:
-        return "stale", marker
-    if marker.get("version") != running_version:
-        return "mismatch", marker
-    return "deploy", marker
-
-
 def package_version(data: bytes) -> str | None:
     """The version in a package's ``src/__version__.py`` (top folder or
     not), else None."""
@@ -318,6 +284,15 @@ def _short_head(src_root: str) -> str:
     ).stdout.strip()
 
 
+def _file_sha256(path: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 def stage_zip(version: str = "unknown", src_root: str = SRC_ROOT,
               zip_path: str = UPDATE_ZIP, meta_path: str = UPDATE_META) -> dict:
     """Zip `src_root`'s working tree to `zip_path` (atomic via `.tmp` +
@@ -336,7 +311,8 @@ def stage_zip(version: str = "unknown", src_root: str = SRC_ROOT,
                            and not os.path.isfile(
                                os.path.join(dirpath, d, "pyvenv.cfg"))]
             for filename in filenames:
-                if filename.endswith(".pyc"):
+                if filename.endswith(".pyc") or (
+                        filename == build_id.BUILD_FILE and dirpath == src_root):
                     continue
                 abs_path = os.path.join(dirpath, filename)
                 # Regular files only: opening a FIFO blocks forever (lgpio
@@ -349,13 +325,21 @@ def stage_zip(version: str = "unknown", src_root: str = SRC_ROOT,
                 except Exception as fe:                     # noqa: BLE001
                     _LOG.warning("stage_zip: skipping %s: %s", rel_path, fe)
                     skipped += 1
+        # Which build this is (plans/module-version-sync.md): modules
+        # report it back once installed, so the controller can tell who is
+        # behind. Not the version: that is a commit behind.
+        build = build_id.compute(src_root)
+        staged_at = timestamps.iso()
+        zf.writestr(build_id.BUILD_FILE, build_id.stamp(build, version, staged_at))
     size = os.path.getsize(tmp)
     os.replace(tmp, zip_path)
     meta = {
         "version": version,
         "filename": f"saviour-{version}.zip",
         "size_bytes": size,
-        "uploaded_at": timestamps.iso(),
+        "uploaded_at": staged_at,
+        "build": build,
+        "package_sha256": _file_sha256(zip_path),
     }
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)

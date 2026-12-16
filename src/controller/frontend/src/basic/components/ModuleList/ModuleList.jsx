@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { buildBadge } from "/src/basic/utils/buildState";
 import { useNavigate } from "react-router";
 import socket from "/src/socket";
 import useSessions from "/src/hooks/useSessions";
@@ -166,7 +167,8 @@ function ModuleList({ modules }) {
                   {statusFor(module).text}
                 </span>
                 <span className="module-ip" title={module.ip}>{lastOctet(module.ip)}</span>
-                <span className="module-version" title={module.version}>
+                <span className={`module-version${buildBadge(module) ? ` module-version--${buildBadge(module).cls}` : ""}`}
+                  title={buildBadge(module) ? `${module.version}\n${buildBadge(module).title}` : module.version}>
                   {formatVersion(module.version)}
                 </span>
               </div>

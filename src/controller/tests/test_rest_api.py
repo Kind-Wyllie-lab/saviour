@@ -34,6 +34,7 @@ def _web(**config_overrides):
     facade.get_uptime.return_value = 123
     facade.get_ptp_sync.return_value = 0
     facade.get_modules_by_target.return_value = {}
+    facade.modules_on_other_builds.return_value = []
     facade.get_rig_check.return_value = {
         "level": "ok", "ok": True, "pending": False, "items": [],
         "summary": "No expected hardware set"}
@@ -113,7 +114,7 @@ class TestState:
             "total": 3, "active": 1, "pending": 1, "scheduled": 0,
             "paused": 0, "stopped": 0, "error": 1,
         }
-        assert data["modules"] == {"total": 3, "online": 2, "offline": 1}
+        assert data["modules"] == {"total": 3, "online": 2, "offline": 1, "behind": 0}
         # default start gate 50 us = 50_000 ns; 12_000 <= that
         assert data["ptp"]["worst_offset_ns"] == 12_000
         assert data["ptp"]["start_gate_ns"] == 50_000
@@ -1490,3 +1491,38 @@ class TestRigCheckRoutes:
             "/api/v1/readiness", headers=_auth(password)).get_json()
         assert body["rig"]["summary"] == "missing"
         assert "rig" not in body["checks"]
+
+
+class TestSessionBuildGate:
+    """plans/module-version-sync.md: a session over modules not on the
+    controller's build is refused unless the caller accepts a mixed rig."""
+
+    def _post(self, web, password, **body):
+        client = web.app.test_client()
+        return client.post("/api/v1/sessions", json={"name": "s1", **body},
+                           headers=_auth(password))
+
+    def test_refused_with_modules_behind(self):
+        web, password = _web()
+        web._check_nas_free_space = MagicMock(return_value=None)
+        web.facade.get_modules_by_target.return_value = {"cam": {}, "mic": {}}
+        web.facade.modules_on_other_builds.return_value = ["mic"]
+        r = self._post(web, password)
+        assert r.status_code == 409
+        assert r.get_json()["error"]["code"] == "modules_behind"
+        assert "mic" in r.get_json()["error"]["message"]
+        web.facade.create_session.assert_not_called()
+
+    def test_allowed_when_asked(self):
+        web, password = _web()
+        web._check_nas_free_space = MagicMock(return_value=None)
+        web.facade.modules_on_other_builds.return_value = ["mic"]
+        web.facade.create_session.return_value = {"success": False, "error": "x"}
+        self._post(web, password, allow_mixed_builds=True)
+        web.facade.create_session.assert_called_once()
+
+    def test_state_counts_modules_behind(self):
+        web, password = _web()
+        web.facade.modules_on_other_builds.return_value = ["a", "b"]
+        r = web.app.test_client().get("/api/v1/state", headers=_auth(password))
+        assert r.get_json()["modules"]["behind"] == 2

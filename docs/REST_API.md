@@ -113,7 +113,7 @@ itself.
   "recording": true,
   "sessions": {"total": 3, "active": 1, "pending": 0, "scheduled": 1,
                "paused": 0, "stopped": 1, "error": 0},
-  "modules": {"total": 6, "online": 6, "offline": 0},
+  "modules": {"total": 6, "online": 6, "offline": 0, "behind": 0},
   "ptp": {"worst_offset_ns": 8200, "start_gate_ns": 50000, "synced": true},
   "disk": {"status": "ok", "free_gb": 812.4, "free_pct": 41.3, ...},
   "ui_clients": {"total": 2, "admins": 1, "ips": ["10.0.0.23", "10.0.0.41"]},
@@ -366,12 +366,18 @@ Request body:
 | `researcher` | string | `null` | |
 | `unattended` | bool | `false` | long-term posture: self-heal instead of terminal `ERROR` |
 | `autostart` | bool | `false` | if true, start recording immediately after creation |
+| `allow_mixed_builds` | bool | `false` | create the session even if a target module isn't on the controller's build (see below) |
 | `external_sync` | string | `null` | what records alongside SAVIOUR and gets the sync pulses: `"ephys"` (Open Ephys) or `"neurologger"`. Rig items marked `"when": "<kind>"` count (e.g. an Ephys sync TTL module becomes required) and that kind's sync modules' lines, with whether each was confirmed on the acquisition system, are stored as `ephys_wiring`. Unconfirmed or stale sync lines add `rig_warnings` lines starting `Sync — `. An unknown value is `409` `session_rejected`; never refused for a short rig |
 | `ephys` | bool | `false` | older form of `external_sync: "ephys"`; the session records ephys (Open Ephys or a logger) alongside SAVIOUR: rig items marked `"when": "ephys"` count (an Ephys sync TTL module becomes required) and the sync modules' lines, with whether each was confirmed on the acquisition system, are stored as `ephys_wiring`. Unconfirmed or stale sync lines add `rig_warnings` lines starting `Sync — `. Never refuses the session |
 | `protocol` | string | `null` | name of a protocol in the controller's protocol library (designed in the web UI). The session keeps a copy and each TTL module in the target runs it on its Scheduled pins, timed from the recording start. Refused (`409`) if the name is unknown, no TTL module is in the target, or a module's Scheduled pins can't run it |
 
 Preflight: the export share is checked for free space first — `503`
-`share_unavailable` if it is configured but unreachable or full.
+`share_unavailable` if it is configured but unreachable or full. Then every
+target module must run the controller's build (module version sync: the
+controller updates modules on another build by itself, between recordings):
+one that is still updating, failed to update, is pinned (`update.pinned`) or
+needs Python packages is `409` `modules_behind`, naming them, unless
+`allow_mixed_builds` is true.
 
 `201` on success with the created session object. If `autostart` was
 requested but the start gate rejected it (e.g. PTP not yet converged), the
@@ -530,7 +536,7 @@ snapshotted first (revertible from the web UI's update page).
 | body field | type | default | |
 |---|---|---|---|
 | `apply_controller` | bool | `true` | `pip install --no-index` + `npm run build` + `systemctl restart saviour.service` |
-| `deploy_modules` | bool | `false` | send `update_saviour` to every module first (each fetches `GET /update/package`, rsyncs, restarts) |
+| `deploy_modules` | bool | `false` | send `update_saviour` to every module first (each fetches `GET /update/package`, rsyncs, restarts). With module version sync on (`updates.sync_modules`, default) modules follow the new build within a minute anyway, one or two at a time and never mid-recording; this only makes it immediate and all at once |
 
 ```bash
 curl -X POST "$base_url/api/v1/system/update" \

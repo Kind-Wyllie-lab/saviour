@@ -276,3 +276,8 @@
         align-items: stretch;
     }
 }
+
+/* Not on the controller's build (basic/utils/buildState.js). */
+.module-version--danger { color: #cc3333; font-weight: 600; }
+.module-version--warn { color: #d97706; font-weight: 600; }
+.module-version--muted { font-style: italic; }

@@ -152,6 +152,22 @@ def matches_entry(entry: dict, module: dict) -> bool:
     return not app or ttl_application.module_application(module) == app
 
 
+# A module not on the controller's build (module_build_sync.py) is faulty:
+# every mismatch is a controller/module pairing nobody tested. "updating"
+# isn't: it is being fixed, and the session gate still holds it back.
+BUILD_FAULTS = {
+    "behind": "not on the controller's build",
+    "pinned": "pinned to another build (update.pinned)",
+    "needs_packages": "needs Python packages installed",
+}
+
+
+def build_reason(m: dict) -> str:
+    why = BUILD_FAULTS[m["build_state"]]
+    err = m.get("build_error") or ""
+    return f"{why}: {err}" if err and m["build_state"] != "needs_packages" else (err or why)
+
+
 def _is_online(m: dict) -> bool:
     return bool(m.get("online", True)) and m.get("status") != "OFFLINE"
 
@@ -187,6 +203,8 @@ def evaluate(expected: list[dict], modules: dict, health: dict | None = None,
                 offline.append(who)
             elif fault:
                 faulty.append({**who, "reason": str(fault)})
+            elif m.get("build_state") in BUILD_FAULTS:
+                faulty.append({**who, "reason": build_reason(m)})
             else:
                 present.append(who)
         if len(present) >= e["min"]:

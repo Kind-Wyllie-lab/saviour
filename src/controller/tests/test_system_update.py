@@ -166,6 +166,23 @@ class TestStageZip:
         assert meta["version"] == "v9.9-1-gdead"
         assert json.loads(mp.read_text())["size_bytes"] == os.path.getsize(zp)
 
+    def test_stamps_the_build_into_the_package_and_meta(self, tmp_path):
+        import hashlib
+
+        from src.shared import build_id
+        src = tmp_path / "src"
+        (src / "src").mkdir(parents=True)
+        (src / "src" / "a.py").write_text("x\n")
+        (src / build_id.BUILD_FILE).write_text('{"build": "old"}')  # not re-shipped
+        zp = tmp_path / "pkg.zip"
+        meta = su.stage_zip(version="v1", src_root=str(src), zip_path=str(zp),
+                            meta_path=str(tmp_path / "m.json"))
+        assert meta["build"] == build_id.compute(str(src))
+        assert meta["package_sha256"] == hashlib.sha256(zp.read_bytes()).hexdigest()
+        z = zipfile.ZipFile(zp)
+        assert z.namelist().count(build_id.BUILD_FILE) == 1
+        assert json.loads(z.read(build_id.BUILD_FILE))["build"] == meta["build"]
+
     def test_skips_every_virtualenv_not_only_env(self, tmp_path):
         # env-nwb / env-val on the controller tripled the package (327 MB
         # unpacked) and were installed on every module.
@@ -183,7 +200,7 @@ class TestStageZip:
         su.stage_zip(src_root=str(src), zip_path=str(zp),
                      meta_path=str(tmp_path / "m.json"))
         names = set(zipfile.ZipFile(zp).namelist())
-        assert names == {"src/a.py", "env-notes/n.txt"}
+        assert names == {"src/a.py", "env-notes/n.txt", ".saviour_build"}
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
     def test_skips_fifos_instead_of_blocking_on_them(self, tmp_path):
@@ -383,26 +400,3 @@ def test_check_release_package():
     assert "v0.12-3-gabc" in su.check_release_package(
         other, hashlib.sha256(other).hexdigest(), "v0.13")
 
-
-def test_take_after_restart(tmp_path):
-    import json as _json
-
-    from src.controller import system_update as su
-    p = str(tmp_path / "after_restart.json")
-    assert su.take_after_restart("v0.13", 1000.0, p) == ("none", {})
-
-    def put(version, at):
-        with open(p, "w") as f:
-            _json.dump({"version": version, "at": at}, f)
-
-    put("v0.13", 900.0)
-    assert su.take_after_restart("v0.13", 1000.0, p)[0] == "deploy"
-    assert not os.path.exists(p)                      # taken: runs once
-    put("v0.13", 900.0)
-    assert su.take_after_restart("v0.12", 1000.0, p)[0] == "mismatch"
-    put("v0.13", 0.0)
-    assert su.take_after_restart("v0.13", su.AFTER_RESTART_MAX_AGE_S + 1, p)[0] == "stale"
-    with open(p, "w") as f:
-        f.write("{broken")
-    assert su.take_after_restart("v0.13", 1000.0, p)[0] in ("stale", "mismatch")
-    assert not os.path.exists(p)

@@ -686,7 +686,9 @@ const ROUTER = {
     this._fire("update_info", {
       running_version: state.runningVersion ?? "v0.11", staged: null,
       git: { available: true, branch: "staging", remote: "git@github.com:mock/saviour.git" },
-      release_url: "https://kind-wyllie-lab.github.io/saviour/releases/",
+      // No release check in the mock unless a test points it somewhere
+      // (localStorage mock_release_url): the real site isn't for the mock.
+      release_url: localStorage.getItem("mock_release_url") || null,
       auto_check: true,
     });
   },

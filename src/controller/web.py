@@ -1054,9 +1054,16 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             bound = {}
         for mid, m in sorted(bound.items()):
             m = m if isinstance(m, dict) else {}
-            modules.append({k: m.get(k) for k in ("type", "name", "group", "ip", "version")}
+            modules.append({k: m.get(k) for k in ("type", "name", "group", "ip",
+                                                   "version", "build", "build_state")}
                            | {"id": mid})
-        return {"software_version": version or "unknown", "modules": modules}
+        try:
+            build = self.facade.build_sync.reference
+        except Exception:  # noqa: BLE001
+            build = None
+        return {"software_version": version or "unknown",
+                "software_build": build if isinstance(build, str) else None,
+                "modules": modules}
 
     def _write_session_metadata(self, session_name: str, target: str) -> None:
         """Write session_metadata.json to the NAS or local share (with the
@@ -3342,16 +3349,19 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             su.build_and_restart(_SRC_ROOT, rebuild_frontend,
                                  emit=self.socketio.emit)
 
-        def _broadcast_update_to_modules() -> int:
-            """Tell every connected module to pull + apply the staged package.
-            Never touches the controller itself. Returns the module count."""
+        def _controller_url() -> str:
             controller_ip = getattr(self.facade, 'get_controller_ip',
                                     lambda: None)() or "localhost"
             try:
                 controller_ip = self.facade.controller.network.ip
             except Exception:
                 pass
-            controller_url = f"http://{controller_ip}:5000"
+            return f"http://{controller_ip}:5000"
+
+        def _broadcast_update_to_modules() -> int:
+            """Tell every connected module to pull + apply the staged package.
+            Never touches the controller itself. Returns the module count."""
+            controller_url = _controller_url()
             # Every module restarts on an update: never mid-session.
             st = self.facade.get_system_state()
             if st.get("sessions_active") or st.get("recording"):
@@ -3370,6 +3380,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     self.facade.send_command(
                         mid, "update_saviour",
                         {"controller_url": controller_url})
+                    self.facade.build_sync.sent(mid, time.time())
                 except Exception as e:
                     self.logger.error(f"Failed to send update to {mid}: {e}")
             self.socketio.emit(
@@ -3511,6 +3522,7 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     "size_bytes":  len(assembled),
                     "uploaded_at": timestamps.iso(),
                 }
+                meta["source"] = "upload"
                 if release_tag:
                     meta.update(source="release-site", sha256=expected_sha.lower())
                 with open(_UPDATE_META, "w") as f:
@@ -3640,26 +3652,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                 _emit("deploy_update_error",
                      {"error": "No update staged — upload a package first"})
                 return
-            # One-button update: after its restart the controller rolls the
-            # same build out to every module itself (resume_after_update),
-            # so the browser may close meanwhile.
+            # One-button update: the controller and then every module restart
+            # (modules follow the controller's build by themselves, see
+            # module_build_sync), so never during a session.
             if (data or {}).get("then_modules"):
                 st = self.facade.get_system_state()
                 if st.get("sessions_active") or st.get("recording"):
                     _emit("deploy_update_error", {
                         "error": "A session is active: stop it before updating "
                                  "(the controller and every module restart)."})
-                    return
-                try:
-                    with open(_UPDATE_META) as f:
-                        staged_version = json.load(f).get("version")
-                    tmp = su.AFTER_RESTART + ".tmp"
-                    with open(tmp, "w") as f:
-                        json.dump({"version": staged_version, "at": time.time()}, f)
-                    os.replace(tmp, su.AFTER_RESTART)
-                except Exception as e:
-                    _emit("deploy_update_error",
-                          {"error": f"Couldn't plan the module roll-out: {e}"})
                     return
 
             def _apply_to_controller():
@@ -3767,42 +3768,89 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
             threading.Thread(target=_do_stage, daemon=True,
                              name="saviour-stage").start()
 
-        def _resume_after_update():
-            """One-button update, second half: the controller has restarted
-            on the release it was asked to install; once the modules have
-            reconnected, roll the same build out to them."""
-            action, marker = su.take_after_restart(_read_running_version(),
-                                                   time.time())
-            if action == "none":
-                return
-            if action != "deploy":
-                self.logger.warning(
-                    f"Update follow-up skipped ({action}): asked to install "
-                    f"{marker.get('version')}, running {_read_running_version()}")
-                return
-            # Wait for the modules to come back (they restarted with us):
-            # a count that has held for 20 s, at most 3 min.
-            last, steady_since, start = -1, time.time(), time.time()
-            while time.time() - start < 180:
-                n = len(self.facade.get_modules() or {})
-                if n != last:
-                    last, steady_since = n, time.time()
-                elif n > 0 and time.time() - steady_since >= 20:
-                    break
-                time.sleep(2)
-            self.logger.info(
-                f"Update follow-up: rolling {marker.get('version')} out to "
-                f"{last} module(s)")
-            try:
-                meta = _stage_current_version_zip()
-                self.socketio.emit("upload_update_complete", meta)
-                _broadcast_update_to_modules()
-            except Exception as e:
-                self.logger.error(f"Update follow-up failed: {e}")
-                self.socketio.emit("deploy_update_error", {"error": str(e)})
+        # ── Module version sync (plans/module-version-sync.md) ──────────────
+        # The staged package is the rig's build: at startup it is restaged
+        # if the controller's own code has changed since, and every 20 s any
+        # module on another build that isn't recording gets update_saviour
+        # (module_build_sync decides who and when).
+        _SYNC_TICK_S = 20
+        # An uploaded package waiting to be installed on the controller is
+        # left alone this long before startup restages over it.
+        _UPLOAD_HOLD_S = 3600
 
-        threading.Thread(target=_resume_after_update, daemon=True,
-                         name="saviour-update-followup").start()
+        def _staged_meta() -> dict:
+            try:
+                with open(_UPDATE_META) as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                return {}
+
+        def _ensure_reference() -> None:
+            from src.shared import build_id as _bid
+            own = _bid.compute(_SRC_ROOT)
+            meta = _staged_meta()
+            if meta.get("build") != own:
+                if meta.get("source") in ("upload", "release-site") \
+                        and os.path.exists(_UPDATE_ZIP):
+                    try:
+                        age = time.time() - os.path.getmtime(_UPDATE_ZIP)
+                    except OSError:
+                        age = _UPLOAD_HOLD_S
+                    if age < _UPLOAD_HOLD_S:
+                        self.logger.info(
+                            "Module sync paused: an uploaded package is waiting "
+                            "to be installed on the controller")
+                        self.facade.build_sync.set_reference(None)
+                        return
+                self.logger.info(f"Staging this controller's build {own} for modules")
+                meta = _stage_current_version_zip()
+            self.facade.build_sync.set_reference(meta.get("build"))
+
+        def _build_sync_loop() -> None:
+            # The facade is attached after construction (Controller.__init__).
+            while getattr(getattr(self, "facade", None), "controller", None) is None:
+                time.sleep(2)
+            try:
+                _ensure_reference()
+            except Exception as e:  # noqa: BLE001
+                self.logger.error(f"Module sync: couldn't stage this build: {e}")
+            meta_mtime = None
+            while True:
+                time.sleep(_SYNC_TICK_S)
+                try:
+                    try:
+                        mtime = os.path.getmtime(_UPDATE_META)
+                    except OSError:
+                        mtime = None
+                    if mtime != meta_mtime:
+                        meta_mtime = mtime
+                        meta = _staged_meta()
+                        if meta.get("build"):
+                            self.facade.build_sync.set_reference(meta["build"])
+                        elif meta.get("source") in ("upload", "release-site"):
+                            # Waiting to be installed on the controller.
+                            self.facade.build_sync.set_reference(None)
+                        self.facade.controller.modules.broadcast_updated_modules()
+                    if not self.config.get("updates.sync_modules", True):
+                        continue
+                    due = self.facade.module_build_due()
+                    if not due:
+                        continue
+                    url = _controller_url()
+                    for mid in due:
+                        self.logger.info(
+                            f"Module sync: {mid} is on another build, updating it")
+                        self.facade.send_command(
+                            mid, "update_saviour",
+                            {"controller_url": url, "force": False})
+                        self.facade.build_sync.sent(mid, time.time())
+                    self.facade.controller.modules.broadcast_updated_modules()
+                except Exception as e:  # noqa: BLE001 -- keep the loop alive
+                    self.logger.error(f"Module sync tick failed: {e}")
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            threading.Thread(target=_build_sync_loop, daemon=True,
+                             name="saviour-module-build-sync").start()
 
         @self.socketio.on("stage_and_deploy_modules")
         def handle_stage_and_deploy_modules(data=None):
@@ -5361,6 +5409,10 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     version = status.get("version")
                     if version:
                         self.facade.update_module_version(module_id, version)
+                    try:
+                        self.facade.observe_module_build(module_id, status)
+                    except Exception as e:  # noqa: BLE001 -- never drop the heartbeat ack
+                        self.logger.debug(f"build sync observe failed: {e}")
                     self.facade.send_command(module_id, "heartbeat_ack", {})
 
                 case "cmd_ack":
@@ -5434,6 +5486,13 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     elif command == "update_saviour":
                         result = status.get("result")
                         if result in ("success", "error"):
+                            try:
+                                self.facade.build_sync.update_result(
+                                    module_id, result == "success",
+                                    status.get("output", ""), time.time())
+                                self.facade.controller.modules.broadcast_updated_modules()
+                            except Exception as e:  # noqa: BLE001
+                                self.logger.debug(f"build sync result failed: {e}")
                             self.socketio.emit("module_update_result", {
                                 "module_id": module_id,
                                 "success": result == "success",

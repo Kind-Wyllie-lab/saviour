@@ -109,6 +109,7 @@
     "updates": {
         "release_url": "https://kind-wyllie-lab.github.io/saviour/releases/",
         "auto_check": true,
-        "_doc": "Where the web UI checks for and downloads releases (the browser fetches latest.json and the package parts from here: plans/rig-updates.md); auto_check = check once a day when the UI loads."
+        "sync_modules": true,
+        "_doc": "Where the web UI checks for and downloads releases (the browser fetches latest.json and the package parts from here: plans/rig-updates.md); auto_check = check once a day when the UI loads. sync_modules = bring every module onto the controller's build by itself, between recordings (plans/module-version-sync.md)."
     }
 }

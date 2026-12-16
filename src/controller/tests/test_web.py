@@ -3386,14 +3386,18 @@ class TestSessionProvenance:
         web.facade = MagicMock()
         web.facade.get_modules_by_target.return_value = {
             "ttl_1": {"type": "ttl", "name": "TTL", "group": "g", "ip": "10.0.0.5",
-                      "version": "v0.11-1-gabc", "status": "READY"},
+                      "version": "v0.11-1-gabc", "status": "READY",
+                      "build": "8f6ab93e4c026a9a", "build_state": "current"},
             "cam_2": {"type": "camera", "name": "Cam", "group": "g", "ip": "10.0.0.6",
                       "version": "v0.11-2-gdef"}}
+        web.facade.build_sync.reference = "8f6ab93e4c026a9a"
         p = web._session_provenance("g")
         assert p["software_version"]
+        assert p["software_build"] == "8f6ab93e4c026a9a"
         assert [m["id"] for m in p["modules"]] == ["cam_2", "ttl_1"]
         assert p["modules"][1] == {"id": "ttl_1", "type": "ttl", "name": "TTL", "group": "g",
-                                   "ip": "10.0.0.5", "version": "v0.11-1-gabc"}
+                                   "ip": "10.0.0.5", "version": "v0.11-1-gabc",
+                                   "build": "8f6ab93e4c026a9a", "build_state": "current"}
 
     def test_module_lookup_failure_still_writes(self):
         from src.controller.web import Web

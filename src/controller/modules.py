@@ -26,6 +26,7 @@ from enum import StrEnum
 from typing import Any
 
 from src.controller.models import Module, ModuleStatus
+from src.controller.module_build_sync import ModuleBuildSync
 
 
 def _type_from_id(module_id: str) -> str:
@@ -99,6 +100,8 @@ class Modules:
 
         # Core module registry
         self._modules: dict[str, Module] = {}
+        # Which modules run the controller's build (module_build_sync.py).
+        self.build_sync = ModuleBuildSync()
 
         # Config state registry – keyed by module_id
         self._config_states: dict[str, ModuleConfigState] = {}
@@ -225,6 +228,33 @@ class Modules:
             self._recording_states[new_id] = self._recording_states.pop(old_id)
         self.broadcast_updated_modules()
 
+
+    def observe_build(self, module_id: str, health: dict) -> None:
+        """A heartbeat's build fields (plans/module-version-sync.md);
+        re-broadcast when the module's build state changes."""
+        if module_id not in self._modules:
+            return
+        now = time.time()
+        before = self.build_sync.info(module_id, now)
+        self.build_sync.observe(
+            module_id, build=health.get("build"),
+            pinned=bool(health.get("build_pinned")),
+            missing=health.get("missing_packages") or [],
+            recording=bool(health.get("recording")), now=now)
+        if self.build_sync.info(module_id, now) != before:
+            self.broadcast_updated_modules()
+
+    def build_sync_due(self) -> list[str]:
+        """Modules to update now. Offline or vanished modules are taken out
+        first; a change of state (e.g. an update timing out) re-broadcasts."""
+        now = time.time()
+        for mid in list(self.build_sync._mods):
+            module = self._modules.get(mid)
+            if module is None:
+                self.build_sync.forget(mid)
+            elif not module.online:
+                self.build_sync.offline(mid)
+        return self.build_sync.due(now)
 
     def update_module_version(self, module_id: str, version: str) -> None:
         if module_id not in self._modules:
@@ -746,6 +776,7 @@ class Modules:
             m = asdict(module)
             # StrEnum serialises fine, but be explicit for clarity
             m["status"] = module.status.value
+            m.update(self.build_sync.info(module_id, time.time()))
 
             # Attach config sync state
             state = self._config_states.get(module_id)

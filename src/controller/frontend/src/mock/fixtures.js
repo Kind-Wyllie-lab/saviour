@@ -135,6 +135,9 @@ function makeModules() {
       checks: {},
       group: "other",
       version: "v0.6.1-mock",
+      // Module version sync: one module the controller couldn't update.
+      build_state: "behind",
+      build_error: "No space left on device",
       config_sync_status: "SYNCED",
       config: {
         module: { name: "Ephys sync", group: "other" },

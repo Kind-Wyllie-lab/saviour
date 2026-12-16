@@ -664,8 +664,9 @@ function Sidebar({ navItems }) {
                     {stagingCurrent ? "Packaging…" : "Deploy to modules"}
                   </span>
                   <span className="update-mode-btn-hint">
-                    Push the code this controller is running
-                    {updateInfo ? ` (${updateInfo.running_version})` : ""} to every module
+                    Modules follow the controller's build by themselves between
+                    recordings; this pushes it
+                    {updateInfo ? ` (${updateInfo.running_version})` : ""} to every module now
                   </span>
                 </button>
               </div>

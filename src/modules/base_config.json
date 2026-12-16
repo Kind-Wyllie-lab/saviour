@@ -53,5 +53,9 @@
     "share_username": "saviour_module",
     "max_bitrate_mb": 100,
     "max_burst_kb": 30
+  },
+  "update": {
+    "pinned": false,
+    "_doc": "pinned = the controller won't bring this module onto its build (a developer trying a fix here); shown as a warning everywhere"
   }
 }

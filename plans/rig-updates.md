@@ -14,8 +14,9 @@
   `basic/components/ReleaseUpdate/` (Releases box in System → Update, badge
   under the sidebar version); upload takes `expected_sha256` + `tag`
   (`su.check_release_package`); `deploy_update_to_controller {then_modules}`
-  writes `after_restart.json`, and after its restart the controller stages
-  its running code and rolls it out to every module (`su.take_after_restart`).
+  (refused during a session); after its restart the controller restages its
+  own code and module version sync brings every module onto it
+  (`plans/module-version-sync.md`).
   The browser can't hash (no `crypto.subtle` over plain HTTP), so the
   controller checks the SHA-256.
 - **Goal:** a user updates their rig to the latest release from the web UI:

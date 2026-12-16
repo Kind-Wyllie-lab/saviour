@@ -110,7 +110,7 @@ from src.modules.network import Network
 from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
 from src.modules.status_led import BLINK, OFF, ON, StatusLed
-from src.shared import sd_watchdog, timestamps
+from src.shared import build_id, sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
 from src.shared.service_unit import PRIMARY_UNIT, camera_index, service_unit
 from src.shared.zip_extract import extract_preserving_permissions
@@ -211,6 +211,13 @@ class Module(ABC):
         self.module_id = self.generate_module_id(self.module_type)
         self.description = "No description" # A human readable description to be overridden by child classes
         self.version = self._get_version()
+        # Which package build is installed (plans/module-version-sync.md);
+        # an update restarts the process, so read once.
+        self.build = build_id.read_installed(INSTALL_DIR)
+        try:
+            self._missing_packages = missing_dependencies(INSTALL_DIR)
+        except Exception:  # noqa: BLE001 -- a broken pyproject mustn't stop the module
+            self._missing_packages = []
 
 
         self.logger.info(f"Initializing {self.module_type} module {self.module_id}, SAVIOUR {self.version}")
@@ -444,7 +451,7 @@ class Module(ABC):
         return {"result": "started"}
 
 
-    def update_saviour(self, controller_url: str = "") -> dict:
+    def update_saviour(self, controller_url: str = "", force: bool = True) -> dict:
         """Download and apply a staged update from the controller's HTTP endpoint.
 
         The controller serves the package at GET /update/package.  After rsync
@@ -459,6 +466,9 @@ class Module(ABC):
             return {"result": "error",
                     "output": "Recording -- not updating mid-session. Update after "
                               "the session stops."}
+        if self._build_pinned() and not force:
+            return {"result": "error",
+                    "output": "Pinned (update.pinned): not updating automatically."}
         import shutil
         import threading
         import urllib.request
@@ -778,6 +788,18 @@ class Module(ABC):
         threading.Thread(target=_do_mend, daemon=True, name="saviour-mend").start()
         return {"result": "started", "output": "mend.sh started"}
 
+
+    def _build_pinned(self) -> bool:
+        """update.pinned: a developer trying a fix on this Pi. The controller
+        then leaves its build alone (shown everywhere as a warning)."""
+        try:
+            return bool(self.config.get("update.pinned", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def build_info(self) -> dict:
+        return {"build": self.build, "build_pinned": self._build_pinned(),
+                "missing_packages": list(self._missing_packages)}
 
     def _recording_active(self) -> bool:
         """True while a session records. `self.is_recording` alone is only

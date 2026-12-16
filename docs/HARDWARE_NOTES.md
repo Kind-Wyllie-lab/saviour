@@ -60,7 +60,13 @@ Per Pi, BCM numbering:
 
 One piezo calibrates all four AudioMoths on its Pi (the self-test switches
 each to its internal mic), so mount it close to and roughly equidistant
-from the four boards, or set `mic_distance_m`. GPIO21 is I2S data out: fine
+from the four boards, or set `mic_distance_m`. **The 3.5 mm extension
+from each AudioMoth to the panel counts as a plugged-in mic**: the firmware
+switches to its external input whether or not a mic is at the panel, so an
+empty panel socket records an open cable (hum and noise, no room sound;
+2026-12-16, transients appeared once a mic was plugged in at the front).
+Set an unused channel to the internal input, or ignore its files. The sync
+self-test still switches each unit to its internal mic. GPIO21 is I2S data out: fine
 on a microphone Pi, not on a sound module with a DAC HAT. Not yet checked:
 4 AudioMoths on a 1 GB Pi 5 for an hour (memory, dropped blocks).
 

@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard card ✕ top-right** (on hover), where a close button is expected; cards that have one keep that corner free (their ⚙, ⋯, System → and the AudioMoth chip step left).
 - **TTL dashboard card drawn at its own size.** The TTL module serves
   `/video_feed/fit?w=&h=` (and `/snapshot/fit.jpg`): the logic-analyser view
   drawn at the card's size, traces stretched to fill the height, text and

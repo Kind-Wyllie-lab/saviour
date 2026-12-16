@@ -213,14 +213,16 @@ body.dash-tile-dragging .mjpeg-stream-card > .mjpeg-stream-header {
 .dash-tile .hsw-header, .dash-tile .module-list-title { cursor: grab; }
 body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 
-/* ✕ in the bottom-left corner on hover, mirroring the resize corner. */
+/* ✕ in the top-right corner on hover, where a close button is expected.
+   Cards that have one keep that corner free: their own top-right controls
+   (⚙, ⋯, System →, the AudioMoth chip) step left of it. */
 .dash-tile > .dash-tile__remove {
-  top: auto;
-  bottom: 2px;
-  left: 2px;
-  right: auto;
+  top: 3px;
+  right: 3px;
+  bottom: auto;
+  left: auto;
   transform: none;
-  z-index: 6;
+  z-index: 7;
   width: 18px;
   height: 18px;
   font-size: 11px;
@@ -228,6 +230,13 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
   opacity: 0;
   transition: opacity 0.12s ease;
 }
+.dash-tile:has(> .dash-tile__remove) .mjpeg-stream-header,
+.dash-tile:has(> .dash-tile__remove) .dcard__head,
+.dash-tile:has(> .dash-tile__remove) .hsw-header,
+.dash-tile:has(> .dash-tile__remove) .module-list-title {
+  padding-right: 22px;
+}
+.dash-tile:has(> .dash-tile__remove) .am-card__bar { right: 26px; }
 .dash-tile:hover > .dash-tile__remove { opacity: 0.8; }
 .dash-tile > .dash-tile__remove:hover { opacity: 1; }
 @media (hover: none) { .dash-tile > .dash-tile__remove { opacity: 0.8; } }

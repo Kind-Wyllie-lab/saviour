@@ -1,30 +1,9 @@
-import React, { useState, useRef } from "react";
+import React from "react";
 import "./HabitatMicrophoneStrip.css";
 import SnapshotButton from "/src/basic/components/SnapshotButton/SnapshotButton";
-import StreamImage from "/src/basic/components/StreamImage/StreamImage";
-import { videoFeedUrl } from "/src/basic/utils/streamUrls";
-
-const RECONNECT_DELAY_MS = 3000;
-const STALL_TIMEOUT_MS = 10000;
+import AudioMothTiles from "/src/basic/components/AudioMothTiles/AudioMothTiles";
 
 function MicModuleColumn({ module }) {
-  const [streamKey, setStreamKey] = useState(Date.now());
-  const stallTimer = useRef(null);
-  const reconnectTimer = useRef(null);
-
-  const bump = () => setStreamKey(Date.now());
-
-  const resetStall = () => {
-    clearTimeout(stallTimer.current);
-    stallTimer.current = setTimeout(bump, STALL_TIMEOUT_MS);
-  };
-
-  const handleError = () => {
-    clearTimeout(stallTimer.current);
-    clearTimeout(reconnectTimer.current);
-    reconnectTimer.current = setTimeout(bump, RECONNECT_DELAY_MS);
-  };
-
   const label = module.name || module.id;
 
   return (
@@ -40,15 +19,8 @@ function MicModuleColumn({ module }) {
           <span className="mic-module-offline-label">OFFLINE</span>
         </div>
       ) : (
-        <>
-          <StreamImage
-            key={streamKey}
-            src={videoFeedUrl(module, { port: 8081, key: streamKey })}
-            alt={label}
-            onLoad={resetStall}
-            onError={handleError}
-          />
-        </>
+        <AudioMothTiles module={module} port={8081} layoutKey="habitat-strip"
+          fixedLayout="stacked" height={64} tileWidth={240} />
       )}
       {module.status === "RECORDING" && <span className="mic-rec-dot" />}
     </div>

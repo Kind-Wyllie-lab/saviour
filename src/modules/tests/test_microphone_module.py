@@ -910,3 +910,93 @@ def test_units_already_at_the_rate_are_left_alone(tmp_path):
     m = _rate_module(tmp_path, [[_Mic("AAAA", 192), _Mic("BBBB", 192)]])
     m._match_sample_rate()
     m.configure_audiomoth.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# Per-AudioMoth monitor tiles (/video_feed/<serial>), monitoring.off, dB range
+# --------------------------------------------------------------------------- #
+
+def _tile_module(tmp_path, cfg=None):
+    m, _ = _make(tmp_path)
+    cfg = {"audiomoth.sample_rate": 192000, **(cfg or {})}
+    m.config.get.side_effect = lambda k, d=None: cfg.get(k, d)
+    m.monitor_data_lock = threading.Lock()
+    m.peak_hold_data = {}
+    m._input_tag = lambda serial: ""
+    m._monitor_palette = mm.AudiomothModule._monitor_palette.__get__(m)
+    m._draw_band_key = lambda *a, **k: None
+    spec = [np.full(2049, -60.0, dtype=np.float32) for _ in range(20)]
+    m.monitor_data = {"AAAA": {"level_db": -40.0, "peak_db": -30.0,
+                               "spec_buffer": spec,
+                               "freqs": np.linspace(0, 96000, 2049),
+                               "timestamp": time.time()}}
+    return m
+
+
+def _jpeg_size(b):
+    import cv2
+    img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
+    return img.shape[1], img.shape[0]
+
+
+def test_tile_is_the_requested_size(tmp_path):
+    m = _tile_module(tmp_path)
+    assert _jpeg_size(m._render_tile("AAAA", {"w": "400", "h": "150"})) == (400, 150)
+
+
+def test_tile_size_is_clamped_and_bad_values_fall_back(tmp_path):
+    m = _tile_module(tmp_path)
+    assert _jpeg_size(m._render_tile("AAAA", {"w": "5", "h": "x"})) == (160, 200)
+
+
+def test_tile_for_an_unmonitored_unit_says_so(tmp_path):
+    m = _tile_module(tmp_path, {"monitoring.off": ["BBBB"]})
+    assert _jpeg_size(m._render_tile("BBBB", {})) == (640, 200)
+
+
+def test_monitor_off_lists_serials():
+    m = mm.AudiomothModule.__new__(mm.AudiomothModule)
+    m.config = MagicMock()
+    m.config.get.side_effect = lambda k, d=None: {"monitoring.off": ["A", 7]}.get(k, d)
+    assert m._monitor_off() == {"A", "7"}
+    m.config.get.side_effect = lambda k, d=None: {"monitoring.off": "junk"}.get(k, d)
+    assert m._monitor_off() == set()
+
+
+def test_db_range_fixed_auto_and_too_narrow():
+    m = mm.AudiomothModule.__new__(mm.AudiomothModule)
+    cfg = {}
+    m.config = MagicMock()
+    m.config.get.side_effect = lambda k, d=None: cfg.get(k, d)
+    spec = np.linspace(-90, -30, 1000)
+    assert m._spectrogram_db_range(spec) == (-80.0, 0.0)
+    cfg.update({"monitoring.db_floor": -70, "monitoring.db_ceiling": -65})
+    assert m._spectrogram_db_range(spec) == (-70.0, -60.0)
+    cfg["monitoring.db_auto"] = True
+    lo, hi = m._spectrogram_db_range(spec)
+    assert abs(lo - (np.percentile(spec, 10) - 3)) < 1e-6 and hi == lo + 50
+
+
+def test_off_units_get_no_monitor_thread(tmp_path):
+    m = _tile_module(tmp_path, {"monitoring.off": ["BBBB"],
+                                "monitoring.levels_hz": 0})
+    m.is_streaming = False
+    m.monitor_stream = MagicMock()
+    m.monitor_stream.start.return_value = True
+    m.network = MagicMock()
+    m.communication = None
+    started = []
+    m._monitor_audiomoth = lambda serial, mic_id: started.append(serial)
+    assert m.start_streaming()
+    for t in m.monitor_threads:
+        t.join(1)
+    assert started == ["AAAA"]
+
+
+def test_stack_renders_the_named_units_in_order(tmp_path):
+    m = _tile_module(tmp_path)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ,AAAA", "w": "300", "h": "100"})
+    assert _jpeg_size(jpeg) == (300, 300)
+    assert m._render_tile("_stack", {"serials": ""}) is None
+    many = ",".join(["AAAA"] * 20)
+    assert _jpeg_size(m._render_tile("_stack", {"serials": many, "h": "60"}))[1] == 60 * 8

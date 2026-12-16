@@ -87,3 +87,7 @@
   width: 10px;
   height: 10px;
 }
+
+/* One tile per AudioMoth (AudioMothTiles), stacked in the 120 px column */
+.mic-module-col .am-tile__head { font-size: 0.7rem; gap: 0.25rem; }
+.mic-module-col .am-tiles__list { gap: 3px; }

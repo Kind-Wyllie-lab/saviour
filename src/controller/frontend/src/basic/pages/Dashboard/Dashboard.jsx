@@ -701,6 +701,7 @@ function Dashboard() {
                     isRecording={m.status === "RECORDING"}
                     syncStatus={m.config_sync_status}
                     className={info.isCamera ? "" : "mjpeg-stream-card--fit"}
+                    module={m}
                   />
                 );
               })}
@@ -754,6 +755,7 @@ function Dashboard() {
                         onAspectRatio={noteRatio(w.id)}
                         syncStatus={mod.config_sync_status}
                         settingsId={mod.id}
+                        module={mod}
                       />
                     ) : (
                       <div className="dashboard-widget-missing">

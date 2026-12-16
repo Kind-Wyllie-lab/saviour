@@ -78,6 +78,7 @@ class AudiomothModule(Module):
         # Monitoring stream state
         self.monitor_stream = MJPEGStreamServer(
             render_fn=self._next_monitor_frame,
+            render_key_fn=self._render_tile,
             interval=0.1,
             logger=self.logger,
             name="Audiomoth",
@@ -1440,8 +1441,12 @@ class AudiomothModule(Module):
                             cv2.FONT_HERSHEY_SIMPLEX, 0.33, colour, 1)
 
     def _render_cell(self, cell_w: int, cell_h: int, serial: str, data: dict,
-                     mode: str, freq_range: str, sample_rate: int) -> np.ndarray:
+                     mode: str, freq_range: str, sample_rate: int,
+                     bare: bool = False) -> np.ndarray:
         """Render one AudioMoth panel onto a (cell_h, cell_w, 3) uint8 array.
+
+        bare: the plot alone, no header text or side meter (per-AudioMoth
+        tiles, /video_feed/<serial>: the page draws label and meter).
 
         mode:       'spectrogram' | 'spectrogram_compact' | 'spectrum' | 'peaks'
         freq_range: 'band' (configured lo–hi) | 'full' (0–Nyquist)  (ignored for peaks)
@@ -1451,10 +1456,10 @@ class AudiomothModule(Module):
         # wide strip beneath it — so the plot keeps almost the full cell height.
         # 'spectrogram_compact' drops the meter entirely for space-constrained
         # dashboard tiles where only the vocalisation content matters.
-        DRAW_SIDE_METER = mode in ('spectrogram', 'spectrum')
+        DRAW_SIDE_METER = mode in ('spectrogram', 'spectrum') and not bare
         METER_W      = 12
         METER_GUTTER = 40 if DRAW_SIDE_METER else 0  # bar + ticks + dB labels
-        PLOT_H = cell_h - 45   # header 30 + breathing room
+        PLOT_H = cell_h - (8 if bare else 45)   # header 30 + breathing room
         PADDING  = 12
         LABEL_W  = 28
         DB_MIN, DB_MAX = -80, 0
@@ -1463,7 +1468,7 @@ class AudiomothModule(Module):
         px0 = PADDING + LABEL_W
         px1 = cell_w - PADDING - METER_GUTTER
         pw  = px1 - px0
-        py0 = 30
+        py0 = 4 if bare else 30
         py1 = py0 + PLOT_H
 
         nyquist     = sample_rate / 2
@@ -1482,10 +1487,11 @@ class AudiomothModule(Module):
             display_name = f"{display_name} {tag}"
         header_colour = (80, 80, 80) if is_stale else (200, 200, 200)
         hdr = f"{display_name}  RMS {level_db:.1f} dBFS  Peak {peak_db:.1f} dBFS"
-        cv2.putText(cell, hdr, (PADDING, 22),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, header_colour, 1)
+        if not bare:
+            cv2.putText(cell, hdr, (PADDING, 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, header_colour, 1)
         # Clipping indicator -- a coarse "your gain is too high" flag for setup.
-        if data.get('clipping') and not is_stale:
+        if data.get('clipping') and not is_stale and not bare:
             (tw, _), _ = cv2.getTextSize(hdr, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             cv2.putText(cell, f"  CLIP {data.get('clip_pct', 0.0):.1f}%",
                         (PADDING + tw, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
@@ -1541,8 +1547,8 @@ class AudiomothModule(Module):
             px0 = PADDING + LABEL_W
             px1 = cell_w - PADDING
             pw  = px1 - px0
-            py0 = 32
-            py1 = cell_h - 20
+            py0 = 4 if bare else 32
+            py1 = cell_h - (4 if bare else 20)
             ph  = py1 - py0
             mid_y = (py0 + py1) // 2
 
@@ -1584,8 +1590,8 @@ class AudiomothModule(Module):
             px0 = PADDING + LABEL_W
             px1 = cell_w - PADDING
             pw  = px1 - px0
-            py0 = 32
-            py1 = cell_h - 20
+            py0 = 4 if bare else 32
+            py1 = cell_h - (4 if bare else 20)
             ph  = py1 - py0
 
             cv2.rectangle(cell, (px0, py0), (px1, py1), (20, 20, 20), -1)
@@ -1713,7 +1719,8 @@ class AudiomothModule(Module):
                 spec_mat = spec_mat[bin_lo:bin_hi, :]
                 spec_img = cv2.resize(spec_mat, (pw, PLOT_H), interpolation=cv2.INTER_LINEAR)
                 spec_img = np.flipud(spec_img)
-                spec_norm    = np.clip((spec_img - DB_MIN) / (DB_MAX - DB_MIN) * 255,
+                db_lo, db_hi = self._spectrogram_db_range(spec_mat)
+                spec_norm    = np.clip((spec_img - db_lo) / (db_hi - db_lo) * 255,
                                        0, 255).astype(np.uint8)
                 base, bands = self._monitor_palette()
                 row_hz = palette.linear_row_hz(PLOT_H, plot_lo_hz, plot_hi_hz)
@@ -1779,6 +1786,86 @@ class AudiomothModule(Module):
 
         return cell
 
+
+    def _spectrogram_db_range(self, spec_db: np.ndarray) -> tuple[float, float]:
+        """dBFS mapped to the darkest and brightest colour.
+        monitoring.db_auto: the floor follows the room (10th percentile of
+        what's on screen, so background noise sits just above black) and the
+        top is 50 dB above it; otherwise monitoring.db_floor/db_ceiling
+        (-80/0 dBFS, the old fixed scale)."""
+        if self.config.get("monitoring.db_auto", False) and spec_db.size:
+            lo = float(np.percentile(spec_db, 10)) - 3.0
+            return lo, lo + 50.0
+        try:
+            lo = float(self.config.get("monitoring.db_floor", -80))
+            hi = float(self.config.get("monitoring.db_ceiling", 0))
+        except (TypeError, ValueError):
+            return -80.0, 0.0
+        if hi - lo < 10:
+            hi = lo + 10
+        return lo, hi
+
+    _TILE_MODES = ('spectrogram', 'spectrum', 'waveform', 'history')
+
+    STACK_KEY = "_stack"
+    MAX_STACK = 8
+
+    def _render_tile(self, key: str, args) -> bytes | None:
+        """Per-AudioMoth plots for the page to lay out (it draws the label
+        and meter, from audio_levels). /video_feed/<serial>: that unit's
+        plot alone. /video_feed/_stack?serials=A,B,..: those units' plots
+        stacked top to bottom in that order, each h px tall, so a page shows
+        every tile from one connection (browsers open at most 6 per host).
+        args (query string): w, h in px; mode (else monitoring.plot_mode,
+        spectrogram where that isn't a single-plot mode)."""
+        def px(name, default, lo, hi):
+            try:
+                return max(lo, min(hi, int(args.get(name, default))))
+            except (TypeError, ValueError):
+                return default
+        w = px("w", 640, 160, 1600)
+        h = px("h", 200, 60, 900)
+        mode = args.get("mode") or self.config.get("monitoring.plot_mode", "spectrogram")
+        if mode not in self._TILE_MODES:
+            mode = "spectrogram"
+        if key == self.STACK_KEY:
+            serials = [x for x in str(args.get("serials", "")).split(",") if x]
+            serials = serials[:self.MAX_STACK]
+            if not serials:
+                return None
+        else:
+            serials = [key]
+        try:
+            cells = [self._tile_array(sn, w, h, mode) for sn in serials]
+        except Exception as e:
+            self.logger.error(f"Tile render error ({key}): {e}")
+            return None
+        _, jpeg = cv2.imencode('.jpg', np.vstack(cells),
+                               [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return jpeg.tobytes()
+
+    def _tile_array(self, serial: str, w: int, h: int, mode: str) -> np.ndarray:
+        with self.monitor_data_lock:
+            data = self.monitor_data.get(serial)
+            data = dict(data) if data else None
+        if data is None:
+            cell = np.zeros((h, w, 3), dtype=np.uint8)
+            msg = ("Not monitored" if serial in self._monitor_off()
+                   else "Waiting for data...")
+            cv2.putText(cell, msg, (12, h // 2), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5, (120, 120, 120), 1)
+            return cell
+        return self._render_cell(
+            w, h, serial, data, mode,
+            self.config.get("monitoring.freq_range", "band"),
+            self.config.get("audiomoth.sample_rate", 192000), bare=True)
+
+    def _monitor_off(self) -> set[str]:
+        """AudioMoths the live monitor leaves alone (monitoring.off: a list of
+        serials): no monitor recorder, no tile data, no levels. Recording is
+        unaffected. For an input with nothing plugged in (rack panel)."""
+        off = self.config.get("monitoring.off") or []
+        return {str(x) for x in off} if isinstance(off, (list, tuple)) else set()
 
     # -----------------------------------------------------------------------
     # Frame composer
@@ -2015,7 +2102,11 @@ class AudiomothModule(Module):
 
             # One monitor thread per audiomoth
             self.monitor_threads = []
+            off = self._monitor_off()
             for serial, mic_id in self.audiomoths.items():
+                if serial in off:
+                    self.logger.info(f"Monitor off for audiomoth {serial} (monitoring.off)")
+                    continue
                 t = threading.Thread(
                     target=self._monitor_audiomoth,
                     args=(serial, mic_id),
@@ -2087,6 +2178,10 @@ class AudiomothModule(Module):
                 self.start_streaming()
             elif not want and self.is_streaming:
                 self.stop_streaming()
+        elif "monitoring.off" in updated_keys and self.is_streaming:
+            # Which AudioMoths have a monitor recorder: reopen them.
+            self.stop_streaming()
+            self.start_streaming()
         # Release the sync rig's GPIO lines when its config changes (rebuilt
         # lazily on the next sync command); not mid-pulse-train.
         if (any(k.startswith("sync_pulse.") for k in updated_keys)

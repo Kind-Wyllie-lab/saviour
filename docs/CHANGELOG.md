@@ -13,6 +13,21 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Microphone live monitor as tiles, one per AudioMoth.** The module
+  serves every AudioMoth's plot (no header or meter) stacked in one stream,
+  `/video_feed/_stack?serials=..&w=&h=` (also `/video_feed/<serial>` for one),
+  and pages cut it into tiles (`AudioMothTiles`): one connection per module
+  however many tiles (browsers allow 6 per host). Label, level meter and CLIP
+  come from `audio_levels` (default now 5/s), so stacked/grid is each view's
+  own choice (remembered per browser), not module config. Used on the config
+  card, dashboard stream cards, Quick setup, Loom and the habitat microphone
+  strip; modules without tiles fall back to the combined picture.
+- **Monitor tab redesigned:** per-AudioMoth monitor on/off (`monitoring.off`:
+  no monitor recorder, e.g. an empty rack panel socket; recording unaffected),
+  plot type buttons, frequency presets (Rat USVs / Ultrasonic / Audible /
+  Full / Custom), spectrogram brightness (`db_auto`, or `db_floor`/
+  `db_ceiling`, was fixed at -80..0 dBFS), colours and Advanced folded away.
+  Layout and peak hold left the tab.
 - **Microphone module sets the AudioMoths' sample rate at start-up**, not
   only at the first recording, when any unit runs at another rate (read
   from its USB name). Units left at 384 kHz made the live monitor show 2 of

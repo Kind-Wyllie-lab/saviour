@@ -37,7 +37,8 @@ import { evaluateRig, rigDefaults } from "./rigMock";
 import { makeTTLLineRoutes, ttlLinesPayload } from "./ttlLinesMock";
 
 const RESPONSE_DELAY_MS = 120;   // fake a little network latency
-const HEALTH_TICK_MS = 3000;     // jitter health so charts move
+const HEALTH_TICK_MS = 3000;
+const LEVELS_TICK_MS = 400;       // audio_levels for microphone fixtures (AudioMothTiles)     // jitter health so charts move
 const EXPORT_TICK_MS = 1000;     // a module's export_progress period
 const EXPORT_BYTES_PER_TICK = 12_000_000;
 const APA_TICK_MS = 200;         // the module's arduino_state period
@@ -110,6 +111,7 @@ class MockSocket {
 
     this._healthTimer = setInterval(() => this._tickHealth(), HEALTH_TICK_MS);
     this._exportTimer = setInterval(() => this._tickExports(), EXPORT_TICK_MS);
+    this._levelsTimer = setInterval(() => this._tickAudioLevels(), LEVELS_TICK_MS);
     this._apaTimer = setInterval(() => this._tickApa(), APA_TICK_MS);
 
     // Expose for console poking: __mockSocket.reset(), .state, .fire(...)
@@ -305,6 +307,22 @@ class MockSocket {
       this._fire("sessions_update", clone(state.sessions));
     }
     this._fire("export_queue", this._exportSnapshot());
+  }
+
+  // Microphone fixtures with named AudioMoths send audio_levels, as a real
+  // module does at monitoring.levels_hz (habitat mics come from gateMapMock).
+  _tickAudioLevels() {
+    for (const m of Object.values(state.modules)) {
+      const labels = m.type === "microphone" ? m.config?.audiomoth_labels : null;
+      if (!labels || m.status === "OFFLINE") continue;
+      const levels = Object.entries(labels).map(([serial, label], i) => {
+        const level = -52 + i * 6 + Math.random() * 8 + (Math.random() < 0.05 ? 25 : 0);
+        return { serial, label, level_db: +level.toFixed(1),
+          peak_db: +Math.min(0, level + 6 + Math.random() * 4).toFixed(1),
+          clip_pct: 0, clipping: false };
+      });
+      this._fire("audio_levels", { module_id: m.id, levels });
+    }
   }
 
   _tickHealth() {

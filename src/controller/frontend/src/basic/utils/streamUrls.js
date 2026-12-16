@@ -45,6 +45,46 @@ export function videoFeedUrl(moduleOrIp, { port = cameraPort(moduleOrIp), key } 
   return `http://${host(moduleOrIp)}:${port}/video_feed${nonce ? `?${nonce}` : ""}`;
 }
 
+/** One AudioMoth's live plot from a microphone module (port 8081,
+ *  /video_feed/<serial>): the plot alone, sized w x h px; the page draws
+ *  the label and meter. In mock mode, the mock media server's spectrogram
+ *  for `label` (a habitat box), else a placeholder. */
+export function audiomothTileUrl(module, serial, { port = 8081, w, h, mode, key, label: tileLabel } = {}) {
+  const q = new URLSearchParams();
+  if (w) q.set("w", Math.round(w));
+  if (h) q.set("h", Math.round(h));
+  if (mode) q.set("mode", mode);
+  if (key != null) q.set("t", key);
+  if (MOCK) {
+    q.set("label", tileLabel || serial);
+    q.set("mic", "1");
+    const origin = mockOrigin(`${label(module)}-${tileLabel || serial}`);
+    return `${origin}/mock-media/stream.svg?${q}`;
+  }
+  return `http://${host(module)}:${port}/video_feed/${encodeURIComponent(serial)}?${q}`;
+}
+
+/** All of a microphone module's tiles in one stream (/video_feed/_stack):
+ *  the named AudioMoths' plots stacked top to bottom, each h px tall, for
+ *  the page to cut into tiles. One connection per module (browsers allow 6
+ *  per host). Mock: the simulator's spectrograms for `labels` (habitat
+ *  boxes), stacked the same way. */
+export function audiomothStackUrl(module, serials, { port = 8081, w, h, mode, key, labels } = {}) {
+  const q = new URLSearchParams();
+  if (w) q.set("w", Math.round(w));
+  if (h) q.set("h", Math.round(h));
+  if (mode) q.set("mode", mode);
+  if (key != null) q.set("t", key);
+  if (MOCK) {
+    q.set("labels", (labels ?? serials).join(","));
+    q.set("label", (labels ?? serials).join(","));
+    q.set("mic", "1");
+    return `${mockOrigin(`${label(module)}-mics`)}/mock-media/stream.svg?${q}`;
+  }
+  q.set("serials", serials.join(","));
+  return `http://${host(module)}:${port}/video_feed/_stack?${q}`;
+}
+
 /** Single-frame JPEG snapshot URL. Served by MJPEGStreamServer on every
  *  module type that exposes a monitoring stream, at the same port as
  *  /video_feed (cameras 8080, microphone 8081, ttl 8082, rfid 8083). */

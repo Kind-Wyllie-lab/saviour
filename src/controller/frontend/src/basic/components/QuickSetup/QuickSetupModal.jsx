@@ -354,7 +354,7 @@ export default function QuickSetupModal({ lastRun, onClose, onDone }) {
                   <div className="quick-setup__preview-main">
                     {info ? (
                       <MJPEGStreamCard key={mod.id} ip={mod.ip} port={info.port} label={info.label}
-                        isRecording={mod.status === "RECORDING"} />
+                        isRecording={mod.status === "RECORDING"} module={mod} />
                     ) : (
                       <p className="quick-setup__no-preview">
                         No live preview for this module type. Status: {mod.status ?? "unknown"}

@@ -13,7 +13,7 @@ const HEADER_PIN = {
   21: 40, 22: 15, 23: 16, 24: 18, 25: 22, 26: 37, 27: 13,
 };
 
-export function statusLedPinValue(v) {
+function statusLedPinValue(v) {
   const n = Number(v);
   return v == null || v === "" || !Number.isInteger(n) || !HEADER_PIN[n] ? "" : String(n);
 }

@@ -13,6 +13,12 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard fixes from the desk rig:** the Default layout packs stream
+  cards by their real shape (4:1 AudioMoth plots under each other instead of
+  in 16:9 slots, `packStreams`); camera headers (label too) show only on
+  hover, since the frame's own overlay names the camera and a label at rest
+  sat on it; the Health card says "No data yet" rather than "All good"
+  before the first heartbeats.
 - **Play sound and Protocol cards tighter:** the sound card puts each label beside its control once the card is 300 px wide (~20 % shorter); the idle protocol card is one line.
 - **Dashboard cards give their area to content.** The drag grip, ✕ and
   resize corner show only on hover (always on touch screens); cards with a

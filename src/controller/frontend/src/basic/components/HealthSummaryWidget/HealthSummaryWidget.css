@@ -139,3 +139,4 @@
 @container health-summary (min-width: 820px) {
   .hsw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.hsw-verdict--none { opacity: 0.55; font-weight: 500; }

@@ -190,16 +190,19 @@ body.dash-tile-dragging .dash-tile__resize { opacity: 0.75; }
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
   font-size: 0.8rem;
 }
-.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) {
+/* The whole header (label too) shows on hover only: camera frames carry
+   their own name and timestamp, which a label at rest would sit on. */
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
   opacity: 0;
   transition: opacity 0.12s ease;
 }
-.dash-tile:hover .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label),
-.dash-tile:focus-within .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) {
+.dash-tile:hover .mjpeg-stream-card > .mjpeg-stream-header,
+.dash-tile:focus-within .mjpeg-stream-card > .mjpeg-stream-header,
+body.dash-tile-dragging .mjpeg-stream-card > .mjpeg-stream-header {
   opacity: 1;
 }
 @media (hover: none) {
-  .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > :not(.mjpeg-stream-label) { opacity: 1; }
+  .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header { opacity: 1; }
 }
 
 /* Cards with a title row are dragged by it; the pill is for the rest. */

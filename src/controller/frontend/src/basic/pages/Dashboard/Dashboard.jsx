@@ -80,27 +80,37 @@ function shuffleRects(sizes, boxW, boxH, gap = ARRANGE_GAP, restarts = 80, tries
   return null;
 }
 
-// Largest aspect-locked cell (w = h * ratio) for `n` tiles laid out in some
-// cols x rows grid that still fits a boxW x boxH area — tries every column
-// count and keeps the one giving the biggest cell. Used so the default view's
-// streams fill the space left of the status column instead of flowing at a
-// fixed width. Mirrors the pre-widget-board dashboard's fitted grid.
-function fitStreamGrid(boxW, boxH, n, ratio) {
+// Default arrangement of stream cards of mixed shapes (16:9 cameras, 4:1
+// AudioMoth plots): for each column count, every card takes the column
+// width and drops into the shortest column (masonry), the width shrinking
+// until the tallest column fits boxH. Keeps the column count giving the
+// widest cards. Returns {w, pos: [{x, y}]} or null.
+function packStreams(boxW, boxH, shapes) {
+  const n = shapes.length;
   if (!boxW || !boxH || n < 1) return null;
+  const place = (cols, w) => {
+    const heights = new Array(cols).fill(0);
+    const pos = shapes.map((r) => {
+      const c = heights.indexOf(Math.min(...heights));
+      const p = { x: c * (w + 2 + ARRANGE_GAP), y: heights[c] };
+      heights[c] += w / r + STREAM_TILE_CHROME + ARRANGE_GAP;
+      return p;
+    });
+    return { pos, tallest: Math.max(...heights) - ARRANGE_GAP };
+  };
   let best = null;
   for (let cols = 1; cols <= n; cols++) {
-    const rows = Math.ceil(n / cols);
-    // 2px per tile for the .dash-tile border (both axes).
-    const availW = boxW - ARRANGE_GAP * (cols - 1) - 2 * cols;
-    const availH = boxH - (STREAM_TILE_CHROME + ARRANGE_GAP + 2) * rows;
-    if (availW <= 0 || availH <= 0) continue;
-    let w = availW / cols;
-    let h = w / (ratio || 16 / 9);
-    if (h * rows > availH) { h = availH / rows; w = h * (ratio || 16 / 9); }
-    const area = w * h;
-    if (area > 0 && (!best || area > best.area)) best = { cols, w, h, area };
+    let w = (boxW - ARRANGE_GAP * (cols - 1) - 2 * cols) / cols;
+    if (w < 120) break;
+    for (let i = 0; i < 12; i++) {           // shrink until it fits
+      const { tallest } = place(cols, w);
+      if (tallest <= boxH) break;
+      w *= Math.max(0.5, (boxH - 40) / tallest);
+    }
+    const res = place(cols, w);
+    if (res.tallest <= boxH + 1 && (!best || w > best.w)) best = { w, pos: res.pos };
   }
-  return best;
+  return best ? { w: Math.floor(best.w), pos: best.pos } : null;
 }
 
 const LS_VIEW = "saviour_dashboard_view";       // last-selected view id (per browser)
@@ -338,9 +348,12 @@ function Dashboard() {
 
     // Streams: fitted grid filling the left region; a fixed flow only as a
     // fallback before the canvas has been measured.
-    const repRatio = ratios[streams[0]?.id] || Object.values(ratios)[0] || 16 / 9;
+    // Each card's shape: an AudioMoth card ("stream:<module>:<serial>") is
+    // 4:1 until resized, a camera its measured ratio.
+    const shapeOf = (w) => (String(w.target).includes(":") ? 4
+      : ratios[w.id] || Object.values(ratios)[0] || 16 / 9);
     const fit = streams.length
-      ? fitStreamGrid(leftW - 2, canvasH - 4, streams.length, repRatio)
+      ? packStreams(leftW - 2, canvasH - 4, streams.map(shapeOf))
       : null;
     const flowPerRow = Math.max(
       1, Math.floor((leftW + ARRANGE_GAP) / (DEFAULT_TILE_W + ARRANGE_GAP))
@@ -350,11 +363,7 @@ function Dashboard() {
     streams.forEach((w, i) => {
       if (draft.layout[w.id]) { out[w.id] = draft.layout[w.id]; return; }
       out[w.id] = fit
-        ? {
-            x: (i % fit.cols) * (fit.w + ARRANGE_GAP),
-            y: Math.floor(i / fit.cols) * (fit.h + STREAM_TILE_CHROME + ARRANGE_GAP),
-            width: fit.w,
-          }
+        ? { x: Math.round(fit.pos[i].x), y: Math.round(fit.pos[i].y), width: fit.w }
         : {
             x: (i % flowPerRow) * (DEFAULT_TILE_W + ARRANGE_GAP),
             y: Math.floor(i / flowPerRow) * flowRowH,

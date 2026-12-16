@@ -233,7 +233,7 @@ Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run un
 
 **v0.12** tagged 2026-12-14 (dual camera, screenshot harness + UI fixes, TTL + sound rig test, correctness fixes); leftovers carried to v0.13 (UI walk-through leftovers, sound re-arm check, recording file hashing phases 1-2, dual-client framesync p95 ~69 µs) → closing note in `plans/v0.12-targets.md`.
 
-**v0.13 scope** (agreed 2026-12-14): recording file hashing phases 1-2, module version sync, v0.12 leftovers (sound re-arm check, dual-client framesync p95, UI walk-through items); event triggers moved to v0.14 → `plans/v0.13-targets.md`.
+**v0.13 scope** (agreed 2026-12-14; rig updates added 2026-12-16): recording file hashing phases 1-2, module version sync, one-button rig updates from GitHub Pages through the browser's internet (`plans/rig-updates.md`), v0.12 leftovers (sound re-arm check, dual-client framesync p95, UI walk-through items); event triggers moved to v0.14 → `plans/v0.13-targets.md`.
 
 **v1.0 / data loss**
 - Recording liveness (roadmap A1) is code-complete; RFID and TTL liveness are not yet checked on hardware.

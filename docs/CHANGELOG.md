@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard cards snap.** Moving or resizing a card snaps its edges to
+  other cards' edges (aligned, or the standard 12 px gap apart; nearest
+  within 8 px wins) and otherwise to a 20 px grid; guide lines show what it
+  snapped to, Alt places freely, Shuffle lands on the grid
+  (`DraggableTile/snap.js`). Aspect-locked camera cards snap their width by
+  the right edge or the bottom, whichever is nearer.
+- **AudioMoth cards take any shape.** They resize freely (no locked aspect);
+  each card reports its plot size and the shared stream asks the module for
+  that AudioMoth's plot at that shape (`/video_feed/_stack?...&hs=`, a
+  height per serial), so nothing is stretched. Unsized cards are 4:1.
 - **Dashboards show microphones only as per-AudioMoth cards:** the Default layout, the narrow-screen grid and the add menu no longer offer a whole-module microphone card (saved views that already hold one still show it).
 - **One dashboard card per AudioMoth.** A saved view's add menu lists each
   AudioMoth of every microphone module ("A1 · rack mic (AudioMoth)"), a

@@ -69,10 +69,11 @@ export function audiomothTileUrl(module, serial, { port = 8081, w, h, mode, key,
  *  the page to cut into tiles. One connection per module (browsers allow 6
  *  per host). Mock: the simulator's spectrograms for `labels` (habitat
  *  boxes), stacked the same way. */
-export function audiomothStackUrl(module, serials, { port = 8081, w, h, mode, key, labels } = {}) {
+export function audiomothStackUrl(module, serials, { port = 8081, w, h, hs, mode, key, labels } = {}) {
   const q = new URLSearchParams();
   if (w) q.set("w", Math.round(w));
   if (h) q.set("h", Math.round(h));
+  if (hs?.length) q.set("hs", hs.map((x) => Math.round(x)).join(","));
   if (mode) q.set("mode", mode);
   if (key != null) q.set("t", key);
   if (MOCK) {

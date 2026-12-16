@@ -1882,8 +1882,10 @@ class AudiomothModule(Module):
         plot alone. /video_feed/_stack?serials=A,B,..: those units' plots
         stacked top to bottom in that order, each h px tall, so a page shows
         every tile from one connection (browsers open at most 6 per host).
-        args (query string): w, h in px; mode (else monitoring.plot_mode,
-        spectrogram where that isn't a single-plot mode)."""
+        args (query string): w, h in px; hs = a height per serial (comma
+        list, for cards of different shapes; missing or bad entries use h);
+        mode (else monitoring.plot_mode, spectrogram where that isn't a
+        single-plot mode)."""
         def px(name, default, lo, hi):
             try:
                 return max(lo, min(hi, int(args.get(name, default))))
@@ -1901,8 +1903,15 @@ class AudiomothModule(Module):
                 return None
         else:
             serials = [key]
+        heights = [h] * len(serials)
+        for i, raw in enumerate(str(args.get("hs", "")).split(",")[:len(serials)]):
+            try:
+                heights[i] = max(60, min(900, int(raw)))
+            except (TypeError, ValueError):
+                pass
         try:
-            cells = [self._tile_array(sn, w, h, mode) for sn in serials]
+            cells = [self._tile_array(sn, w, hh, mode)
+                     for sn, hh in zip(serials, heights)]
         except Exception as e:
             self.logger.error(f"Tile render error ({key}): {e}")
             return None

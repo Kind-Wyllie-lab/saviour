@@ -1000,3 +1000,14 @@ def test_stack_renders_the_named_units_in_order(tmp_path):
     assert m._render_tile("_stack", {"serials": ""}) is None
     many = ",".join(["AAAA"] * 20)
     assert _jpeg_size(m._render_tile("_stack", {"serials": many, "h": "60"}))[1] == 60 * 8
+
+
+def test_stack_takes_a_height_per_unit(tmp_path):
+    m = _tile_module(tmp_path)
+    # hs: one height per serial; bad / missing entries fall back to h, out of
+    # range ones are clamped to 60-900.
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ,AAAA", "w": "300",
+                                     "h": "100", "hs": "200,x"})
+    assert _jpeg_size(jpeg) == (300, 200 + 100 + 100)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300", "hs": "5,5000"})
+    assert _jpeg_size(jpeg) == (300, 60 + 900)

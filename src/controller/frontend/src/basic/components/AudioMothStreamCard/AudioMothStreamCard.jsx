@@ -15,18 +15,22 @@ const DB_MIN = -80;
 const pct = (db) => Math.max(0, Math.min(100, ((Number(db) - DB_MIN) / -DB_MIN) * 100));
 const meterClass = (db) => (db > -12 ? "hot" : db > -28 ? "warm" : "ok");
 
-function AudioMothStreamCard({ module, serial, port = 8081, onAspectRatio }) {
+function AudioMothStreamCard({ module, serial, port = 8081 }) {
   const levels = useAudioLevels();
   const level = levels[`${module.id}:${serial}`];
   const label = module.config?.audiomoth_labels?.[serial] || level?.label || serial;
   const stale = isStale(level);
   const canvasRef = useRef(null);
+  const plotRef = useRef(null);
 
+  // The plot is rendered at this card's shape: report its size as it changes.
   useEffect(() => {
     if (!canvasRef.current) return undefined;
-    return subscribeAudioMoth(module, serial, canvasRef.current, {
-      port, label, onSize: (w, h) => onAspectRatio?.(w / h),
-    });
+    const sub = subscribeAudioMoth(module, serial, canvasRef.current, { port, label });
+    const el = plotRef.current;
+    const ro = el ? new ResizeObserver(() => sub.resize(el.clientWidth, el.clientHeight)) : null;
+    if (el) { ro.observe(el); sub.resize(el.clientWidth, el.clientHeight); }
+    return () => { ro?.disconnect(); sub.unsubscribe(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [module.id, module.ip, serial, port]);
 
@@ -55,7 +59,7 @@ function AudioMothStreamCard({ module, serial, port = 8081, onAspectRatio }) {
         <div className={`am-meter__fill am-meter__fill--${meterClass(level?.level_db)}`} style={{ width: `${fill}%` }} />
         {hold > 0 && <div className="am-meter__hold" style={{ left: `${hold}%` }} />}
       </div>
-      <div className="mjpeg-stream-video am-card__plot">
+      <div className="am-card__plot" ref={plotRef}>
         <canvas ref={canvasRef} width={16} height={4} role="img"
           aria-label={`${label} live plot`} onContextMenu={(e) => e.preventDefault()} />
         {module.status === "RECORDING" && <span className="mjpeg-rec-dot" title="Recording" />}

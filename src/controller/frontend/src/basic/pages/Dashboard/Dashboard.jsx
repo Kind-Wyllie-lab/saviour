@@ -7,6 +7,7 @@ import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import AudioMothStreamCard from "/src/basic/components/AudioMothStreamCard/AudioMothStreamCard";
 import useAudioLevels from "/src/hooks/useAudioLevels";
 import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard";
+import { GRID } from "/src/basic/components/DraggableTile/snap";
 import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
 import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
 import ModuleList from "/src/basic/components/ModuleList/ModuleList";
@@ -213,6 +214,8 @@ function Dashboard() {
   // Kept as an id list (bounded by widget count) so z-index values stay small
   // and never approach modal/overlay ranges. Session-only (not persisted).
   const [zOrder, setZOrder] = useState([]);
+  // Snap guide lines while a tile is moved or resized ({v: [x], h: [y]}).
+  const [guides, setGuides] = useState(null);
   const bringToFront = (id) =>
     setZOrder((o) => (o[o.length - 1] === id ? o : [...o.filter((x) => x !== id), id]));
 
@@ -506,7 +509,10 @@ function Dashboard() {
       for (const [id, pos] of Object.entries(spots)) {
         const prev = d.layout[id] || effLayoutRef.current[id] || { width: DEFAULT_TILE_W };
         const next = { ...prev, ...pos };
+        next.x = Math.round(next.x / GRID) * GRID; // land on the snap grid
+        next.y = Math.round(next.y / GRID) * GRID;
         if (isStreamId(id) && scale < 1) next.width = Math.floor((prev.width || DEFAULT_TILE_W) * scale);
+        if (isStreamId(id) && scale < 1 && prev.height) next.height = Math.floor(prev.height * scale);
         // A content-sized panel keeps its measured height on this screen, so
         // it can't grow past the bottom from its new spot (maxHeight isn't
         // saved; see materialisedLayout).
@@ -782,7 +788,9 @@ function Dashboard() {
       ) : (
         /* ── Wide: every widget is a free-positioned tile on one canvas ── */
         <div className="dashboard-main">
-          <div className="dashboard-arrange-canvas" ref={canvasRef}>
+          <div className={`dashboard-arrange-canvas${guides ? " dashboard-arrange-canvas--snapping" : ""}`} ref={canvasRef}>
+            {guides?.v.map((gx) => <div key={`v${gx}`} className="dashboard-snap-guide dashboard-snap-guide--v" style={{ left: gx }} />)}
+            {guides?.h.map((gy) => <div key={`h${gy}`} className="dashboard-snap-guide dashboard-snap-guide--h" style={{ top: gy }} />)}
             {widgets.map((w) => {
               const t = effectiveLayout[w.id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
               const isStream = w.type === "stream";
@@ -805,17 +813,18 @@ function Dashboard() {
                   maxHeight={t.maxHeight}
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
-                  resize={isStream ? "aspect" : "both"}
+                  resize={isStream && !mothSerial ? "aspect" : "both"}
+                  gap={ARRANGE_GAP}
+                  onGuides={setGuides}
                   bounds={canvasSize}
                   onChange={(patch) => updateTile(w.id, patch)}
                   onRemove={draft.id ? () => removeWidget(w.id) : undefined}
-                  onAutoHeight={isStream ? undefined : noteAutoHeight(w.id)}
+                  onAutoHeight={isStream && !mothSerial ? undefined : noteAutoHeight(w.id)}
                   onActivate={() => bringToFront(w.id)}
                 >
                   {isStream && mothSerial ? (
                     mod ? (
-                      <AudioMothStreamCard module={mod} serial={mothSerial}
-                        onAspectRatio={noteRatio(w.id)} />
+                      <AudioMothStreamCard module={mod} serial={mothSerial} />
                     ) : (
                       <div className="dashboard-widget-missing">
                         {w.target}<br />not connected

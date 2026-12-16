@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Play sound and Protocol cards tighter:** the sound card puts each label beside its control once the card is 300 px wide (~20 % shorter); the idle protocol card is one line.
 - **Dashboard cards give their area to content.** The drag grip, ✕ and
   resize corner show only on hover (always on touch screens); cards with a
   title row (cameras, AudioMoths, Health, Modules, the new cards) are dragged

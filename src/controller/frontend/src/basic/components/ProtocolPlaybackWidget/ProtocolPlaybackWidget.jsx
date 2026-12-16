@@ -90,7 +90,7 @@ export default function ProtocolPlaybackWidget() {
       </div>
       {!session ? (
         <p className="ppw-empty">
-          No protocol running. When a session with a protocol is recording, its timeline plays here.
+          Idle: a recording session's protocol plays here.
         </p>
       ) : (
         <>

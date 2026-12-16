@@ -123,3 +123,17 @@
   font-size: 0.8em;
   color: var(--secondary-text-color);
 }
+
+/* Compact: label beside its control once the card is wide enough, tighter
+   spacing, so the card is mostly controls (sized by its own width). */
+.spw { container: spw / inline-size; padding: 8px 12px; gap: 6px; }
+@container spw (min-width: 300px) {
+  .spw > .spw-field, .spw > label.spw-field {
+    display: grid;
+    grid-template-columns: 5.5em minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+  }
+  .spw > .spw-field > .spw-reset { grid-column: 2; justify-self: start; }
+}
+.spw .spw-status { font-size: 0.8em; }

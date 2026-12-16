@@ -28,6 +28,43 @@ from typing import Any
 INSTALL_DIR = "/usr/local/src/saviour"
 # Updates are downloaded and unpacked here (disk-backed; /tmp is RAM).
 UPDATE_WORK_PARENT = "/var/tmp"
+UPDATE_WORK_PREFIX = "saviour_update_"
+# A work dir older than this is a leftover, not an update in progress (one
+# takes about a minute; a sibling process on a dual_camera Pi may be mid-way).
+UPDATE_WORK_STALE_S = 600
+
+
+def clean_stale_update_dirs(parent: str = UPDATE_WORK_PARENT,
+                            stale_s: float = UPDATE_WORK_STALE_S,
+                            now: float | None = None) -> list[str]:
+    """Remove update work dirs (`saviour_update_*`) older than `stale_s`.
+
+    Each update used to leave one (~250 MB): the restart it triggers killed
+    the process while its `finally` was still deleting the dir. Twenty
+    deploys filled a sound module's 15 GB card (2026-12-16). Returns the
+    paths removed."""
+    import shutil
+    now = time.time() if now is None else now
+    removed = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return removed
+    for name in names:
+        if not name.startswith(UPDATE_WORK_PREFIX):
+            continue
+        path = os.path.join(parent, name)
+        try:
+            if not os.path.isdir(path) or os.path.islink(path):
+                continue
+            if now - os.path.getmtime(path) < stale_s:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            removed.append(path)
+    return removed
 
 # mend.sh exit code meaning "mend ran fine, but a bootloader/kernel setting
 # (NVMe APST / PSU_MAX_CURRENT) needs a reboot to take effect".
@@ -452,7 +489,7 @@ class Module(ABC):
                 # On disk, not /tmp: /tmp is a RAM disk half the Pi's memory
                 # (496 MB on a 1 GB Pi), and the zip plus its contents
                 # didn't fit (ENOSPC, update never applied).
-                work_dir = tempfile.mkdtemp(prefix="saviour_update_",
+                work_dir = tempfile.mkdtemp(prefix=UPDATE_WORK_PREFIX,
                                             dir=UPDATE_WORK_PARENT)
                 tmp_zip = os.path.join(work_dir, "saviour_update.zip")
                 # Retry download — the controller may be mid-restart when we
@@ -548,6 +585,11 @@ class Module(ABC):
                         f"(install with internet access): {', '.join(missing)}"
                     )
 
+                # Delete the work dir now: the restart below kills this
+                # process, and a `finally` still deleting 250 MB then left
+                # the rest behind on every update.
+                shutil.rmtree(work_dir, ignore_errors=True)
+                work_dir = None
                 self.logger.info("Update applied — restarting module service")
                 self.communication.send_status({
                     "type": "cmd_ack",
@@ -1086,6 +1128,17 @@ class Module(ABC):
         if self.is_running:
             self.logger.info("Module already running")
             return False
+
+        # Earlier updates' leftover work dirs, in the background (GBs on an
+        # SD card take a while; start-up shouldn't wait for it).
+        def _clean_update_leftovers():
+            removed = clean_stale_update_dirs()
+            if removed:
+                self.logger.info(
+                    f"Removed {len(removed)} leftover update dir(s) from "
+                    f"{UPDATE_WORK_PARENT}")
+        threading.Thread(target=_clean_update_leftovers, daemon=True,
+                         name="update-leftovers").start()
 
         # Wait for proper network connectivity (DHCP-assigned IP)
         if not self._wait_for_network_ready():

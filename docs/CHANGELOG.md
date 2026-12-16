@@ -13,6 +13,15 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Module updates no longer leave ~250 MB behind each time.** The update
+  started the service restart and then deleted its `/var/tmp/saviour_update_*`
+  work dir in a `finally`; the restart killed the process mid-delete, so
+  every update left one. Twenty deploys filled `sound_96d1`'s 15 GB card
+  (0 bytes free, 4.8 GB of leftovers; found by the dashboard Health card);
+  the 58 GB modules held 14-20 each (~5 GB). The work dir is now removed
+  before the restart, and every module sweeps `saviour_update_*` dirs older
+  than 10 min at start (background thread, `clean_stale_update_dirs`). The
+  sound module's leftovers were cleared by hand so it could take the fix.
 - **Dashboard fixes from the desk rig:** the Default layout packs stream
   cards by their real shape (4:1 AudioMoth plots under each other instead of
   in 16:9 slots, `packStreams`); camera headers (label too) show only on

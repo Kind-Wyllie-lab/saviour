@@ -325,6 +325,11 @@ class MockSocket {
     }
   }
 
+  _fireViews() {
+    this._fire("dashboard_views", { views: Object.values(clone(state.dashViews ?? {})),
+      default_id: state.dashDefault || "" });
+  }
+
   _tickHealth() {
     const jitter = (v, amp) => Math.max(0, +(v + (Math.random() - 0.5) * amp).toFixed(1));
     for (const h of Object.values(state.health)) {
@@ -524,6 +529,20 @@ const ROUTER = {
   // bootstrap reads
   get_system_state() { this._fire("system_state", clone(state.systemState)); },
   get_modules() { this._fire("modules_update", clone(state.modules)); },
+  // Dashboard saved views (backend: src/controller/dashboard_views.py), kept
+  // in memory so the view builder works in dev:mock.
+  get_dashboard_views() { this._fireViews(); },
+  save_dashboard_view(view) {
+    state.dashViews ??= {};
+    const id = view.id || String(view.name || "view").toLowerCase().replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") + "-" + Object.keys(state.dashViews).length;
+    const saved = { ...clone(view), id };
+    state.dashViews[id] = saved;
+    this._fire("dashboard_view_saved", { view: clone(saved) });
+    this._fireViews();
+  },
+  delete_dashboard_view({ id }) { delete (state.dashViews ??= {})[id]; this._fireViews(); },
+  set_default_dashboard_view({ id }) { state.dashDefault = id; this._fireViews(); },
   get_module_health() { this._fire("module_health_update", { module_health: clone(state.health) }); },
   get_rig_check() { this._fireRigCheck(); },
   // Quick setup's last run (src/controller/quick_setup.py), kept in memory.

@@ -268,3 +268,24 @@
 .dashboard-compact-panel .card {
   min-width: 0;
 }
+
+/* Folded toolbar: "+ Add card" beside the view tab, both hanging from the
+   top edge, so adding a card never needs the toolbar opened first. */
+.dashboard-toolbar-tabs {
+  position: absolute;
+  top: 0;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.dashboard-toolbar-tabs .dashboard-toolbar-tab { position: static; }
+.dashboard-toolbar-tabs .dashboard-add-widget {
+  font-size: 0.75em;
+  padding: 2px 22px 3px 10px;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  opacity: 0.85;
+}
+.dashboard-add-widget:disabled { opacity: 0.45; cursor: not-allowed; }

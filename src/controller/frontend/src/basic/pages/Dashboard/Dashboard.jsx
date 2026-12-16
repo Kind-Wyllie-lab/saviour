@@ -4,6 +4,8 @@ import "./Dashboard.css";
 import useModules from "/src/hooks/useModules";
 import useDashboardViews from "/src/hooks/useDashboardViews";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
+import AudioMothStreamCard from "/src/basic/components/AudioMothStreamCard/AudioMothStreamCard";
+import useAudioLevels from "/src/hooks/useAudioLevels";
 import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard";
 import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
 import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
@@ -175,6 +177,7 @@ function defaultWidgets(modules) {
 
 function Dashboard() {
   const { moduleList } = useModules();
+  const audioLevels = useAudioLevels();
   const loggedIn = useIsLoggedIn();
   const {
     views, defaultId, loaded, lastSaved, error, clearError,
@@ -419,25 +422,44 @@ function Dashboard() {
     delete layout[id];
     return { ...d, widgets: d.widgets.filter((w) => w.id !== id), layout };
   });
+  const widgetFor = (key) => {
+    if (key === "widget:health") return { id: key, type: "health" };
+    if (key === "widget:module-list") return { id: key, type: "module-list" };
+    if (key === "widget:protocol") return { id: key, type: "protocol" };
+    if (key.startsWith("sound:")) return { id: key, type: "sound", target: key.slice("sound:".length) };
+    return { id: key, type: "stream", target: key.slice("stream:".length) };
+  };
+  const slotFor = (w, count) => {
+    const n = count % 6;
+    const isStream = w.type === "stream";
+    const slotY = 24 + n * 28;
+    const canvasH = canvasSize.height || 800;
+    const roomBelow = canvasH - slotY - ARRANGE_GAP - TILE_GRIP_PX;
+    return {
+      x: 24 + n * 28,
+      y: slotY,
+      width: isStream ? DEFAULT_TILE_W : PANEL_COL_W, // panels stay content-sized
+      ...(isStream ? {} : { maxHeight: Math.min(PANEL_MAX_H_CAP, Math.max(PANEL_MIN_H, roomBelow)) }),
+    };
+  };
   const addFromCatalog = (key) => {
-    let w;
-    if (key === "widget:health") w = { id: key, type: "health" };
-    else if (key === "widget:module-list") w = { id: key, type: "module-list" };
-    else if (key === "widget:protocol") w = { id: key, type: "protocol" };
-    else if (key.startsWith("sound:")) w = { id: key, type: "sound", target: key.slice("sound:".length) };
-    else w = { id: key, type: "stream", target: key.slice("stream:".length) };
+    const w = widgetFor(key);
+    if (!draftRef.current.id) {
+      // The Default layout follows the modules and can't hold extra cards:
+      // adding one saves it as a named view first, with the card on it.
+      const name = window.prompt("Adding a card saves this layout as a view. Name it:", "Overview");
+      if (!name || !name.trim()) return;
+      const { maxHeight: _mh, ...slot } = slotFor(w, widgetsRef.current.length);
+      pendingCreateRef.current = true;
+      saveView(viewPayload({
+        id: undefined, name: name.trim(),
+        widgets: [...cleanWidgets(), w.target ? { id: w.id, type: w.type, target: w.target } : { id: w.id, type: w.type }],
+        layout: { ...materialisedLayout(), [w.id]: slot },
+      }));
+      return;
+    }
     setDraft((d) => {
-      const n = d.widgets.length % 6;
-      const isStream = w.type === "stream";
-      const slotY = 24 + n * 28;
-      const canvasH = canvasSize.height || 800;
-      const roomBelow = canvasH - slotY - ARRANGE_GAP - TILE_GRIP_PX;
-      const slot = {
-        x: 24 + n * 28,
-        y: slotY,
-        width: isStream ? DEFAULT_TILE_W : PANEL_COL_W, // panels stay content-sized
-        ...(isStream ? {} : { maxHeight: Math.min(PANEL_MAX_H_CAP, Math.max(PANEL_MIN_H, roomBelow)) }),
-      };
+      const slot = slotFor(w, d.widgets.length);
       return { ...d, widgets: [...d.widgets, w], layout: { ...d.layout, [w.id]: slot } };
     });
   };
@@ -524,7 +546,6 @@ function Dashboard() {
 
   // Widgets that could still be added to the current saved view.
   const catalog = useMemo(() => {
-    if (!draft.id) return [];
     const present = new Set(widgets.map((w) => w.id));
     const out = [];
     if (!present.has("widget:health")) out.push({ key: "widget:health", label: "Health summary" });
@@ -533,13 +554,28 @@ function Dashboard() {
     groupModules.filter(isStreamModule).forEach((m) => {
       const id = `stream:${m.id}`;
       if (!present.has(id)) out.push({ key: id, label: streamInfo(m).label });
+      // A microphone module also offers each AudioMoth as its own card
+      // (target "<module>:<serial>"): the ones it reports levels for, and
+      // the named ones.
+      if (m.type === "microphone") {
+        const names = m.config?.audiomoth_labels ?? {};
+        const serials = new Set(Object.keys(names));
+        Object.values(audioLevels).forEach((l) => { if (l.module_id === m.id) serials.add(l.serial); });
+        [...serials].sort((a, b) => String(names[a] || a).localeCompare(String(names[b] || b), undefined, { numeric: true }))
+          .forEach((sn) => {
+            const mid = `stream:${m.id}:${sn}`;
+            if (!present.has(mid)) {
+              out.push({ key: mid, label: `${names[sn] || sn} · ${m.name || m.id} (AudioMoth)` });
+            }
+          });
+      }
     });
     groupModules.filter(isSoundModule).forEach((m) => {
       const id = `sound:${m.id}`;
       if (!present.has(id)) out.push({ key: id, label: `Play sound: ${m.name || m.id}` });
     });
     return out;
-  }, [draft.id, widgets, groupModules]);
+  }, [widgets, groupModules, audioLevels]);
 
   const canManage = loggedIn;
   const savingHint = !draft.id
@@ -550,9 +586,30 @@ function Dashboard() {
     ? "Saving…"
     : "All changes saved";
 
+  // "+ Add card": in the toolbar and beside its folded tab, so it's always
+  // in sight. Disabled with the reason when there's nothing to add or no
+  // admin is signed in (views are saved on the controller).
+  const addCard = (
+    <select
+      className="dashboard-add-widget"
+      value=""
+      disabled={!canManage || catalog.length === 0}
+      title={!canManage ? "Log in to add cards" : catalog.length === 0
+        ? "Everything is already on this view" : "Add a card to this view"}
+      onChange={(e) => { if (e.target.value) addFromCatalog(e.target.value); e.target.value = ""; }}
+    >
+      <option value="">+ Add card</option>
+      {catalog.map((c) => (
+        <option key={c.key} value={c.key}>{c.label}</option>
+      ))}
+    </select>
+  );
+
   return (
     <div className="dashboard">
       {!isCompact && !toolbarOpen && !error && (
+        <div className="dashboard-toolbar-tabs">
+        {addCard}
         <button
           type="button"
           className="dashboard-toolbar-tab"
@@ -564,6 +621,7 @@ function Dashboard() {
           {pendingSave && <span className="dashboard-toolbar-tab__saving"> · saving…</span>}
           <span aria-hidden="true"> ▾</span>
         </button>
+        </div>
       )}
       {!isCompact && (toolbarOpen || error) && (
         <div className="dashboard-toolbar">
@@ -629,18 +687,7 @@ function Dashboard() {
                 </select>
               </div>
             )}
-            {draft.id && catalog.length > 0 && (
-              <select
-                className="dashboard-add-widget"
-                value=""
-                onChange={(e) => { if (e.target.value) addFromCatalog(e.target.value); e.target.value = ""; }}
-              >
-                <option value="">+ Add widget</option>
-                {catalog.map((c) => (
-                  <option key={c.key} value={c.key}>{c.label}</option>
-                ))}
-              </select>
-            )}
+            {addCard}
             <button
               type="button"
               className="dashboard-panel-toggle"
@@ -722,7 +769,9 @@ function Dashboard() {
               const t = effectiveLayout[w.id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
               const isStream = w.type === "stream";
               const isSound = w.type === "sound";
-              const mod = isStream || isSound ? moduleList.find((m) => m.id === w.target) : null;
+              // An AudioMoth card's target is "<module>:<serial>".
+              const [targetId, mothSerial] = isStream || isSound ? String(w.target).split(":") : [];
+              const mod = isStream || isSound ? moduleList.find((m) => m.id === targetId) : null;
               if ((isStream || isSound) && draft.group && (!mod || mod.group !== draft.group)) {
                 return null;
               }
@@ -745,7 +794,16 @@ function Dashboard() {
                   onAutoHeight={isStream ? undefined : noteAutoHeight(w.id)}
                   onActivate={() => bringToFront(w.id)}
                 >
-                  {isStream ? (
+                  {isStream && mothSerial ? (
+                    mod ? (
+                      <AudioMothStreamCard module={mod} serial={mothSerial}
+                        onAspectRatio={noteRatio(w.id)} />
+                    ) : (
+                      <div className="dashboard-widget-missing">
+                        {w.target}<br />not connected
+                      </div>
+                    )
+                  ) : isStream ? (
                     mod && info ? (
                       <MJPEGStreamCard
                         ip={mod.ip}

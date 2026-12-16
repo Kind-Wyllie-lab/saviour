@@ -13,6 +13,16 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **One dashboard card per AudioMoth.** A saved view's add menu lists each
+  AudioMoth of every microphone module ("A1 · rack mic (AudioMoth)"), a
+  stream widget with target `<module>:<serial>`, placed and sized like a
+  camera card (`AudioMothStreamCard`). Cards of the same module share one
+  connection (`basic/utils/audiomothStreams.js`, a hidden `/video_feed/_stack`
+  per module). The whole-module card stays.
+- **"+ Add card" always in sight** beside the folded view tab (was "+ Add
+  widget", only with the toolbar open on a saved view). On the Default layout,
+  adding a card saves it as a named view first, with the card on it. The mock
+  socket now keeps saved views in memory.
 - **22 kHz call band renamed "Aversive (22 kHz)"** (was "Alarm"), pairing with "Appetitive (50 kHz)"; its id stays `rat_alarm` so saved bands still match.
 - **Status LED Test button** no longer runs off the card while it says "Blinking" (the pin list shrinks instead).
 - **Microphone module sets up the sync buzzer's hardware PWM itself.** With

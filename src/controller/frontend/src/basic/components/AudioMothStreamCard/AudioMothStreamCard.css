@@ -1,0 +1,7 @@
+.am-card__module { font-weight: normal; opacity: 0.6; }
+.am-card__db {
+  margin-left: auto; font-size: 0.8rem; color: var(--text-muted, #aaa);
+  font-variant-numeric: tabular-nums; display: inline-flex; gap: 0.35rem; align-items: center;
+}
+.am-card__meter { margin: 0 6px 3px; }
+.am-card__plot canvas { width: 100%; height: 100%; object-fit: contain; display: block; }

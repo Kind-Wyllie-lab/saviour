@@ -13,6 +13,8 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboard: ready-made group views replace the Group filter.** The view switcher lists *Ready-made* (Default layout, then **Group <name>** per module group: that group's cameras/TTL/sound, AudioMoths whose module or label names the group, the status cards, the module list limited to the group) above *Saved views*; save one as your own to customise. The per-view Group dropdown is gone (saved views' old `group` is ignored: a view is its card list). `?view=group B01` opens one on a wall display.
+- **Fix: resized AudioMoth / TTL / status cards kept their content's aspect ratio** (the height a resize set lost to the body's `flex: 1` from the hover-chrome change); a resized card's body now takes a fixed basis, so width and height move independently.
 - **Fullscreen camera covers the whole page**: `FullscreenVideo` renders into `<body>` (portal), so dashboard cards above the camera's tile (the AudioMoth meter chips) no longer show through it.
 - **Camera stream picture shows the zoom-in cursor** (click opens fullscreen), like the AudioMoth and TTL cards; was a plain pointer.
 - **Dashboard builder: Arrange mode, stale cards, wall display.**

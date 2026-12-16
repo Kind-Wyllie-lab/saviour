@@ -165,6 +165,9 @@ body.dash-tile-dragging .dash-tile__grip { opacity: 1; }
 body.dash-tile-dragging .dash-tile__resize { opacity: 0.75; }
 .dash-tile__resize { z-index: 6; }
 .dash-tile__body { flex: 1; }
+/* A resized ("both") tile's height comes from its style; a flex basis would
+   win over it (the card then followed its content's aspect ratio). */
+.dash-tile__body.dash-tile__body--fixed { flex: 0 0 auto; }
 @media (hover: none) {
   .dash-tile__grip { opacity: 1; }
   .dash-tile__resize { opacity: 0.75; }

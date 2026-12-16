@@ -123,6 +123,9 @@ const HISTORY_MAX = 50;
 const HISTORY_SETTLE_MS = 350; // a drag's many steps count as one change
 
 const SYNTHETIC = "__unsaved__";
+// Ready-made view for a module group: "__group__:<group>" (never saved).
+const GROUP_PREFIX = "__group__:";
+const groupOfViewId = (id) => (id?.startsWith(GROUP_PREFIX) ? id.slice(GROUP_PREFIX.length) : "");
 
 function readLS(key, fallback) {
   try {
@@ -187,8 +190,15 @@ function mothSerials(m, levels) {
     String(names[a] || a).localeCompare(String(names[b] || b), undefined, { numeric: true }));
 }
 
-function defaultWidgets(modules, levels) {
+// In a group's ready-made view: modules of that group, and an AudioMoth
+// whose module or label names it (habitat: label = box). The status cards
+// come along; the module list shows the group only.
+function inGroup(m, group) { return !group || m.group === group; }
+function defaultWidgets(modules, levels, group = "") {
+  const mothIn = (m, sn) => !group || m.group === group
+    || m.config?.audiomoth_labels?.[sn] === group;
   const streams = modules
+    .filter((m) => m.type === "microphone" || inGroup(m, group))
     .filter(isStreamModule)
     .slice()
     .sort((a, b) => {
@@ -197,9 +207,9 @@ function defaultWidgets(modules, levels) {
       return ac - bc;
     })
     .flatMap((m) => (m.type === "microphone"
-      ? mothSerials(m, levels).map((sn) => ({ id: `stream:${m.id}:${sn}`, type: "stream", target: `${m.id}:${sn}` }))
+      ? mothSerials(m, levels).filter((sn) => mothIn(m, sn)).map((sn) => ({ id: `stream:${m.id}:${sn}`, type: "stream", target: `${m.id}:${sn}` }))
       : [{ id: `stream:${m.id}`, type: "stream", target: m.id }]));
-  const sounds = modules.filter(isSoundModule)
+  const sounds = modules.filter(isSoundModule).filter((m) => inGroup(m, group))
     .map((m) => ({ id: `sound:${m.id}`, type: "sound", target: m.id }));
   return [
     ...streams,
@@ -277,6 +287,7 @@ function Dashboard() {
   useEffect(() => {
     if (!loaded) return;
     if (activeViewId === SYNTHETIC) return;
+    if (groupOfViewId(activeViewId)) return;
     if (activeViewId && views.some((v) => v.id === activeViewId)) return;
     const fallback =
       defaultId && views.some((v) => v.id === defaultId)
@@ -292,13 +303,20 @@ function Dashboard() {
 
   // ?view= picks a view by id or name (not remembered as this browser's
   // choice); ?cycle=N steps through the saved views every N seconds.
+  const groups = useMemo(
+    () => [...new Set(moduleList.map((m) => m.group).filter(Boolean))].sort(),
+    [moduleList]
+  );
   const urlView = params.get("view");
   useEffect(() => {
     if (!loaded || !urlView) return;
     const v = views.find((x) => x.id === urlView)
       ?? views.find((x) => x.name.toLowerCase() === urlView.toLowerCase());
-    if (v && v.id !== activeViewId) setActiveViewId(v.id);
-  }, [loaded, urlView, views]); // eslint-disable-line react-hooks/exhaustive-deps
+    const g = !v && groups.find((x) => [x, `group ${x}`, GROUP_PREFIX + x]
+      .some((n) => n.toLowerCase() === urlView.toLowerCase()));
+    const id = v ? v.id : g ? GROUP_PREFIX + g : null;
+    if (id && id !== activeViewId) setActiveViewId(id);
+  }, [loaded, urlView, views, groups]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!cycleS || views.length < 2) return undefined;
     const t = setInterval(() => {
@@ -326,7 +344,7 @@ function Dashboard() {
       setDraft({
         id: v.id,
         name: v.name,
-        group: v.group || "",
+        group: "",
         widgets: Array.isArray(v.widgets) ? v.widgets : [],
         layout: v.layout && typeof v.layout === "object" ? v.layout : {},
       });
@@ -334,7 +352,7 @@ function Dashboard() {
       // The unsaved "default" view is never persisted — always recompute it
       // fresh (fitted stream grid + right-hand status column) so a refresh
       // lands on the same layout as "Reset layout".
-      setDraft({ id: null, name: "", group: "", widgets: [], layout: {} });
+      setDraft({ id: null, name: "", group: groupOfViewId(activeViewId), widgets: [], layout: {} });
     }
     const t = setTimeout(() => { draftLoadedRef.current = true; }, 0);
     return () => clearTimeout(t);
@@ -357,20 +375,18 @@ function Dashboard() {
     writeLS(LS_VIEW, lastSaved.id);
   }, [lastSaved, views]);
 
-  const groups = useMemo(
-    () => [...new Set(moduleList.map((m) => m.group).filter(Boolean))].sort(),
-    [moduleList]
-  );
   const groupModules = useMemo(
-    () => (draft.group ? moduleList.filter((m) => m.group === draft.group) : moduleList),
-    [moduleList, draft.group]
+    () => (draft.group ? moduleList.filter((m) => inGroup(m, draft.group)
+      || (m.type === "microphone" && mothSerials(m, audioLevels)
+        .some((sn) => m.config?.audiomoth_labels?.[sn] === draft.group))) : moduleList),
+    [moduleList, draft.group, audioLevels]
   );
 
   // The widgets actually on the canvas: an explicit list for a saved view,
   // derived live from the modules for the unsaved bootstrap view.
   const widgets = useMemo(
-    () => (draft.id ? draft.widgets : defaultWidgets(moduleList, audioLevels)),
-    [draft.id, draft.widgets, moduleList, audioLevels]
+    () => (draft.id ? draft.widgets : defaultWidgets(moduleList, audioLevels, draft.group)),
+    [draft.id, draft.widgets, draft.group, moduleList, audioLevels]
   );
 
   // Effective geometry per widget: an explicitly-placed {x,y,width,height?}
@@ -710,7 +726,7 @@ function Dashboard() {
     }
   };
   const saveAsView = () => {
-    const name = window.prompt("Name this view", "Overview");
+    const name = window.prompt("Name this view", draftRef.current.group || "Overview");
     if (name && name.trim()) {
       pendingCreateRef.current = true;
       saveView(viewPayload({ id: undefined, name: name.trim() }));
@@ -835,6 +851,7 @@ function Dashboard() {
     u.search = "";
     u.hash = "";
     if (draft.id) u.searchParams.set("view", draft.id);
+    else if (draft.group) u.searchParams.set("view", `group ${draft.group}`);
     u.searchParams.set("kiosk", "1");
     u.searchParams.set("fit", "1");
     const done = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
@@ -919,15 +936,24 @@ function Dashboard() {
             <label htmlFor="view-select">View:</label>
             <select
               id="view-select"
-              value={draft.id || SYNTHETIC}
+              value={draft.id || (draft.group ? GROUP_PREFIX + draft.group : SYNTHETIC)}
               onChange={(e) => e.target.value && pickView(e.target.value)}
             >
-              <option value={SYNTHETIC}>Default layout</option>
-              {views.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name}{v.id === defaultId ? "  ★" : ""}
-                </option>
-              ))}
+              <optgroup label="Ready-made">
+                <option value={SYNTHETIC}>Default layout</option>
+                {groups.map((g) => (
+                  <option key={g} value={GROUP_PREFIX + g}>Group {g}</option>
+                ))}
+              </optgroup>
+              {views.length > 0 && (
+                <optgroup label="Saved views">
+                  {views.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}{v.id === defaultId ? "  ★" : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             {!draft.id ? (
@@ -960,23 +986,6 @@ function Dashboard() {
           </div>
 
           <div className="dashboard-toolbar-right">
-            {groups.length > 0 && draft.id && (
-              <div className="dashboard-group-filter">
-                <label htmlFor="group-select">Group:</label>
-                <select
-                  id="group-select"
-                  value={draft.group || "all"}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, group: e.target.value === "all" ? "" : e.target.value }))
-                  }
-                >
-                  <option value="all">All modules</option>
-                  {groups.map((g) => (
-                    <option key={g} value={g}>{g}</option>
-                  ))}
-                </select>
-              </div>
-            )}
             {arrangeControls}
             {addCard}
             <button
@@ -1106,9 +1115,6 @@ function Dashboard() {
               // An AudioMoth card's target is "<module>:<serial>".
               const [targetId, mothSerial] = isStream || isSound ? String(w.target).split(":") : [];
               const mod = isStream || isSound ? moduleList.find((m) => m.id === targetId) : null;
-              if ((isStream || isSound) && draft.group && (!mod || mod.group !== draft.group)) {
-                return null;
-              }
               const info = isStream && mod ? streamInfo(mod) : null;
               return (
                 <DraggableTile

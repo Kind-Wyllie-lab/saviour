@@ -33,16 +33,19 @@ export default function StatusLedField({ value, onChange, moduleId }) {
     <div className="form-field"
          title="LED on while recording, blinking on a hardware fault. Wire GPIO → 330 Ω → LED → GND. Test blinks it fast for 3 s (not while recording).">
       <label>Status LED:</label>
-      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-        <select value={pin} onChange={e => onChange(e.target.value)}>
+      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", minWidth: 0, flex: 1 }}>
+        <select value={pin} onChange={e => onChange(e.target.value)}
+          style={{ flex: 1, minWidth: 0 }}>
           <option value="">None</option>
           {Object.entries(HEADER_PIN).map(([gpio, hp]) => (
             <option key={gpio} value={gpio}>GPIO{gpio} (pin {hp})</option>
           ))}
         </select>
         {moduleId && (
-          <button type="button" disabled={!pin || testing} onClick={test}>
-            {testing ? "Blinking…" : "Test"}
+          <button type="button" disabled={!pin || testing} onClick={test}
+            title="Blink the LED fast for 3 s"
+            style={{ flexShrink: 0, whiteSpace: "nowrap", minWidth: "4.5rem" }}>
+            {testing ? "Blinking" : "Test"}
           </button>
         )}
       </div>

@@ -1051,3 +1051,39 @@ class TestHoldPin:
     def test_input_pin_refused(self):
         m = self._m()
         assert m.hold_pin(4)["result"] == "error"
+
+
+# ── Monitor drawn at a card's size (/video_feed/fit) ─────────────────────
+
+def _monitor_module():
+    import collections
+    m = _make_ttl()
+    m.config.get.side_effect = lambda k, d=None: {"ttl.active_logic": "active_high"}.get(k, d)
+    m.pin_configs = {17: {"label": "Sync"}, 27: {"label": "Shock"}}
+    m.pin_state_buffers = {p: collections.deque([i % 2 == 0 for i in range(40)], maxlen=500)
+                           for p in (17, 27)}
+    m.led_state_buffers = {}
+    m.led_strips = {}
+    return m
+
+
+def _size(jpeg):
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    return img.shape[1], img.shape[0]
+
+
+def test_monitor_fit_key_draws_at_the_requested_size():
+    m = _monitor_module()
+    assert _size(m._render_monitor_key("fit", {"w": "500", "h": "300"})) == (500, 300)
+    assert _size(m._render_monitor_key("fit", {"w": "1600", "h": "900"})) == (1600, 900)
+    # Out-of-range values are clamped; other keys aren't served.
+    assert _size(m._render_monitor_key("fit", {"w": "50", "h": "99999"})) == (200, 1400)
+    assert m._render_monitor_key("other", {}) is None
+
+
+def test_monitor_plain_frame_keeps_its_natural_size():
+    m = _monitor_module()
+    w, h = _size(m._render_monitor_frame())
+    assert w == 800 and 120 <= h < 300

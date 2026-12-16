@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **TTL dashboard card drawn at its own size.** The TTL module serves
+  `/video_feed/fit?w=&h=` (and `/snapshot/fit.jpg`): the logic-analyser view
+  drawn at the card's size, traces stretched to fill the height, text and
+  badges growing a little on tall traces (was a fixed 800 px picture scaled
+  down to unreadable). `FitStreamCard` asks for its box's size (debounced,
+  reconnects on > 6 % change), resizes freely (5:2 until sized), header on
+  hover, click for fullscreen at screen size.
 - **Module updates no longer leave ~250 MB behind each time.** The update
   started the service restart and then deleted its `/var/tmp/saviour_update_*`
   work dir in a `finally`; the restart killed the process mid-delete, so

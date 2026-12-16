@@ -45,6 +45,20 @@ export function videoFeedUrl(moduleOrIp, { port = cameraPort(moduleOrIp), key } 
   return `http://${host(moduleOrIp)}:${port}/video_feed${nonce ? `?${nonce}` : ""}`;
 }
 
+/** A module's monitor drawn at w x h px (/video_feed/fit; the TTL module),
+ *  so a dashboard card's picture keeps readable text at any size. */
+export function fitFeedUrl(module, { port, w, h, key } = {}) {
+  const q = new URLSearchParams();
+  if (w) q.set("w", Math.round(w));
+  if (h) q.set("h", Math.round(h));
+  if (key != null) q.set("t", key);
+  if (MOCK) {
+    q.set("label", label(module));
+    return `${mockOrigin(module)}/mock-media/stream.svg?${q}`;
+  }
+  return `http://${host(module)}:${port}/video_feed/fit?${q}`;
+}
+
 /** One AudioMoth's live plot from a microphone module (port 8081,
  *  /video_feed/<serial>): the plot alone, sized w x h px; the page draws
  *  the label and meter. In mock mode, the mock media server's spectrogram

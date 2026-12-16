@@ -6,6 +6,7 @@ import useDashboardViews from "/src/hooks/useDashboardViews";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import AudioMothStreamCard from "/src/basic/components/AudioMothStreamCard/AudioMothStreamCard";
 import useAudioLevels from "/src/hooks/useAudioLevels";
+import FitStreamCard from "/src/basic/components/FitStreamCard/FitStreamCard";
 import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard";
 import { GRID } from "/src/basic/components/DraggableTile/snap";
 import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
@@ -171,6 +172,9 @@ const runsProtocols = (modules) => modules.some((m) => isSoundModule(m) || Strin
 // A microphone module's AudioMoths, as dashboard cards show them (one card
 // each; the module itself has no card): the ones reporting levels now, else
 // the named ones; sorted by label.
+// Modules whose monitor is drawn at the card's size (any card shape).
+const isFitStream = (m) => m?.type === "ttl";
+
 function mothSerials(m, levels) {
   const names = m.config?.audiomoth_labels ?? {};
   const live = Object.values(levels ?? {}).filter((l) => l.module_id === m.id).map((l) => l.serial);
@@ -351,6 +355,7 @@ function Dashboard() {
     // Each card's shape: an AudioMoth card ("stream:<module>:<serial>") is
     // 4:1 until resized, a camera its measured ratio.
     const shapeOf = (w) => (String(w.target).includes(":") ? 4
+      : isFitStream(moduleList.find((m) => m.id === w.target)) ? 5 / 2
       : ratios[w.id] || Object.values(ratios)[0] || 16 / 9);
     const fit = streams.length
       ? packStreams(leftW - 2, canvasH - 4, streams.map(shapeOf))
@@ -383,7 +388,7 @@ function Dashboard() {
     });
 
     return out;
-  }, [widgets, draft.layout, canvasSize.width, canvasSize.height, autoHeights, ratios]);
+  }, [widgets, draft.layout, canvasSize.width, canvasSize.height, autoHeights, ratios, moduleList]);
 
   // Refs so the debounced auto-save closure always sees current values
   // without re-arming on every render.
@@ -781,6 +786,9 @@ function Dashboard() {
                   ));
                 }
                 const info = streamInfo(m);
+                if (isFitStream(m)) {
+                  return <FitStreamCard key={m.id} module={m} port={info.port} label={info.label} />;
+                }
                 return (
                   <MJPEGStreamCard
                     key={m.id}
@@ -831,13 +839,13 @@ function Dashboard() {
                   maxHeight={t.maxHeight}
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
-                  resize={isStream && !mothSerial ? "aspect" : "both"}
+                  resize={isStream && !mothSerial && !isFitStream(mod) ? "aspect" : "both"}
                   gap={ARRANGE_GAP}
                   onGuides={setGuides}
                   bounds={canvasSize}
                   onChange={(patch) => updateTile(w.id, patch)}
                   onRemove={draft.id ? () => removeWidget(w.id) : undefined}
-                  onAutoHeight={isStream && !mothSerial ? undefined : noteAutoHeight(w.id)}
+                  onAutoHeight={isStream && !mothSerial && !isFitStream(mod) ? undefined : noteAutoHeight(w.id)}
                   onActivate={() => bringToFront(w.id)}
                 >
                   {isStream && mothSerial ? (
@@ -848,6 +856,8 @@ function Dashboard() {
                         {w.target}<br />not connected
                       </div>
                     )
+                  ) : isStream && isFitStream(mod) && info ? (
+                    <FitStreamCard module={mod} port={info.port} label={info.label} />
                   ) : isStream ? (
                     mod && info ? (
                       <MJPEGStreamCard

@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Camera stream picture shows the zoom-in cursor** (click opens fullscreen), like the AudioMoth and TTL cards; was a plain pointer.
 - **Dashboard builder: Arrange mode, stale cards, wall display.**
   - Views are locked until **Arrange** (no grip, resize corner or ✕; title rows don't drag), so a stray drag mid-experiment can't move an auto-saving view. While arranging the grid shows, with **↶ / ↷** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag = one step, history per Arrange session) and **Done**. Reset layout / Shuffle work only while arranging; adding a card starts arranging.
   - Cards whose module isn't on the rig (a re-imaged Pi comes back with a new id) are listed in a floating banner: **Remove them**, or while arranging each card offers **Point at…** another module (or AudioMoth) of its kind, keeping its place and size.

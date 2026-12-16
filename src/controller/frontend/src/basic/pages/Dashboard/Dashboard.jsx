@@ -629,7 +629,9 @@ function Dashboard() {
         target: `${m.id}:${sn}`,
         label: `${m.config?.audiomoth_labels?.[sn] || sn} · ${m.name || m.id} (AudioMoth)` }))
       : [{ target: m.id, label: streamInfo(m).label }]))
-      .filter((o) => !present.has(`stream:${o.target}`));
+      .filter((o) => !present.has(`stream:${o.target}`))
+      // Same kind only: an AudioMoth card to an AudioMoth, a stream to a stream.
+      .filter((o) => o.target.includes(":") === String(w.target).includes(":"));
   };
   const retarget = (w, target) => {
     const id = `${w.type === "sound" ? "sound" : "stream"}:${target}`;

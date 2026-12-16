@@ -1,7 +1,10 @@
 # Module version sync: the controller's build is the fleet's build
 
-Status: built 2026-12-16 (steps 1-4 except `protocol_version`); step 5,
-the rig check on the desk fleet, open.
+Status: built 2026-12-16 (steps 1-4 except `protocol_version`). Step 5 on
+the desk fleet: after the deploy that brought it in and after a
+controller-only deploy (`SYNC_ONLY=1`), all four modules converged by
+themselves, two at a time (~3 min). Open: an update deferred by a
+recording, seen on hardware.
 
 **Built as:** `src/shared/build_id.py` (build = hash of `src/` minus the
 frontend, `scripts/`, `tools/`, `hailo_models/` and the top-level install

@@ -13,6 +13,7 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Dashboards show microphones only as per-AudioMoth cards:** the Default layout, the narrow-screen grid and the add menu no longer offer a whole-module microphone card (saved views that already hold one still show it).
 - **One dashboard card per AudioMoth.** A saved view's add menu lists each
   AudioMoth of every microphone module ("A1 · rack mic (AudioMoth)"), a
   stream widget with target `<module>:<serial>`, placed and sized like a

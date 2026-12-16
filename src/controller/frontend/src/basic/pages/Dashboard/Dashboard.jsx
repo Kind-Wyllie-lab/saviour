@@ -154,7 +154,18 @@ const runsProtocols = (modules) => modules.some((m) => isSoundModule(m) || Strin
 
 // The default widget set for a fresh / unsaved view: every module stream
 // (cameras first), the two status widgets, and a play widget per sound module.
-function defaultWidgets(modules) {
+// A microphone module's AudioMoths, as dashboard cards show them (one card
+// each; the module itself has no card): the ones reporting levels now, else
+// the named ones; sorted by label.
+function mothSerials(m, levels) {
+  const names = m.config?.audiomoth_labels ?? {};
+  const live = Object.values(levels ?? {}).filter((l) => l.module_id === m.id).map((l) => l.serial);
+  const serials = live.length ? live : Object.keys(names);
+  return [...new Set(serials)].sort((a, b) =>
+    String(names[a] || a).localeCompare(String(names[b] || b), undefined, { numeric: true }));
+}
+
+function defaultWidgets(modules, levels) {
   const streams = modules
     .filter(isStreamModule)
     .slice()
@@ -163,7 +174,9 @@ function defaultWidgets(modules) {
       const bc = b.type?.includes("camera") ? 0 : 1;
       return ac - bc;
     })
-    .map((m) => ({ id: `stream:${m.id}`, type: "stream", target: m.id }));
+    .flatMap((m) => (m.type === "microphone"
+      ? mothSerials(m, levels).map((sn) => ({ id: `stream:${m.id}:${sn}`, type: "stream", target: `${m.id}:${sn}` }))
+      : [{ id: `stream:${m.id}`, type: "stream", target: m.id }]));
   const sounds = modules.filter(isSoundModule)
     .map((m) => ({ id: `sound:${m.id}`, type: "sound", target: m.id }));
   return [
@@ -294,8 +307,8 @@ function Dashboard() {
   // The widgets actually on the canvas: an explicit list for a saved view,
   // derived live from the modules for the unsaved bootstrap view.
   const widgets = useMemo(
-    () => (draft.id ? draft.widgets : defaultWidgets(moduleList)),
-    [draft.id, draft.widgets, moduleList]
+    () => (draft.id ? draft.widgets : defaultWidgets(moduleList, audioLevels)),
+    [draft.id, draft.widgets, moduleList, audioLevels]
   );
 
   // Effective geometry per widget: an explicitly-placed {x,y,width,height?}
@@ -509,7 +522,7 @@ function Dashboard() {
     const name = window.prompt("New view name", "Overview");
     if (name && name.trim()) {
       pendingCreateRef.current = true;
-      saveView({ name: name.trim(), group: "", widgets: defaultWidgets(moduleList), layout: {} });
+      saveView({ name: name.trim(), group: "", widgets: defaultWidgets(moduleList, audioLevels), layout: {} });
     }
   };
   const saveAsView = () => {
@@ -553,10 +566,10 @@ function Dashboard() {
     if (!present.has("widget:protocol")) out.push({ key: "widget:protocol", label: "Protocol playback" });
     groupModules.filter(isStreamModule).forEach((m) => {
       const id = `stream:${m.id}`;
-      if (!present.has(id)) out.push({ key: id, label: streamInfo(m).label });
-      // A microphone module also offers each AudioMoth as its own card
-      // (target "<module>:<serial>"): the ones it reports levels for, and
-      // the named ones.
+      if (!present.has(id) && m.type !== "microphone") out.push({ key: id, label: streamInfo(m).label });
+      // A microphone module offers each AudioMoth as its own card (target
+      // "<module>:<serial>"), never the module as a whole: the ones it
+      // reports levels for, and the named ones.
       if (m.type === "microphone") {
         const names = m.config?.audiomoth_labels ?? {};
         const serials = new Set(Object.keys(names));
@@ -737,7 +750,12 @@ function Dashboard() {
               className="dashboard-compact-streams"
               style={{ gridTemplateColumns: `repeat(${Math.min(2, Math.max(1, moduleList.filter(isStreamModule).length))}, 1fr)` }}
             >
-              {moduleList.filter(isStreamModule).map((m) => {
+              {moduleList.filter(isStreamModule).flatMap((m) => {
+                if (m.type === "microphone") {
+                  return mothSerials(m, audioLevels).map((sn) => (
+                    <AudioMothStreamCard key={`${m.id}:${sn}`} module={m} serial={sn} />
+                  ));
+                }
                 const info = streamInfo(m);
                 return (
                   <MJPEGStreamCard

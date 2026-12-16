@@ -13,6 +13,13 @@ future condensing pass, the same way this batch was moved.
 
 ## 2026-12-16
 
+- **Microphone module sets up the sync buzzer's hardware PWM itself.** With
+  the buzzer saved as a passive piezo, it writes `dtoverlay=pwm-pio,gpio=<pin>`
+  into a managed block in `/boot/firmware/config.txt` (removed again for an
+  active buzzer or no pin; a matching hand-written line is left alone) and
+  reports `sync_pulse_status` (pin, line, PWM ready, reboot needed); the Sync
+  tab shows it with a Reboot button. No manual edit needed for 25 kHz. Shared
+  writer `src/modules/boot_config.py`.
 - **Microphone monitor defaults to the rat call bands:** alarm (18–32 kHz,
   orange) and appetitive (45–96 kHz, blue) coloured and labelled, over an
   18–96 kHz view (was 20–70 kHz, one palette).

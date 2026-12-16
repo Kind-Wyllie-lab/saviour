@@ -453,7 +453,8 @@ class Modules:
     # they're never part of the target. Adding a TTL LED strip showed as
     # FAILED on led_strip_status.strips.* (ttl_2904, 2026-12-07).
     _MODULE_REPORTED_SECTIONS = frozenset(
-        {"led_strip_status", "sound_hardware", "motor_learned_output"})
+        {"led_strip_status", "sound_hardware", "motor_learned_output",
+         "sync_pulse_status"})
 
     def _resolve_sync_status(self, module_id: str, state) -> None:
         """Compare true vs target config and set SYNCED / FAILED. Caller

@@ -78,6 +78,7 @@
         "mic_distance_m": 0.0,
         "_note": "A/V sync test rig on this Pi's GPIO (BCM numbering): a piezo buzzer and/or an LED fired together by the sync_selftest / sync_pulses commands. drive 'dc' = active buzzer (pin high), 'pwm' = passive piezo driven at tone_hz (hardware-timed when the pin has a pwm-pio overlay channel, which allows ultrasonic tones such as 25000; software PWM otherwise, max 10000). mic_distance_m removes the sound's flight time. Pins null = rig not fitted. See docs/AV_SYNC_TEST.md."
     },
+    "sync_pulse_status": {},
     "audiomoth_labels": {},
     "audiomoth_settings": {},
     "_audiomoth_settings_note": "Per-AudioMoth overrides, serial -> {gain: 0-4, input: internal|external}. input picks the microphone (no input = the external one when the unit has one; the module puts units back on it if the firmware switches on plug-in, never mid-recording). An AudioMoth with no entry (or no gain) uses audiomoth.gain, which the UI no longer shows (it's only the starting gain for a never-set AudioMoth). update_gain sets each connected AudioMoth by serial; configure_audiomoth applies overrides after the module-wide config. Sample rate and filter are still module-wide (plans/per-audiomoth-settings.md).",

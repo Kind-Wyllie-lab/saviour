@@ -32,9 +32,10 @@ AUDIOMOTH_CMD = "/usr/local/bin/AudioMoth-USB-Microphone"
 
 # Import SAVIOUR dependencies
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+from modules import boot_config
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
-from modules.sync_pulser import SyncPulser
+from modules.sync_pulser import SyncPulser, find_pio_pwm
 from src.shared import spectrogram_palette as palette
 
 
@@ -890,6 +891,71 @@ class AudiomothModule(Module):
             "pulse_ms": float(get("sync_pulse.pulse_ms", 50)),
             "mic_distance_m": float(get("sync_pulse.mic_distance_m", 0.0)),
         }
+
+    # The buzzer's PIO PWM overlay (25 kHz needs it; software PWM stops at
+    # 10 kHz): written into config.txt by the module itself, like the TTL
+    # module's LED strip lines, and a flag on /run (gone after a reboot)
+    # while a written line hasn't taken effect.
+    BOOT_CONFIG_TXT = boot_config.BOOT_CONFIG_TXT
+    BUZZER_BLOCK = (
+        "# >>> saviour: sync buzzer PWM (written by the microphone module; set the buzzer on its Sync tab)",
+        "# <<< saviour: sync buzzer PWM")
+    BUZZER_REBOOT_FLAG = "/run/saviour/buzzer-reboot-required"
+
+    def _buzzer_pin(self) -> int | None:
+        pin = self.config.get("sync_pulse.buzzer_pin", None)
+        if isinstance(pin, bool):
+            return None
+        try:
+            pin = int(pin)
+        except (TypeError, ValueError):
+            return None
+        return pin if 2 <= pin <= 27 else None
+
+    def _sync_buzzer_boot_config(self) -> dict:
+        """Put `dtoverlay=pwm-pio,gpio=<buzzer_pin>` in config.txt's managed
+        block while the buzzer is driven by PWM (removed otherwise), and
+        report it as the `sync_pulse_status` runtime section for the Sync
+        tab. A matching hand-written line elsewhere is left to do the job.
+        Only as root on a Pi; never fatal."""
+        pin = self._buzzer_pin()
+        drive = self.config.get("sync_pulse.drive", "dc")
+        line = f"dtoverlay=pwm-pio,gpio={pin}" if pin is not None and drive == "pwm" else None
+        pwm_ready = pin is not None and find_pio_pwm(pin) is not None
+        error = None
+        path = self.BOOT_CONFIG_TXT
+        if os.path.exists(path) and os.geteuid() == 0:
+            try:
+                with open(path) as f:
+                    text = f.read()
+                begin, end = self.BUZZER_BLOCK
+                outside = {ln.strip() for ln in boot_config.without_block(text, begin, end)}
+                want = [line] if line and line not in outside else []
+                if boot_config.sync_block(path, begin, end, want):
+                    self.logger.info(f"Sync buzzer: wrote {path} "
+                                     f"({'; '.join(want) or 'removed the PWM line'})"
+                                     f"{'; reboot to apply' if want else ''}")
+                    if want and not pwm_ready:
+                        os.makedirs(os.path.dirname(self.BUZZER_REBOOT_FLAG), exist_ok=True)
+                        with open(self.BUZZER_REBOOT_FLAG, "w") as f:
+                            f.write(line + "\n")
+            except Exception as e:  # noqa: BLE001 -- the buzzer mustn't stop the module
+                error = f"could not update {path}: {e}"
+                self.logger.error(f"Sync buzzer: {error}")
+        status = {
+            "pin": pin,
+            "drive": drive,
+            "boot_line": line,
+            "pwm_ready": pwm_ready,
+            "reboot_required": bool(line) and not pwm_ready
+                and os.path.exists(self.BUZZER_REBOOT_FLAG),
+            "error": error,
+        }
+        try:
+            self.config.set("sync_pulse_status", status, persist=False)
+        except Exception as e:  # noqa: BLE001 -- reporting must not stop the module
+            self.logger.debug(f"Could not store sync_pulse_status: {e}")
+        return status
 
     def _sync_offset_ms(self, serial: str) -> float | None:
         """This AudioMoth's calibrated anchor offset, or None if uncalibrated.
@@ -2182,6 +2248,8 @@ class AudiomothModule(Module):
             # Which AudioMoths have a monitor recorder: reopen them.
             self.stop_streaming()
             self.start_streaming()
+        if any(k.startswith("sync_pulse.") for k in updated_keys):
+            self._sync_buzzer_boot_config()
         # Release the sync rig's GPIO lines when its config changes (rebuilt
         # lazily on the next sync command); not mid-pulse-train.
         if (any(k.startswith("sync_pulse.") for k in updated_keys)
@@ -2222,6 +2290,7 @@ class AudiomothModule(Module):
         try:
             if not super().start():
                 return False
+            self._sync_buzzer_boot_config()
             self._match_sample_rate()  # before streaming opens the devices
             self._apply_inputs()
             self._input_watch_stop.clear()

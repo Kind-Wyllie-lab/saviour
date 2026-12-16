@@ -7,7 +7,7 @@ import { useHashTab } from "../useHashTab";
 import ConfigFields from "../ConfigFields";
 import ExportConfigSection from "../ExportConfigSection";
 import ConfigCardShell from "../ConfigCardShell";
-import { HIDDEN_CONFIG_SECTIONS } from "../configUtils";
+import { HIDDEN_CONFIG_SECTIONS, filterPrivateKeys } from "../configUtils";
 import SyncTab from "./SyncTab";
 import { calibrationStatus } from "./syncCalibration";
 import CallBandsEditor from "/src/basic/components/CallBandsEditor/CallBandsEditor";
@@ -319,6 +319,12 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
   // MJPEG stream, with a Pause/Resume button for this browser's view only.
   // The plot settings (Plot / Range / Layout / colouring) live on the
   // Monitor tab and drive what renders here.
+  // sync_pulse_status is what the module reports, not a setting.
+  const stripReported = (data) => {
+    const { sync_pulse_status: _s, ...config } = filterPrivateKeys(data);
+    return config;
+  };
+
   const sidebar = !monEnabled ? (
     <div className="monitor-stream-paused">
       Live monitor is off on this module (Monitor tab)
@@ -356,6 +362,7 @@ function MicrophoneConfigCard({ id, module, clipboard, onCopy }) {
       saveDisabled={!!freqError || !!timeWindowError || !!dbError}
       tabBadges={tabBadges}
       sidebar={sidebar}
+      saveTransform={stripReported}
     >
       {/* BASIC */}
       {activeTab === "basic" && (

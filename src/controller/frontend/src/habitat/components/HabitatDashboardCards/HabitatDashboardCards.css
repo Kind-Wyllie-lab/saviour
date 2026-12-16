@@ -1,0 +1,22 @@
+.hab-map-card { display: flex; flex-direction: column; height: 100%; padding: 6px 8px 8px; box-sizing: border-box; min-height: 0; }
+.hab-map-card__head { flex: none; }
+.hab-map-card__map { flex: 1; min-height: 0; }
+
+/* The habitat lighting panel is a .card of its own: the tile is its frame. */
+.hab-lighting-card .habitat-lighting.card { border: none; box-shadow: none; margin: 0; }
+
+/* Placement beside the map, over the page's left side. */
+.hab-placement-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(400px, 92vw);
+  z-index: 9000;
+  overflow: auto;
+  background: var(--bg-color, #fff);
+  border-right: 1px solid var(--border-color);
+  box-shadow: 4px 0 24px rgba(0, 0, 0, 0.3);
+  padding: 12px;
+  box-sizing: border-box;
+}

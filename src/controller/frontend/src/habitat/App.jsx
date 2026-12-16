@@ -10,7 +10,7 @@ import PostProcess from "../basic/pages/PostProcess/PostProcess";
 import Recording from '../basic/pages/Recording/Recording';
 import Guide from '../basic/pages/Guide/Guide';
 
-import HabitatDashboard from "./pages/HabitatDashboard/HabitatDashboard";
+import Dashboard from "../basic/pages/Dashboard/Dashboard";
 import Monitor from "./pages/Monitor/Monitor";
 import Gates from "./pages/Gates/Gates";
 import HabitatRecordingControl from "./components/HabitatRecordingControl/HabitatRecordingControl";
@@ -49,7 +49,7 @@ function App() {
         <RigCheckBanner />
         <div className="content-scroll">
           <Routes>
-            <Route path="/" element={<HabitatDashboard />} />
+            <Route path="/" element={<Dashboard />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/monitor" element={<Monitor />} />
             <Route path="/gates" element={<Gates />} />

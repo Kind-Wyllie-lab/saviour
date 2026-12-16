@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import socket from "/src/socket";
+import useSessions from "/src/hooks/useSessions";
 import UpdateProgressModal from "../UpdateProgressModal/UpdateProgressModal";
 import "./ModuleList.css";
 
@@ -22,6 +23,13 @@ const statusOf = (m) => {
 
 function ModuleList({ modules }) {
   const navigate = useNavigate();
+  // A module in a session that failed shows "Session fault" (as the habitat
+  // list did) until that session is cleared.
+  const { sessionList } = useSessions();
+  const faulted = new Set((sessionList ?? []).filter((x) => x.state === "error")
+    .flatMap((x) => x.modules ?? []));
+  const statusFor = (m) => (faulted.has(m.id)
+    ? { raw: "SESSION_FAULT", text: "Session fault", cls: "error" } : statusOf(m));
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
   useEffect(() => {
@@ -150,11 +158,12 @@ function ModuleList({ modules }) {
                 onClick={() => navigate(`/settings#${module.id}`)}
                 onKeyDown={(e) => { if (e.key === "Enter") navigate(`/settings#${module.id}`); }}>
                 <div className="module-list-item-start">
-                  <div className={`status-icon ${statusOf(module).cls}`} />
+                  <div className={`status-icon ${statusFor(module).cls}`} />
                   <span>{module.name || module.id}</span>
                 </div>
-                <span className={`module-status module-status--${statusOf(module).cls}`} title={statusOf(module).raw}>
-                  {statusOf(module).text}
+                <span className={`module-status module-status--${statusFor(module).cls}`}
+                  title={faulted.has(module.id) ? "In a session that failed: see Recording" : statusFor(module).raw}>
+                  {statusFor(module).text}
                 </span>
                 <span className="module-ip" title={module.ip}>{lastOctet(module.ip)}</span>
                 <span className="module-version" title={module.version}>

@@ -49,7 +49,8 @@
 .module-status { font-size: 0.88em; }
 .module-status--recording { color: #43a047; }
 .module-status--waiting { color: var(--warning-color, #e8a020); }
-.module-status--offline, .module-status--error { color: var(--text-muted, #999); }
+.module-status--offline { color: var(--text-muted, #999); }
+.module-status--error { color: var(--error-color, #e74c3c); }
 .error { background-color: #c62828; }
 
 .module-list {
@@ -174,6 +175,7 @@
 .recording { background-color: #2e7d32; animation: pulse-green-dot 2s ease-in-out infinite; }
 .waiting   { background-color: #e8a020; }
 .offline   { background-color: #bbb; }
+.status-icon.error { background-color: var(--error-color, #e74c3c); }
 
 @keyframes pulse-green-dot {
   0%, 100% { box-shadow: 0 0 0 2px rgba(46, 125, 50, 0.25); }

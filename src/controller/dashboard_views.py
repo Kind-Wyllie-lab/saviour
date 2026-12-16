@@ -39,12 +39,21 @@ import os
 import re
 import tempfile
 
-WIDGET_TYPES = frozenset({
-    "stream", "health", "module-list", "sound", "protocol",
-    "session", "sync", "exports",
-})
-# Widget types that name a module (``target``).
-_TARGETED = frozenset({"stream", "sound"})
+# Card types live in src/shared/dashboard_cards.json, shared with the
+# frontend's card registry, so a new card needs no change here.
+_CARDS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "shared", "dashboard_cards.json")
+
+
+def _load_card_types(path=_CARDS_PATH):
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    targeted = frozenset(data["module_cards"])
+    return targeted | frozenset(data["cards"]), targeted
+
+
+WIDGET_TYPES, _TARGETED = _load_card_types()
+# Widget types that name a module (``target``): _TARGETED.
 
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
 _ID_RE = re.compile(r"[a-z0-9-]+")

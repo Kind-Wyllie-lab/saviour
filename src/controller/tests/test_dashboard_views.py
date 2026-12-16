@@ -102,6 +102,28 @@ def test_accepts_the_status_cards():
     assert [w["type"] for w in saved["widgets"]] == ["session", "sync", "exports"]
 
 
+def test_card_types_come_from_the_shared_list():
+    import json
+
+    from src.controller import dashboard_views as dv
+    with open(dv._CARDS_PATH, encoding="utf-8") as f:
+        data = json.load(f)
+    assert dv.WIDGET_TYPES == set(data["cards"]) | set(data["module_cards"])
+    assert {"live-map", "lighting", "health"} <= dv.WIDGET_TYPES
+    assert os.path.basename(dv._CARDS_PATH) == "dashboard_cards.json"
+
+
+def test_accepts_the_habitat_cards():
+    widgets = [{"id": f"widget:{t}", "type": t} for t in ("live-map", "lighting")]
+    saved = _store().save(_view(widgets=widgets))
+    assert [w["type"] for w in saved["widgets"]] == ["live-map", "lighting"]
+
+
+def test_rejects_an_unknown_card_type():
+    with pytest.raises(ViewError):
+        _store().save(_view(widgets=[{"id": "widget:nope", "type": "nope"}]))
+
+
 def test_rejects_stream_widget_without_target():
     with pytest.raises(ViewError):
         _store().save(_view(widgets=[{"id": "stream:x", "type": "stream"}]))

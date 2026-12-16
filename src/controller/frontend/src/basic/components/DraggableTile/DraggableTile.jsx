@@ -7,7 +7,7 @@ const MIN_W = 160;
 // DraggableTile.css); its buttons, links and fields still work as usual.
 const HANDLES = ".mjpeg-stream-header, .am-card__bar, .dcard__head, .hsw-header, .module-list-title";
 const NOT_HANDLES = "button, a, select, input, textarea, label, [role=menu], [role=menuitem]";
-const MIN_H = 120;
+const MIN_H = 48; // a thin AudioMoth strip; taller content scrolls
 
 // A free-positioned dashboard tile. Two resize modes:
 //   "aspect" (default) — height is always width / ratio, so a stream can't

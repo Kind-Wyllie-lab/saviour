@@ -11,13 +11,9 @@ import FitStreamCard from "/src/basic/components/FitStreamCard/FitStreamCard";
 import MJPEGStreamCard from "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard";
 import { GRID } from "/src/basic/components/DraggableTile/snap";
 import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
-import HealthSummaryWidget from "/src/basic/components/HealthSummaryWidget/HealthSummaryWidget";
-import ModuleList from "/src/basic/components/ModuleList/ModuleList";
+import { CARDS, CARD_BY_TYPE, READY_VIEWS } from "/src/basic/dashboard/registry";
+import { isSoundModule } from "/src/basic/dashboard/cards";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
-import SessionTimerCard from "/src/basic/components/DashboardCards/SessionTimerCard";
-import SyncCard from "/src/basic/components/DashboardCards/SyncCard";
-import ExportsCard from "/src/basic/components/DashboardCards/ExportsCard";
-import ProtocolPlaybackWidget from "/src/basic/components/ProtocolPlaybackWidget/ProtocolPlaybackWidget";
 import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
 // MJPEG stream port by module type
@@ -126,6 +122,13 @@ const SYNTHETIC = "__unsaved__";
 // Ready-made view for a module group: "__group__:<group>" (never saved).
 const GROUP_PREFIX = "__group__:";
 const groupOfViewId = (id) => (id?.startsWith(GROUP_PREFIX) ? id.slice(GROUP_PREFIX.length) : "");
+// The variant's ready-made views (registry.js): "__ready__:<key>".
+const READY_PREFIX = "__ready__:";
+const readyOfViewId = (id) => (id?.startsWith(READY_PREFIX)
+  ? READY_VIEWS.find((v) => v.key === id.slice(READY_PREFIX.length)) ?? null : null);
+const READY_DEFAULT = READY_VIEWS.find((v) => v.isDefault);
+// A card from the registry, as a widget.
+const cardWidget = (c) => ({ id: `widget:${c.type}`, type: c.type });
 
 function readLS(key, fallback) {
   try {
@@ -170,9 +173,6 @@ function useElementSize() {
 }
 
 
-const isSoundModule = (m) => String(m?.type ?? "").includes("sound");
-// Rigs that can run a protocol get the protocol playback widget by default.
-const runsProtocols = (modules) => modules.some((m) => isSoundModule(m) || String(m?.type ?? "").includes("ttl"));
 
 // The default widget set for a fresh / unsaved view: every module stream
 // (cameras first), the two status widgets, and a play widget per sound module.
@@ -213,9 +213,7 @@ function defaultWidgets(modules, levels, group = "") {
     .map((m) => ({ id: `sound:${m.id}`, type: "sound", target: m.id }));
   return [
     ...streams,
-    { id: "widget:health", type: "health" },
-    { id: "widget:module-list", type: "module-list" },
-    ...(runsProtocols(modules) ? [{ id: "widget:protocol", type: "protocol" }] : []),
+    ...CARDS.filter((c) => c.inDefault?.({ moduleList: modules })).map(cardWidget),
     ...sounds,
   ];
 }
@@ -287,12 +285,12 @@ function Dashboard() {
   useEffect(() => {
     if (!loaded) return;
     if (activeViewId === SYNTHETIC) return;
-    if (groupOfViewId(activeViewId)) return;
+    if (groupOfViewId(activeViewId) || readyOfViewId(activeViewId)) return;
     if (activeViewId && views.some((v) => v.id === activeViewId)) return;
     const fallback =
       defaultId && views.some((v) => v.id === defaultId)
         ? defaultId
-        : views[0]?.id || SYNTHETIC;
+        : views[0]?.id || (READY_DEFAULT ? READY_PREFIX + READY_DEFAULT.key : SYNTHETIC);
     if (fallback !== activeViewId) {
       setActiveViewId(fallback);
       writeLS(LS_VIEW, fallback);
@@ -314,7 +312,9 @@ function Dashboard() {
       ?? views.find((x) => x.name.toLowerCase() === urlView.toLowerCase());
     const g = !v && groups.find((x) => [x, `group ${x}`, GROUP_PREFIX + x]
       .some((n) => n.toLowerCase() === urlView.toLowerCase()));
-    const id = v ? v.id : g ? GROUP_PREFIX + g : null;
+    const r = !v && !g && READY_VIEWS.find((x) => [x.key, x.name]
+      .some((n) => n.toLowerCase() === urlView.toLowerCase()));
+    const id = v ? v.id : g ? GROUP_PREFIX + g : r ? READY_PREFIX + r.key : null;
     if (id && id !== activeViewId) setActiveViewId(id);
   }, [loaded, urlView, views, groups]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -352,7 +352,10 @@ function Dashboard() {
       // The unsaved "default" view is never persisted — always recompute it
       // fresh (fitted stream grid + right-hand status column) so a refresh
       // lands on the same layout as "Reset layout".
-      setDraft({ id: null, name: "", group: groupOfViewId(activeViewId), widgets: [], layout: {} });
+      setDraft({
+        id: null, name: "", group: groupOfViewId(activeViewId),
+        ready: readyOfViewId(activeViewId)?.key ?? "", widgets: [], layout: {},
+      });
     }
     const t = setTimeout(() => { draftLoadedRef.current = true; }, 0);
     return () => clearTimeout(t);
@@ -385,8 +388,13 @@ function Dashboard() {
   // The widgets actually on the canvas: an explicit list for a saved view,
   // derived live from the modules for the unsaved bootstrap view.
   const widgets = useMemo(
-    () => (draft.id ? draft.widgets : defaultWidgets(moduleList, audioLevels, draft.group)),
-    [draft.id, draft.widgets, draft.group, moduleList, audioLevels]
+    () => {
+      if (draft.id) return draft.widgets;
+      const ready = draft.ready && READY_VIEWS.find((v) => v.key === draft.ready);
+      if (ready) return ready.widgets({ moduleList, audioLevels });
+      return defaultWidgets(moduleList, audioLevels, draft.group);
+    },
+    [draft.id, draft.widgets, draft.group, draft.ready, moduleList, audioLevels]
   );
 
   // Effective geometry per widget: an explicitly-placed {x,y,width,height?}
@@ -399,8 +407,10 @@ function Dashboard() {
     const canvasH = canvasSize.height || 800;
     const out = {};
 
-    const streams = widgets.filter((w) => w.type === "stream");
-    const panels = widgets.filter((w) => w.type !== "stream");
+    // "main" cards (registry place: "main", e.g. a map) pack with the streams.
+    const isMain = (w) => w.type === "stream" || CARD_BY_TYPE[w.type]?.place === "main";
+    const streams = widgets.filter(isMain);
+    const panels = widgets.filter((w) => !isMain(w));
 
     // The status column narrows on a small screen (down to 260 px) so the
     // streams keep most of the width; 360 px from a ~1200 px canvas up.
@@ -412,7 +422,8 @@ function Dashboard() {
     // fallback before the canvas has been measured.
     // Each card's shape: an AudioMoth card ("stream:<module>:<serial>") is
     // 4:1 until resized, a camera its measured ratio.
-    const shapeOf = (w) => (String(w.target).includes(":") ? 4
+    const shapeOf = (w) => (CARD_BY_TYPE[w.type]?.place === "main" ? CARD_BY_TYPE[w.type].shape || 1
+      : String(w.target).includes(":") ? 4
       : isFitStream(moduleList.find((m) => m.id === w.target)) ? 5 / 2
       : ratios[w.id] || Object.values(ratios)[0] || 16 / 9);
     const fit = streams.length
@@ -423,8 +434,13 @@ function Dashboard() {
     );
     const flowRowH =
       Math.round(DEFAULT_TILE_W / (16 / 9)) + TILE_CHROME_PX + ARRANGE_GAP;
+    // A ready-made view may place its cards itself (e.g. by box).
+    const ready = !draft.id && draft.ready && READY_VIEWS.find((v) => v.key === draft.ready);
+    const readyLayout = ready?.layout?.({ moduleList, audioLevels, ratioOf: (id) => ratios[id] },
+      { width: canvasW, height: canvasH }, widgets) ?? {};
     streams.forEach((w, i) => {
       if (draft.layout[w.id]) { out[w.id] = draft.layout[w.id]; return; }
+      if (readyLayout[w.id]) { out[w.id] = readyLayout[w.id]; return; }
       out[w.id] = fit
         ? { x: Math.round(fit.pos[i].x), y: Math.round(fit.pos[i].y), width: fit.w }
         : {
@@ -432,6 +448,9 @@ function Dashboard() {
             y: Math.floor(i / flowPerRow) * flowRowH,
             width: DEFAULT_TILE_W,
           };
+      // A main card fills its slot (its content sizes to the card).
+      const card = CARD_BY_TYPE[w.type];
+      if (card) out[w.id].height = Math.round(out[w.id].width / (card.shape || 1));
     });
 
     // Status widgets: fixed-width right column, stacked by their measured
@@ -439,6 +458,7 @@ function Dashboard() {
     let y = ARRANGE_GAP;
     panels.forEach((w) => {
       if (draft.layout[w.id]) { out[w.id] = draft.layout[w.id]; return; }
+      if (readyLayout[w.id]) { out[w.id] = readyLayout[w.id]; return; }
       const roomBelow = canvasH - y - ARRANGE_GAP - TILE_GRIP_PX;
       const maxHeight = Math.min(PANEL_MAX_H_CAP, Math.max(PANEL_MIN_H, roomBelow));
       out[w.id] = { x: rightX, y, width: panelW, maxHeight }; // content-sized, capped
@@ -446,7 +466,7 @@ function Dashboard() {
     });
 
     return out;
-  }, [widgets, draft.layout, canvasSize.width, canvasSize.height, autoHeights, ratios, moduleList]);
+  }, [widgets, draft.layout, draft.id, draft.ready, canvasSize.width, canvasSize.height, autoHeights, ratios, moduleList, audioLevels]);
 
   // Refs so the debounced auto-save closure always sees current values
   // without re-arming on every render.
@@ -629,12 +649,7 @@ function Dashboard() {
   };
 
   const widgetFor = (key) => {
-    if (key === "widget:health") return { id: key, type: "health" };
-    if (key === "widget:module-list") return { id: key, type: "module-list" };
-    if (key === "widget:protocol") return { id: key, type: "protocol" };
-    if (key === "widget:session") return { id: key, type: "session" };
-    if (key === "widget:sync") return { id: key, type: "sync" };
-    if (key === "widget:exports") return { id: key, type: "exports" };
+    if (key.startsWith("widget:")) return { id: key, type: key.slice("widget:".length) };
     if (key.startsWith("sound:")) return { id: key, type: "sound", target: key.slice("sound:".length) };
     return { id: key, type: "stream", target: key.slice("stream:".length) };
   };
@@ -726,7 +741,8 @@ function Dashboard() {
     }
   };
   const saveAsView = () => {
-    const name = window.prompt("Name this view", draftRef.current.group || "Overview");
+    const name = window.prompt("Name this view", draftRef.current.group
+      || READY_VIEWS.find((v) => v.key === draftRef.current.ready)?.name || "Overview");
     if (name && name.trim()) {
       pendingCreateRef.current = true;
       saveView(viewPayload({ id: undefined, name: name.trim() }));
@@ -761,12 +777,10 @@ function Dashboard() {
   const catalog = useMemo(() => {
     const present = new Set(widgets.map((w) => w.id));
     const out = [];
-    if (!present.has("widget:health")) out.push({ key: "widget:health", label: "Health summary" });
-    if (!present.has("widget:module-list")) out.push({ key: "widget:module-list", label: "Module list" });
-    if (!present.has("widget:protocol")) out.push({ key: "widget:protocol", label: "Protocol playback" });
-    if (!present.has("widget:session")) out.push({ key: "widget:session", label: "Session timer" });
-    if (!present.has("widget:sync")) out.push({ key: "widget:sync", label: "Sync (PTP offsets)" });
-    if (!present.has("widget:exports")) out.push({ key: "widget:exports", label: "Exports" });
+    CARDS.forEach((c) => {
+      const key = `widget:${c.type}`;
+      if (!present.has(key) && (c.offer?.({ moduleList }) ?? true)) out.push({ key, label: c.label });
+    });
     groupModules.filter(isStreamModule).forEach((m) => {
       const id = `stream:${m.id}`;
       if (!present.has(id) && m.type !== "microphone") out.push({ key: id, label: streamInfo(m).label });
@@ -791,11 +805,11 @@ function Dashboard() {
       if (!present.has(id)) out.push({ key: id, label: `Play sound: ${m.name || m.id}` });
     });
     return out;
-  }, [widgets, groupModules, audioLevels]);
+  }, [widgets, groupModules, audioLevels, moduleList]);
 
   const canManage = loggedIn;
   const savingHint = !draft.id
-    ? "Default layout — Save as a view to keep changes"
+    ? `${draft.ready || draft.group ? "Ready-made view" : "Default layout"} — Save as a view to keep changes`
     : !loggedIn
     ? "Log in to save changes"
     : pendingSave
@@ -852,6 +866,7 @@ function Dashboard() {
     u.hash = "";
     if (draft.id) u.searchParams.set("view", draft.id);
     else if (draft.group) u.searchParams.set("view", `group ${draft.group}`);
+    else if (draft.ready) u.searchParams.set("view", draft.ready);
     u.searchParams.set("kiosk", "1");
     u.searchParams.set("fit", "1");
     const done = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
@@ -907,6 +922,11 @@ function Dashboard() {
     );
   };
 
+  // The view's name, for the folded tab and hints.
+  const viewLabel = draft.id ? draft.name
+    : draft.ready ? (READY_VIEWS.find((v) => v.key === draft.ready)?.name ?? "Default layout")
+      : draft.group ? `Group ${draft.group}` : "Default layout";
+
   return (
     <div className={`dashboard${arranging ? " dashboard--arranging" : ""}${kiosk ? " dashboard--kiosk" : ""}`}>
       {kiosk && (
@@ -924,7 +944,7 @@ function Dashboard() {
           aria-expanded="false"
           title="Show the view toolbar: switch, save, rename views, add widgets, shuffle, reset"
         >
-          {draft.id ? draft.name : "Default layout"}
+          {viewLabel}
           {pendingSave && <span className="dashboard-toolbar-tab__saving"> · saving…</span>}
           <span aria-hidden="true"> ▾</span>
         </button>
@@ -936,11 +956,15 @@ function Dashboard() {
             <label htmlFor="view-select">View:</label>
             <select
               id="view-select"
-              value={draft.id || (draft.group ? GROUP_PREFIX + draft.group : SYNTHETIC)}
+              value={draft.id || (draft.ready ? READY_PREFIX + draft.ready
+                : draft.group ? GROUP_PREFIX + draft.group : SYNTHETIC)}
               onChange={(e) => e.target.value && pickView(e.target.value)}
             >
               <optgroup label="Ready-made">
                 <option value={SYNTHETIC}>Default layout</option>
+                {READY_VIEWS.map((v) => (
+                  <option key={v.key} value={READY_PREFIX + v.key}>{v.name}</option>
+                ))}
                 {groups.map((g) => (
                   <option key={g} value={GROUP_PREFIX + g}>Group {g}</option>
                 ))}
@@ -1082,9 +1106,8 @@ function Dashboard() {
             </div>
           )}
           <div className="dashboard-compact-panel">
-            <HealthSummaryWidget />
-            <ModuleList modules={moduleList} />
-            {runsProtocols(moduleList) && <ProtocolPlaybackWidget />}
+            {CARDS.filter((c) => c.inDefault?.({ moduleList })).map((c) =>
+              React.createElement(c.Component, { key: c.type, moduleList, modules: moduleList }))}
             {moduleList.filter(isSoundModule).map((m) => <SoundPlayWidget key={m.id} module={m} />)}
           </div>
         </div>
@@ -1158,18 +1181,14 @@ function Dashboard() {
                     ) : missingCard(w)
                   ) : isSound ? (
                     mod ? <SoundPlayWidget module={mod} /> : missingCard(w)
-                  ) : w.type === "health" ? (
-                    <HealthSummaryWidget />
-                  ) : w.type === "protocol" ? (
-                    <ProtocolPlaybackWidget />
-                  ) : w.type === "session" ? (
-                    <SessionTimerCard />
-                  ) : w.type === "sync" ? (
-                    <SyncCard />
-                  ) : w.type === "exports" ? (
-                    <ExportsCard />
+                  ) : CARD_BY_TYPE[w.type] ? (
+                    React.createElement(CARD_BY_TYPE[w.type].Component,
+                      { moduleList, modules: groupModules })
                   ) : (
-                    <ModuleList modules={groupModules} />
+                    <div className="dashboard-widget-missing">
+                      <span>{w.type}</span>
+                      <span>not a card in this build</span>
+                    </div>
                   )}
                 </DraggableTile>
               );

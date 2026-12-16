@@ -473,6 +473,49 @@ class AudiomothModule(Module):
         labels = self.config.get("audiomoth_labels", {})
         return (labels.get(serial) or serial) if isinstance(labels, dict) else serial
 
+    def _audiomoth_rates(self) -> dict[str, int]:
+        """serial -> sample rate (Hz) from each AudioMoth's USB name
+        ("384kHz AudioMoth USB Microphone")."""
+        rates = {}
+        for mic in getattr(self, "mics", None) or []:
+            if "AudioMoth" not in mic.name.split(" "):
+                continue
+            m = re.match(r"(\d+)kHz", mic.name)
+            if m:
+                rates[re.split(r"-|_", mic.id)[-3]] = int(m.group(1)) * 1000
+        return rates
+
+    def _match_sample_rate(self, settle_s: float = 15.0) -> None:
+        """Set the AudioMoths to audiomoth.sample_rate at start-up when any
+        runs at another rate. A unit keeps the last rate it was set to, so
+        the live monitor would otherwise open it at that rate until the
+        first recording; at 384 kHz only one AudioMoth per Pi 5 USB 2 bus
+        gets bandwidth ("Not enough bandwidth for altsetting 1", rack Pi
+        2026-12-16), and the others stream nothing."""
+        want = int(self.config.get("audiomoth.sample_rate", 192000))
+        self._find_audiomoths()
+        rates = self._audiomoth_rates()
+        wrong = {s: r for s, r in rates.items() if r != want}
+        if not wrong:
+            return
+        self.logger.info(
+            f"AudioMoths not at {want} Hz ({', '.join(f'{s} {r}' for s, r in wrong.items())}); "
+            f"configuring before streaming")
+        n = len(self.audiomoths)
+        self.configure_audiomoth()
+        # The new rate re-enumerates each unit under a new name.
+        end = time.monotonic() + settle_s
+        while True:
+            self._find_audiomoths()
+            rates = self._audiomoth_rates()
+            if len(rates) >= n and all(r == want for r in rates.values()):
+                return
+            if time.monotonic() >= end:
+                self.logger.warning(
+                    f"AudioMoths after configuring: {rates or 'none'} (wanted {want} Hz)")
+                return
+            time.sleep(1)
+
     def _find_audiomoths(self):
         self.audiomoths = {}  # clear stale entries before each scan
         self.mics = soundcard.all_microphones()
@@ -2084,7 +2127,8 @@ class AudiomothModule(Module):
         try:
             if not super().start():
                 return False
-            self._apply_inputs()  # before streaming opens the devices
+            self._match_sample_rate()  # before streaming opens the devices
+            self._apply_inputs()
             self._input_watch_stop.clear()
             threading.Thread(target=self._input_watch, daemon=True,
                              name="audiomoth-inputs").start()

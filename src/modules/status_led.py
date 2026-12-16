@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 
 POLL_S = 0.5
@@ -23,7 +24,8 @@ BLINK_S = 0.5
 # GPIO0/1 are the HAT ID EEPROM lines: never a status light.
 VALID_PINS = range(2, 28)
 
-OFF, ON, BLINK = "off", "on", "blink"
+OFF, ON, BLINK, TEST = "off", "on", "blink", "test"
+TEST_BLINK_S = 0.15
 
 
 def parse_pin(value) -> int | None:
@@ -70,6 +72,8 @@ class StatusLed:
         self._refused: tuple | None = None   # (pin, reason) logged once
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._test_until = 0.0
 
     # -- lifecycle --------------------------------------------------------
     def start(self) -> None:
@@ -84,7 +88,8 @@ class StatusLed:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2)
-        self._release()
+        with self._lock:
+            self._release()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -94,8 +99,47 @@ class StatusLed:
                 self.logger.exception("Status LED update failed")
             self._stop.wait(POLL_S)
 
+    # -- test (config card button) -----------------------------------------
+    def test(self, pin=None, seconds: float = 3.0) -> dict:
+        """Fast blink for `seconds` so the wiring can be checked. `pin`
+        (the card's unsaved choice) defaults to the configured one; a pin
+        other than the running light's is opened just for the test."""
+        seconds = max(0.5, min(float(seconds or 3.0), 10.0))
+        pin = parse_pin(pin) if pin not in (None, "") else self._pin
+        if pin is None:
+            return {"result": "error", "message": "No status LED pin set"}
+        with self._lock:
+            if pin == self._pin and self._led is not None:
+                self._test_until = time.monotonic() + seconds
+                self._apply_locked()
+                threading.Timer(seconds + 0.05, self.update).start()
+                return {"result": "success",
+                        "message": f"Blinking GPIO{pin} for {seconds:g} s"}
+        if pin in pins_in_use(self._get_config):
+            return {"result": "error",
+                    "message": f"GPIO{pin} is used by sync_pulse or ttl"}
+        active_high = not bool(self._get_config("module.status_led_active_low", False))
+        try:
+            led = self._make_led(pin, active_high)
+        except Exception as e:  # noqa: BLE001
+            return {"result": "error", "message": f"GPIO{pin}: {e}"}
+        led.blink(on_time=TEST_BLINK_S, off_time=TEST_BLINK_S)
+
+        def done():
+            try:
+                led.off()
+                led.close()
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Timer(seconds, done).start()
+        return {"result": "success", "message": f"Blinking GPIO{pin} for {seconds:g} s"}
+
     # -- one poll ---------------------------------------------------------
     def update(self) -> None:
+        with self._lock:
+            self._update_locked()
+
+    def _update_locked(self) -> None:
         pin = parse_pin(self._get_config("module.status_led_pin", None))
         active_high = not bool(
             self._get_config("module.status_led_active_low", False))
@@ -104,15 +148,20 @@ class StatusLed:
             self._pin, self._active_high = pin, active_high
             if pin is not None:
                 self._open(pin, active_high)
+        self._apply_locked()
+
+    def _apply_locked(self) -> None:
         if self._led is None:
             return
-        state = self._get_state()
+        state = TEST if time.monotonic() < self._test_until else self._get_state()
         if state == self._shown:
             return
         if state == ON:
             self._led.on()
         elif state == BLINK:
             self._led.blink(on_time=BLINK_S, off_time=BLINK_S)
+        elif state == TEST:
+            self._led.blink(on_time=TEST_BLINK_S, off_time=TEST_BLINK_S)
         else:
             self._led.off()
         self._shown = state

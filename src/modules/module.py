@@ -1235,6 +1235,16 @@ class Module(ABC):
         return True
 
 
+    @command()
+    def test_status_led(self, pin=None, seconds=3):
+        """Config card's Test button: fast-blink the status LED (the card's
+        chosen pin, saved or not). Refused while recording, when the light
+        is showing that."""
+        if getattr(self.recording, "is_recording", False):
+            return {"result": "error",
+                    "message": "Recording: the LED is showing that now"}
+        return self.status_led.test(pin, seconds)
+
     def _status_led_state(self) -> str:
         if getattr(self.recording, "is_recording", False):
             return ON

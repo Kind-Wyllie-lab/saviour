@@ -2,6 +2,9 @@
 // on while recording, slow blink on a hardware fault. Shared by every
 // module config card, next to Name / Group.
 
+import { useState } from "react";
+import socket from "/src/socket";
+
 // BCM GPIO -> physical header pin (Pi 40-pin header). GPIO0/1 are the HAT
 // ID EEPROM lines and are never offered.
 const HEADER_PIN = {
@@ -15,17 +18,34 @@ export function statusLedPinValue(v) {
   return v == null || v === "" || !Number.isInteger(n) || !HEADER_PIN[n] ? "" : String(n);
 }
 
-export default function StatusLedField({ value, onChange }) {
+export default function StatusLedField({ value, onChange, moduleId }) {
+  const [testing, setTesting] = useState(false);
+  const pin = statusLedPinValue(value);
+  const test = () => {
+    socket.emit("send_command", {
+      module_id: moduleId, type: "test_status_led",
+      params: { pin: Number(pin), seconds: 3 },
+    });
+    setTesting(true);
+    setTimeout(() => setTesting(false), 3000);
+  };
   return (
     <div className="form-field"
-         title="LED on while recording, blinking on a hardware fault. Wire GPIO → 330 Ω → LED → GND.">
+         title="LED on while recording, blinking on a hardware fault. Wire GPIO → 330 Ω → LED → GND. Test blinks it fast for 3 s (not while recording).">
       <label>Status LED:</label>
-      <select value={statusLedPinValue(value)} onChange={e => onChange(e.target.value)}>
-        <option value="">None</option>
-        {Object.entries(HEADER_PIN).map(([gpio, pin]) => (
-          <option key={gpio} value={gpio}>GPIO{gpio} (pin {pin})</option>
-        ))}
-      </select>
+      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+        <select value={pin} onChange={e => onChange(e.target.value)}>
+          <option value="">None</option>
+          {Object.entries(HEADER_PIN).map(([gpio, hp]) => (
+            <option key={gpio} value={gpio}>GPIO{gpio} (pin {hp})</option>
+          ))}
+        </select>
+        {moduleId && (
+          <button type="button" disabled={!pin || testing} onClick={test}>
+            {testing ? "Blinking…" : "Test"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

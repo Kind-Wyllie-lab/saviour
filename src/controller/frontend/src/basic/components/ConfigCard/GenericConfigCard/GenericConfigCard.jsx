@@ -104,7 +104,7 @@ function GenericConfigCard({ id, module, clipboard, onCopy }) {
               value={formData?.module?.group ?? ""}
               onChange={e => handleChange(["module", "group"], e)} />
           </div>
-          <StatusLedField value={formData?.module?.status_led_pin}
+          <StatusLedField value={formData?.module?.status_led_pin} moduleId={module.id}
             onChange={v => handleChange(["module", "status_led_pin"], { target: { type: "text", value: v } })} />
           <div className="config-section-divider" />
           <div className="form-field">

@@ -285,7 +285,7 @@ function DmxLightingConfigCard({ id, module, clipboard, onCopy }) {
               <input type="text" value={formData?.module?.group ?? ""}
                 onChange={(e) => setFormData((p) => setIn(p, ["module", "group"], e.target.value))} />
             </div>
-            <StatusLedField value={formData?.module?.status_led_pin}
+            <StatusLedField value={formData?.module?.status_led_pin} moduleId={module.id}
               onChange={v => setFormData((p) => setIn(p, ["module", "status_led_pin"], v))} />
             <p className="dmx-muted">This module never changes the lights because a session started; it joins sessions only to log a lighting CSV. Its settings stay editable while it records.</p>
           </>

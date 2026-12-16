@@ -11,6 +11,17 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-16
+
+- **Microphone module sets the AudioMoths' sample rate at start-up**, not
+  only at the first recording, when any unit runs at another rate (read
+  from its USB name). Units left at 384 kHz made the live monitor show 2 of
+  4 on the rack Pi: at 384 kHz only one AudioMoth per Pi 5 USB 2 bus gets
+  bandwidth (`docs/HARDWARE_NOTES.md`).
+- **Status LED Test button** on every module config card (beside the pin
+  choice): `test_status_led` blinks the chosen pin fast for 3 s, saved or
+  not; refused while recording or on a pin sync_pulse/ttl uses.
+
 ## 2026-12-15
 
 - **Flash AudioMoth firmware from the module Pi** (`tools/audiomoth_flash.py`):

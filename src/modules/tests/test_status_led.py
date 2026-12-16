@@ -118,3 +118,29 @@ def test_start_stop_turns_the_light_off():
     led.stop()
     assert made[0].calls[0] == "on" and made[0].calls[-1] == "off"
     assert made[0].closed
+
+
+def test_test_blinks_the_running_light_then_restores_state():
+    led, made, box = _led({"module.status_led_pin": 21}, state=OFF)
+    led.update()
+    r = led.test(seconds=0.5)
+    assert r["result"] == "success"
+    assert made[0].calls[-1] == "blink"
+    __import__("time").sleep(0.7)
+    led.update()
+    assert made[0].calls[-1] == "off"
+
+
+def test_test_on_an_unsaved_pin_opens_it_only_for_the_test():
+    led, made, _ = _led({})
+    r = led.test(pin="22", seconds=0.5)
+    assert r["result"] == "success" and made[0].pin == 22
+    __import__("time").sleep(0.7)
+    assert made[0].closed
+
+
+def test_test_refuses_without_a_pin_or_on_a_used_pin():
+    led, made, _ = _led({"sync_pulse.buzzer_pin": 17})
+    assert led.test()["result"] == "error"
+    assert led.test(pin=17)["result"] == "error"
+    assert made == []

@@ -856,3 +856,57 @@ def test_new_unit_on_the_bus_gets_its_external_mic(tmp_path):
     fake.calls.clear()
     m._check_audiomoths()                      # same units: no query at all
     assert fake.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Sample rate set at start-up (rack Pi 2026-12-16: units left at 384 kHz,
+# only one per USB 2 bus got bandwidth for the live monitor)
+# --------------------------------------------------------------------------- #
+
+class _Mic:
+    def __init__(self, serial, khz):
+        self.name = f"{khz}kHz AudioMoth USB Microphone"
+        self.id = f"alsa_input.usb-openacousticdevices.info_{khz}kHz_AudioMoth_USB_Microphone_{serial}-02.analog-stereo"
+
+
+def _rate_module(tmp_path, sequence):
+    """`sequence`: the mic lists successive scans return."""
+    m, _ = _make(tmp_path)
+    m.config.get.side_effect = lambda k, d=None: 192000 if k == "audiomoth.sample_rate" else d
+    scans = iter(sequence)
+    last = {"mics": []}
+
+    def find():
+        try:
+            last["mics"] = next(scans)
+        except StopIteration:
+            pass
+        m.mics = last["mics"]
+        m.audiomoths = {mm.re.split(r"-|_", x.id)[-3]: x.id for x in m.mics}
+    m._find_audiomoths = find
+    m.configure_audiomoth = MagicMock()
+    return m
+
+
+def test_rate_parsed_from_the_usb_name(tmp_path):
+    m = _rate_module(tmp_path, [[_Mic("AAAA", 384), _Mic("BBBB", 192)]])
+    m._find_audiomoths()
+    assert m._audiomoth_rates() == {"AAAA": 384000, "BBBB": 192000}
+
+
+def test_units_at_another_rate_are_configured_before_streaming(tmp_path):
+    m = _rate_module(tmp_path, [
+        [_Mic("AAAA", 384), _Mic("BBBB", 384)],
+        [_Mic("AAAA", 192)],                         # re-enumerating
+        [_Mic("AAAA", 192), _Mic("BBBB", 192)],
+    ])
+    with patch.object(mm.time, "sleep"):
+        m._match_sample_rate()
+    m.configure_audiomoth.assert_called_once()
+    assert m._audiomoth_rates() == {"AAAA": 192000, "BBBB": 192000}
+
+
+def test_units_already_at_the_rate_are_left_alone(tmp_path):
+    m = _rate_module(tmp_path, [[_Mic("AAAA", 192), _Mic("BBBB", 192)]])
+    m._match_sample_rate()
+    m.configure_audiomoth.assert_not_called()

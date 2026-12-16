@@ -34,6 +34,19 @@ USB Microphone firmware shows as the configuration device `10c4:0002`
 `/dev/hidraw*` is root-only unless `saviour-config`'s udev rules (2026-12-15)
 are in place.
 
+### USB bandwidth: AudioMoths per Pi 5 USB 2 bus (2026-12-16)
+
+A Pi 5 has two USB 2 buses (`usb 1-*`, `usb 3-*`), two ports each. An
+AudioMoth is a full-speed device; at **384 kHz** the first unit on a bus
+takes the bandwidth and the second gets `Not enough bandwidth for
+altsetting 1` in the kernel log and streams nothing (rack Pi, 4 units: the
+live monitor drew 2 of 4, one per bus). Units keep the last rate they were
+set to, and the module used to open the monitor at that rate until the first
+recording reconfigured them; it now sets `audiomoth.sample_rate` at start-up
+when any unit differs. **Four units per Pi means 192 kHz or below**;
+384 kHz allows one per bus (two per Pi). Not yet confirmed: four at 192 kHz
+streaming together for an hour.
+
 ### 19-inch microphone rack unit (2026-12-15)
 
 Four microphone module Pis in one 1U rack unit, 16 front-panel 3.5 mm line

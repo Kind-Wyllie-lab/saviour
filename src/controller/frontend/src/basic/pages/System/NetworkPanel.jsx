@@ -335,11 +335,9 @@ function HostsTable({ data, onReleased }) {
             <tr>
               <th>Device</th>
               <th>Kind</th>
-              <th>IP</th>
-              <th>MAC</th>
+              <th>Address</th>
               <th>DHCP lease</th>
-              <th title="Last reply; median and loss over the last 5 min">Ping</th>
-              <th>Last hour</th>
+              <th title="Last reply; median and loss over the last 5 min; the last hour below">Ping</th>
               <th title="Modules only: eth0 link speed and errors in the last hour">Link</th>
               <th title="Modules only: gap between heartbeats over the last 15 min">Heartbeat</th>
               <th aria-label="Actions" />
@@ -347,7 +345,7 @@ function HostsTable({ data, onReleased }) {
           </thead>
           <tbody>
             {shown.length === 0 && (
-              <tr><td colSpan={10} className="system-table__empty">No hosts match</td></tr>
+              <tr><td colSpan={8} className="system-table__empty">No hosts match</td></tr>
             )}
             {shown.map(({ h, notes }) => {
               const { name, sub } = hostName(h);
@@ -371,9 +369,9 @@ function HostsTable({ data, onReleased }) {
                     )}
                   </td>
                   <td><StatusChip cls={kind.cls} label={kind.label} /></td>
-                  <td className="net-mono">{h.ip}</td>
                   <td>
-                    <span className="net-mono">{h.mac ?? "–"}</span>
+                    <span className="net-mono">{h.ip}</span>
+                    <span className="device-id net-mono">{h.mac ?? "no MAC"}</span>
                     {(h.vendor || h.randomised) && (
                       <span className="device-id">{h.vendor ?? "randomised (phone/laptop)"}</span>
                     )}
@@ -389,8 +387,8 @@ function HostsTable({ data, onReleased }) {
                             med {fmtMs(p.median_ms)}{p.loss_pct ? ` · ${p.loss_pct}% loss` : ""}
                           </div>
                         </>}
+                    <RttSpark history={p?.history} />
                   </td>
-                  <td><RttSpark history={p?.history} /></td>
                   <td>
                     {!m ? <span className="cell--muted">–</span>
                       : !link ? <span className="cell--muted" title="Module software predates link reporting">not reported</span>

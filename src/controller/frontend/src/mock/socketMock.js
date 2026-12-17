@@ -97,6 +97,11 @@ function clone(v) {
     : JSON.parse(JSON.stringify(v));
 }
 
+const MOCK_SHARE = {
+  share_ip: "10.0.0.1", share_path: "controller_share",
+  share_username: "saviour", share_password: "********",
+};
+
 class MockSocket {
   constructor() {
     this._handlers = new Map();       // event -> Set<fn>
@@ -527,6 +532,73 @@ const ROUTER = {
   ...ephysRoutes,
   ...makeTTLLineRoutes(() => state.modules),
   // bootstrap reads
+  // The share preset (Settings → Export) and where exports really go
+  // (session detail); same shape on the controller, password masked here.
+  get_controller_samba_info() { this._fire("controller_samba_info_response", { ...MOCK_SHARE }); },
+  get_export_destination() { this._fire("export_destination_response", { ...MOCK_SHARE }); },
+  // session_events.log: a few lines made up from the session's own record.
+  get_session_log({ session_name } = {}) {
+    const s = state.sessions?.[session_name];
+    if (!s) { this._fire("session_log_response", { session_name: session_name ?? "", lines: [] }); return; }
+    const at = (t) => new Date(t ?? Date.now()).toISOString().replace("T", " ").slice(0, 19);
+    const mods = Array.isArray(s.modules) && s.modules.length ? s.modules : Object.keys(state.modules);
+    const lines = [
+      `${at(s.start_time)} SESSION created ${session_name}`,
+      `${at(s.start_time)} START recording on ${mods.length} module(s): ${mods.join(", ")}`,
+    ];
+    if (s.end_time) {
+      lines.push(`${at(s.end_time)} STOP recording`);
+      for (const m of mods) lines.push(`${at(s.end_time)} EXPORT ${m} done`);
+    }
+    if (s.error_message) lines.push(`${at(s.end_time ?? s.start_time)} FAULT ${s.error_message}`);
+    this._fire("session_log_response", { session_name, lines, total: lines.length, truncated: false });
+  },
+  // One config section onto every module of a type (null = all), as the
+  // controller's apply_section_to_type does; the Loom stage pushes these.
+  apply_section_to_type({ module_type, section, data } = {}) {
+    if (!section || !data) return;
+    for (const m of Object.values(state.modules)) {
+      if (module_type && !(m.type ?? "").includes(module_type)) continue;
+      m.config = { ...(m.config ?? {}), [section]: { ...(m.config?.[section] ?? {}), ...data } };
+    }
+    this._fire("modules_update", clone(state.modules));
+  },
+  // acoustic_startle's sound picker (the module's own sound folder).
+  list_sound_files() {
+    this._fire("list_sound_files", { sound_files: ["white_noise_50ms.wav", "tone_8khz_20ms.wav"],
+      selected_file: "white_noise_50ms.wav" });
+  },
+  // One module's config: the controller answers by pushing the module list
+  // with that module's config on it, which is where the mock keeps it.
+  get_module_config() { this._fire("modules_update", clone(state.modules)); },
+  // Uploaded/built sounds (src/controller/sound_library.py): none in the mock.
+  get_sound_library() { this._fire("sound_library", { items: [] }); },
+  // New-session pre-flight: rough per-type rates, against the mock share.
+  estimate_data_rate({ target } = {}) {
+    const RATE = { microphone: 46, sound: 0.1, ttl: 0.1, rfid: 0.1 }; // MB/min; cameras 60
+    const mods = Object.entries(state.modules)
+      .filter(([, m]) => m.status !== "OFFLINE")
+      .filter(([id, m]) => !target || target === "all" || id === target || m.type === target);
+    const total = mods.reduce((a, [, m]) => a + (RATE[m.type] ?? (m.type?.includes("camera") ? 60 : 1)), 0);
+    const free = (state.storageOverview?.nas?.free_gb ?? 2000) * 1e9;
+    this._fire("data_rate_estimate", {
+      total_mb_per_min: Math.round(total), total_gb_per_hour: +(total * 60 / 1024).toFixed(1),
+      share_runway_hours: total ? +(free / 1e6 / total / 60).toFixed(1) : null,
+      min_local_buffer_min: null, min_local_buffer_module: null,
+    });
+  },
+  estimate_habitat_volume({ plans = [], expected_minutes = 0 } = {}) {
+    const rows = plans.map((p, i) => {
+      const duty = p.strategy === "windows" ? 0.25 : p.strategy === "continuous" ? 1 : 0.1;
+      const n = p.modules?.length || 1;
+      return { plan_id: p.plan_id ?? i, label: p.label ?? `Plan ${i + 1}`, duty_fraction: duty,
+        projected_bytes: Math.round(duty * n * expected_minutes * 60e6) };
+    });
+    const total = rows.reduce((a, r) => a + r.projected_bytes, 0);
+    const free = (state.storageOverview?.nas?.free_gb ?? 2000) * 1e9;
+    this._fire("habitat_volume_estimate", { success: true, plans: rows,
+      projected_bytes_total: total, share_free_bytes: free, fits: total <= free });
+  },
   get_system_state() { this._fire("system_state", clone(state.systemState)); },
   get_modules() { this._fire("modules_update", clone(state.modules)); },
   // Dashboard saved views (backend: src/controller/dashboard_views.py), kept

@@ -68,6 +68,11 @@ function makeModules() {
       group: "cameras",
       version: "v0.6.1-mock",
       config_sync_status: "SYNCED",
+      config: {
+        module: { name: "Home", group: "cameras" },
+        camera: { width: 1280, height: 720, fps: 30, manual_exposure: false, gain: 1.0,
+                  sync_mode: "server" },
+      },
     },
     "camera-module-c3d4": {
       id: "camera-module-c3d4",
@@ -81,6 +86,11 @@ function makeModules() {
       group: "cameras",
       version: "v0.6.1-mock",
       config_sync_status: "SYNCED",
+      config: {
+        module: { name: "Arena", group: "cameras" },
+        camera: { width: 1920, height: 1080, fps: 30, manual_exposure: true, exposure_time: 8000,
+                  gain: 2.0, sync_mode: "none" },
+      },
     },
     "microphone-module-e5f6": {
       id: "microphone-module-e5f6",

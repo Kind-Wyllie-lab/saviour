@@ -161,7 +161,7 @@ function SessionList({ sessionList, modules = [], onNewSession, selectedSessionN
     const onKey = (e) => { if (e.key === "Escape") exitSelect(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectMode]);
 
   const deleteSelected = () => {
     socket.emit("delete_sessions", { names: selectedNames, delete_files: true });

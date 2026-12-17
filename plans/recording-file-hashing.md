@@ -3,7 +3,13 @@
 - **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
   (`src/modules/file_hashes.py`, `tools/verify_session.py`); checked on the
   desk fleet the same day; Phase 2 built 2026-12-14, clean session on the
-  desk fleet 2026-12-15; fault path on hardware open
+  desk fleet 2026-12-15; fault path (file changed on the module after
+  staging) checked on the desk fleet 2026-12-16, session
+  `hashfault-ttl_888a-163518Z`: quarantined on the module, not exported,
+  `export_integrity_fault` on the session (error message, `FAULT` line); the
+  alert itself unseen (no Teams/ntfy configured on the desk controller).
+  Open: a read-back mismatch on hardware, export time with read-back on a
+  long camera segment, `ptp4l` during a read-back
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content

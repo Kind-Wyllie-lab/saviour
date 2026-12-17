@@ -32,6 +32,7 @@ def test_clutter_caches_and_frontend_dont_change_the_build(tmp_path):
     (r / "src" / "saviour.egg-info").mkdir()
     (r / "src" / "saviour.egg-info" / "PKG-INFO").write_text("x")
     (r / b.BUILD_FILE).write_text("{}")
+    (r / "src" / "__version__.py").write_text('__version__ = "v9.9-1-gabc"\n')
     assert b.compute(str(r)) == first
 
 

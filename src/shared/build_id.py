@@ -26,6 +26,9 @@ BUILD_FILES = ("pyproject.toml", "setup.sh", "mend.sh", "install.sh",
                "uninstall.sh")
 _SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules", "dist", ".git", "env"}
 _SKIP_REL = ("src/controller/frontend",)
+# Rewritten by the pre-commit hook on every commit (git describe), so a
+# docs-only commit would otherwise put every module through an update.
+_SKIP_FILES = {"src/__version__.py"}
 
 
 def _files(root: str):
@@ -45,8 +48,11 @@ def _files(root: str):
                 if f.endswith((".pyc", ".pyo")):
                     continue
                 p = os.path.join(dirpath, f)
+                rel = f"{rel_dir}/{f}"
+                if rel in _SKIP_FILES:
+                    continue
                 if os.path.isfile(p) and not os.path.islink(p):
-                    yield f"{rel_dir}/{f}"
+                    yield rel
 
 
 def compute(root: str) -> str:

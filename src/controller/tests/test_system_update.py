@@ -417,3 +417,14 @@ class TestVersionFromFilename:
         assert v("saviour-main.zip") is None
         assert v("backup.zip") is None
         assert v("") is None
+
+
+def test_revert_restart_runs_outside_the_service():
+    # saviour-config --regenerate-service stops saviour.service; run from
+    # inside it, it killed its caller before the restart (2026-12-18).
+    with patch.object(su.subprocess, "Popen") as popen:
+        su.regenerate_service_and_restart()
+    argv = popen.call_args.args[0]
+    assert argv[:3] == ["sudo", "systemd-run", f"--unit={su.REVERT_RESTART_UNIT}"]
+    script = argv[-1]
+    assert script.index("--regenerate-service") < script.index("systemctl restart saviour")

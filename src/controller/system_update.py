@@ -393,6 +393,25 @@ def find_npm() -> tuple[str | None, dict]:
     return npm, env
 
 
+REVERT_RESTART_UNIT = "saviour-revert-restart"
+
+
+def regenerate_service_and_restart() -> None:
+    """Rewrite saviour.service (`saviour-config --regenerate-service`) and
+    restart it, from a transient systemd unit of its own. The regenerate
+    stops saviour.service first (configure_service), so run from inside the
+    service it killed its caller before anything could start it again (the
+    controller stayed down after a Revert, found 2026-12-18); the transient
+    unit outlives the stop. Whichever saviour-config is on disk runs (after
+    a Revert, the restored version's), so this can't rely on it not
+    stopping the service."""
+    subprocess.Popen([
+        "sudo", "systemd-run", f"--unit={REVERT_RESTART_UNIT}", "--collect",
+        "--quiet", "/bin/sh", "-c",
+        "saviour-config --regenerate-service; systemctl restart saviour.service",
+    ])
+
+
 def build_and_restart(src_root: str = SRC_ROOT, rebuild_frontend: bool = True,
                       emit=None) -> None:
     """`pip install --no-index` + (optional) `npm install && npm run build` +

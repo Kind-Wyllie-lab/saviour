@@ -3739,11 +3739,6 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     cmd += [f"{src}/", f"{_SRC_ROOT}/"]
                     subprocess.run(cmd, check=True, capture_output=True,
                                    text=True, timeout=600)
-                    # A bad update may have left saviour.service pointing at
-                    # paths the reverted code doesn't use — put it back.
-                    subprocess.run(
-                        ["sudo", "saviour-config", "--regenerate-service"],
-                        capture_output=True, text=True, check=False, timeout=60)
                     # The staged package is the version being left behind.
                     # Drop its record so the restarted controller stages the
                     # reverted code and module version sync takes the modules
@@ -3757,7 +3752,14 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     self.logger.error(f"Controller revert failed: {e}")
                     self.socketio.emit("deploy_update_error", {"error": str(e)})
                     return
-                _controller_build_and_restart(rebuild_frontend=False)
+                # A bad update may have left saviour.service pointing at
+                # paths the reverted code doesn't use: put it back, then
+                # restart, from outside this service (the regenerate stops
+                # it, which used to leave the controller down).
+                self.logger.info("Controller reverted: regenerating "
+                                 "saviour.service and restarting")
+                time.sleep(1)
+                su.regenerate_service_and_restart()
 
             threading.Thread(target=_do_revert, daemon=True,
                              name="saviour-revert-controller").start()

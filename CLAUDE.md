@@ -223,7 +223,7 @@ The main way to test against real hardware. The desk fleet's controller is `10.0
 
 ## Project status & threat model
 
-Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run unattended on a closed lab LAN without silent data loss or easy compromise"**, not "hardened for internet exposure". v1.0 deliberately excludes the big structural refactors (`web.py` blueprint split, Samba→rsync, module god-object composition refactor). Exit checklist: `plans/v1.0-roadmap.md` (test D, a 72 h fault-injection soak on the desk fleet, is the release gate).
+Currently **v0.13** (latest tag, 2026-12-18), targeting **v1.0 = "safe to run unattended on a closed lab LAN without silent data loss or easy compromise"**, not "hardened for internet exposure". v1.0 deliberately excludes the big structural refactors (`web.py` blueprint split, Samba→rsync, module god-object composition refactor). Exit checklist: `plans/v1.0-roadmap.md` (test D, a 72 h fault-injection soak on the desk fleet, is the release gate).
 
 **Threat model (settled 2026-08-25):** **LAN access is the trust boundary**: anyone who can reach the network is treated as authorized, the same as SSH/physical console access. The web UI's guest/admin split stops an operator *accidentally* breaking a running experiment or leaking data, **not** a malicious LAN-resident actor. So `update_saviour` package-signature verification and the ZMQ identity-hijack path are **deliberately deferred**. A credential committed to git history is compromised regardless; those are fixed separately. The tailnet is only the owner's machines; controller services bind eth0 only (`interface.listen_on`), wlan0 is default-deny (`docs/NETWORK_FIREWALL.md`). Reach the web UI over Tailscale with `tailscale serve --bg http://10.0.0.1:5000`.
 
@@ -233,9 +233,7 @@ Currently **v0.12** (latest tag, 2026-12-14), targeting **v1.0 = "safe to run un
 
 ## Open work (index; detail in `plans/backlog.md` unless a plan is named)
 
-**v0.12** tagged 2026-12-14 (dual camera, screenshot harness + UI fixes, TTL + sound rig test, correctness fixes); leftovers carried to v0.13 (UI walk-through leftovers, sound re-arm check, recording file hashing phases 1-2, dual-client framesync p95 ~69 µs) → closing note in `plans/v0.12-targets.md`.
-
-**v0.13 scope** (agreed 2026-12-14; rig updates added 2026-12-16): recording file hashing phases 1-2, module version sync, one-button rig updates from GitHub Pages through the browser's internet (built 2026-12-16, first live with the v0.13 release: `plans/rig-updates.md`), v0.12 leftovers (sound re-arm check and UI walk-through items done 2026-12-17; dual-client framesync p95 moved to v0.14, no dual Pi on the desk rig); event triggers moved to v0.14 → `plans/v0.13-targets.md`.
+**v0.13** tagged 2026-12-18 (recording file hashing phases 1-2, module version sync, one-button rig updates from GitHub Pages, v0.12 leftovers, dashboard builder work); dual-client framesync p95 and the first button-update test (v0.13.1) carried to v0.14 → closing note in `plans/v0.13-targets.md`.
 
 **v1.0 / data loss**
 - Recording liveness (roadmap A1) is code-complete; RFID and TTL liveness are not yet checked on hardware.

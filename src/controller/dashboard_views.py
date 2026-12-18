@@ -49,11 +49,13 @@ def _load_card_types(path=_CARDS_PATH):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     targeted = frozenset(data["module_cards"])
-    return targeted | frozenset(data["cards"]), targeted
+    grouping = frozenset(k for k in data.get("group_cards", {}) if not k.startswith("_"))
+    return targeted | grouping | frozenset(data["cards"]), targeted, grouping
 
 
-WIDGET_TYPES, _TARGETED = _load_card_types()
-# Widget types that name a module (``target``): _TARGETED.
+WIDGET_TYPES, _TARGETED, _GROUPING = _load_card_types()
+# Widget types that name a module (``target``): _TARGETED. Widget types that
+# hold module cards (``members``, optional ``cols`` / ``title``): _GROUPING.
 
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
 _ID_RE = re.compile(r"[a-z0-9-]+")
@@ -66,6 +68,9 @@ _MAX_WIDGETS = 64
 # can never influence a filename or JSON structure downstream.
 _WIDGET_ID_RE = re.compile(r"[A-Za-z0-9_:-]{1,80}")
 _COORD_MAX = 20000  # px; a generous bound so a corrupt value can't blow up layout
+_MAX_GROUP_MEMBERS = 32
+_MAX_GROUP_COLS = 8
+_TARGET_MAX_LEN = 120
 
 
 class ViewError(ValueError):
@@ -255,8 +260,42 @@ class DashboardViewStore:
                 if not target:
                     raise ViewError(f"A {wtype} widget needs a target module id")
                 widget["target"] = target
+            if wtype in _GROUPING:
+                widget.update(DashboardViewStore._clean_group(item))
             widgets.append(widget)
         return widgets
+
+    @staticmethod
+    def _clean_group(item: dict) -> dict:
+        """A group card's own fields: its members (module cards), the column
+        count (0 = automatic) and an optional title."""
+        members_raw = item.get("members")
+        if not isinstance(members_raw, list) or not members_raw:
+            raise ViewError("A group needs at least one member")
+        if len(members_raw) > _MAX_GROUP_MEMBERS:
+            raise ViewError(f"Too many cards in a group (max {_MAX_GROUP_MEMBERS})")
+        members: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        for m in members_raw:
+            if not isinstance(m, dict):
+                raise ViewError("Each group member must be an object")
+            mtype = str(m.get("type", "")).strip()
+            target = str(m.get("target", "")).strip()
+            if mtype not in _TARGETED or not target or len(target) > _TARGET_MAX_LEN:
+                raise ViewError("A group member needs a module card type and target")
+            if (mtype, target) in seen:
+                continue
+            seen.add((mtype, target))
+            members.append({"type": mtype, "target": target})
+        try:
+            cols = int(item.get("cols") or 0)
+        except (TypeError, ValueError):
+            cols = 0
+        out = {"members": members, "cols": max(0, min(_MAX_GROUP_COLS, cols))}
+        title = str(item.get("title", "") or "").strip()
+        if title:
+            out["title"] = title[:_MAX_NAME_LEN]
+        return out
 
     @staticmethod
     def _clean_layout(layout_raw: object) -> dict:

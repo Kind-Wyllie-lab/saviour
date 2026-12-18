@@ -311,6 +311,8 @@
   inset: 0;
   transform-origin: 0 0;
 }
+/* Room above the top row for the cards' grip tabs while arranging. */
+.dashboard-arrange-canvas--arranging .dashboard-fit { top: 20px; }
 
 /* Arrange / Undo / Redo / Done, beside "+ Add card" in the hanging tabs. */
 .dashboard-tab-btn {

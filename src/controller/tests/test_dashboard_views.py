@@ -108,7 +108,9 @@ def test_card_types_come_from_the_shared_list():
     from src.controller import dashboard_views as dv
     with open(dv._CARDS_PATH, encoding="utf-8") as f:
         data = json.load(f)
-    assert dv.WIDGET_TYPES == set(data["cards"]) | set(data["module_cards"])
+    groups = {k for k in data["group_cards"] if not k.startswith("_")}
+    assert dv.WIDGET_TYPES == set(data["cards"]) | set(data["module_cards"]) | groups
+    assert "stream-group" in dv.WIDGET_TYPES
     assert {"live-map", "lighting", "health"} <= dv.WIDGET_TYPES
     assert os.path.basename(dv._CARDS_PATH) == "dashboard_cards.json"
 
@@ -221,3 +223,35 @@ def test_sound_and_protocol_widgets_saved():
 def test_rejects_sound_widget_without_target():
     with pytest.raises(ViewError):
         _store().save(_view(widgets=[{"id": "sound:x", "type": "sound"}]))
+
+
+def _group(**over):
+    g = {"id": "group:mics", "type": "stream-group",
+         "members": [{"type": "stream", "target": "mic_1:AM01"},
+                     {"type": "stream", "target": "mic_1:AM02"}]}
+    g.update(over)
+    return g
+
+
+def test_stream_group_round_trips_members_cols_title():
+    saved = _store().save(_view(widgets=[_group(cols=2, title=" Mics ")]))
+    w = saved["widgets"][0]
+    assert w["members"] == [{"type": "stream", "target": "mic_1:AM01"},
+                            {"type": "stream", "target": "mic_1:AM02"}]
+    assert w["cols"] == 2 and w["title"] == "Mics"
+
+
+def test_stream_group_cols_clamped_and_duplicates_dropped():
+    m = {"type": "stream", "target": "cam_1"}
+    saved = _store().save(_view(widgets=[_group(members=[m, dict(m)], cols=99)]))
+    w = saved["widgets"][0]
+    assert w["members"] == [m] and w["cols"] == 8 and "title" not in w
+
+
+@pytest.mark.parametrize("members", [
+    [], None, [{"type": "health", "target": "x"}], [{"type": "stream"}], ["cam_1"],
+    [{"type": "stream", "target": f"c{i}"} for i in range(33)],
+])
+def test_stream_group_rejects_bad_members(members):
+    with pytest.raises(ViewError):
+        _store().save(_view(widgets=[_group(members=members)]))

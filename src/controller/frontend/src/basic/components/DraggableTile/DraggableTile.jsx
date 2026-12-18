@@ -27,7 +27,7 @@ const MIN_H = 48; // a thin AudioMoth strip; taller content scrolls
 export default function DraggableTile({
   x, y, width, height, maxHeight, ratio = 16 / 9, resize = "aspect", zIndex,
   bounds, onChange, onRemove, onAutoHeight, onActivate, children, tileId,
-  gap = 12, onGuides, locked = false,
+  gap = 12, onGuides, locked = false, selected = false, onSelectToggle,
 }) {
   const rootRef = useRef(null);
   const onGuidesRef = useRef(onGuides);
@@ -141,11 +141,24 @@ export default function DraggableTile({
   return (
     <div
       ref={rootRef}
-      className={`dash-tile${locked ? " dash-tile--locked" : ""}`}
+      className={`dash-tile${locked ? " dash-tile--locked" : ""}${selected ? " dash-tile--selected" : ""}`}
       data-tile-id={tileId}
       style={{ left: x, top: y, width, zIndex }}
       // Capture so it still fires when the grip/resize handlers stopPropagation.
-      onPointerDownCapture={() => onActivate?.()}
+      // Shift-click picks the card (for grouping) instead of moving it or
+      // reaching its content.
+      onPointerDownCapture={(e) => {
+        if (e.shiftKey && onSelectToggle && !locked) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelectToggle();
+          return;
+        }
+        onActivate?.();
+      }}
+      onClickCapture={(e) => {
+        if (e.shiftKey && onSelectToggle && !locked) { e.preventDefault(); e.stopPropagation(); }
+      }}
       onPointerDown={(e) => {
         if (locked) return;
         const t = e.target;

@@ -5,7 +5,8 @@
   border: 1px solid var(--border-color, #444);
   border-radius: 8px;
   background: var(--card-bg-color, #1e1e1e);
-  overflow: hidden;
+  /* Visible: the grip tab hangs above the top edge. The body clips. */
+  overflow: visible;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   touch-action: none;
 }
@@ -62,6 +63,8 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border-radius: 7px;
 }
 
 /* "both"-resize tiles (health summary, module list, …): a fixed-height box
@@ -113,6 +116,7 @@
   position: absolute;
   right: 0;
   bottom: 0;
+  border-bottom-right-radius: 7px;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
@@ -142,20 +146,22 @@ body.dash-tile-dragging * {
    which have no hover). */
 .dash-tile__grip {
   position: absolute;
-  top: 0;
+  top: -18px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 8;
   height: 18px;
   min-width: 72px;
   padding: 0 14px;
-  border-radius: 0 0 9px 9px;
+  /* A folder tab on the card's top edge, outside the card, so it covers
+     nothing on it (labels, meters, buttons stay where they are). */
+  border-radius: 9px 9px 0 0;
   /* The one drag handle, the same place on every card: it has to stand out
      on a dark camera frame as well as on a plain card. */
   background: var(--accent-color, #4a8cff);
   color: #fff;
   font-size: 11px;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.45);
 }
 .dash-tile__grip:hover { filter: brightness(1.15); }
 .dash-tile__grip,
@@ -257,8 +263,12 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 .dash-tile:hover .dash-tile__body .mjpeg-rec-dot,
 .dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot { top: 32px; }
 
-/* While arranging, controls overlaid on the picture start below the grip
-   tab so it never covers a button. */
-.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header { padding-top: 20px; }
-.dash-tile:not(.dash-tile--locked) .am-card__bar { top: 22px; }
-.dash-tile:not(.dash-tile--locked):hover .dash-tile__body .mjpeg-rec-dot { top: 50px; }
+/* The card under the pointer comes to the front while arranging, so its
+   tab isn't hidden under the card above. */
+.dash-tile:not(.dash-tile--locked):hover { z-index: 9000 !important; }
+
+/* Picked for grouping (shift-click while arranging). */
+.dash-tile--selected {
+  outline: 3px solid var(--accent-color, #4a8cff);
+  outline-offset: 2px;
+}

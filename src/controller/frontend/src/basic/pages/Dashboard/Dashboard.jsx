@@ -14,6 +14,8 @@ import DraggableTile from "/src/basic/components/DraggableTile/DraggableTile";
 import { CARDS, CARD_BY_TYPE, READY_VIEWS } from "/src/basic/dashboard/registry";
 import { isSoundModule } from "/src/basic/dashboard/cards";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
+import StreamGroupCard from "/src/basic/components/StreamGroupCard/StreamGroupCard";
+import { groupColumns } from "/src/basic/components/StreamGroupCard/groupLayout";
 import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
 // MJPEG stream port by module type
@@ -182,6 +184,33 @@ function useElementSize() {
 // Modules whose monitor is drawn at the card's size (any card shape).
 const isFitStream = (m) => m?.type === "ttl";
 
+// A stream group card (src/shared/dashboard_cards.json group_cards): several
+// stream/sound cards shown together and moved as one.
+const GROUP_TYPE = "stream-group";
+const memberId = (m) => `${m.type === "sound" ? "sound" : "stream"}:${m.target}`;
+// Every card id on the view, a group's members included (so the catalog and
+// "Point at…" don't offer a card that's already inside a group).
+const presentIds = (widgets) => new Set(widgets.flatMap((w) =>
+  w.type === GROUP_TYPE ? (w.members ?? []).map(memberId) : [w.id]));
+const isMothTarget = (t) => String(t).includes(":");
+// Width / height of a group, roughly: its member shape across its columns.
+// A group's height at a width, roughly (header, rows of members, gaps).
+const groupHeight = (w, width) => {
+  const n = Math.max(1, w.members?.length ?? 1);
+  const cols = groupColumns(w);
+  const rows = Math.ceil(n / cols);
+  const each = (w.members ?? []).every((m) => isMothTarget(m.target)) ? 4 : 16 / 9;
+  const cellW = (width - (cols - 1) * 3) / cols;
+  return 26 + rows * Math.round(cellW / each) + (rows - 1) * 3;
+};
+const groupShape = (w) => {
+  const n = Math.max(1, w.members?.length ?? 1);
+  const cols = groupColumns(w);
+  const rows = Math.ceil(n / cols);
+  const each = (w.members ?? []).every((m) => isMothTarget(m.target)) ? 4 : 16 / 9;
+  return (cols * each) / rows;
+};
+
 function mothSerials(m, levels) {
   const names = m.config?.audiomoth_labels ?? {};
   const live = Object.values(levels ?? {}).filter((l) => l.module_id === m.id).map((l) => l.serial);
@@ -259,6 +288,9 @@ function Dashboard() {
   // Arrange mode: views are locked (no drag, resize, ✕) until "Arrange",
   // so a stray drag mid-experiment can't move a saved, auto-saving view.
   const [arranging, setArranging] = useState(false);
+  // Cards picked (shift-click while arranging) for "Group".
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { if (!arranging) setSelected(new Set()); }, [arranging]);
 
   const [activeViewId, setActiveViewId] = useState(() => readLS(LS_VIEW, ""));
   // The view toolbar stays tucked behind a tab at the top of the canvas until
@@ -408,7 +440,8 @@ function Dashboard() {
     const out = {};
 
     // "main" cards (registry place: "main", e.g. a map) pack with the streams.
-    const isMain = (w) => w.type === "stream" || CARD_BY_TYPE[w.type]?.place === "main";
+    const isMain = (w) => w.type === "stream" || w.type === GROUP_TYPE
+      || CARD_BY_TYPE[w.type]?.place === "main";
     const streams = widgets.filter(isMain);
     const panels = widgets.filter((w) => !isMain(w));
 
@@ -422,7 +455,8 @@ function Dashboard() {
     // fallback before the canvas has been measured.
     // Each card's shape: an AudioMoth card ("stream:<module>:<serial>") is
     // 4:1 until resized, a camera its measured ratio.
-    const shapeOf = (w) => (CARD_BY_TYPE[w.type]?.place === "main" ? CARD_BY_TYPE[w.type].shape || 1
+    const shapeOf = (w) => (w.type === GROUP_TYPE ? groupShape(w)
+      : CARD_BY_TYPE[w.type]?.place === "main" ? CARD_BY_TYPE[w.type].shape || 1
       : String(w.target).includes(":") ? 4
       : isFitStream(moduleList.find((m) => m.id === w.target)) ? 5 / 2
       : ratios[w.id] || Object.values(ratios)[0] || 16 / 9);
@@ -556,9 +590,12 @@ function Dashboard() {
     });
     return out;
   };
-  const cleanWidgets = () =>
-    widgetsRef.current.map(({ id, type, target }) =>
-      type === "stream" || type === "sound" ? { id, type, target } : { id, type });
+  const cleanWidget = ({ id, type, target, members, cols, title }) =>
+    type === "stream" || type === "sound" ? { id, type, target }
+      : type === GROUP_TYPE ? { id, type, members: members.map(({ type: t, target: g }) => ({ type: t, target: g })),
+        cols: cols || 0, ...(title ? { title } : {}) }
+        : { id, type };
+  const cleanWidgets = () => widgetsRef.current.map(cleanWidget);
   const viewPayload = (over = {}) => {
     const d = draftRef.current;
     return {
@@ -618,7 +655,7 @@ function Dashboard() {
   // What a missing card can be pointed at instead: modules (and AudioMoths)
   // of its kind not already on the view.
   const retargetOptions = (w) => {
-    const present = new Set(widgets.map((x) => x.id));
+    const present = presentIds(widgets);
     if (w.type === "sound") {
       return moduleList.filter(isSoundModule)
         .filter((m) => !present.has(`sound:${m.id}`))
@@ -649,6 +686,120 @@ function Dashboard() {
       return { ...d, widgets: d.widgets.map((x) => (x.id === w.id ? { ...x, id, target } : x)), layout };
     });
   };
+
+  // ── stream groups ──────────────────────────────────────────────────
+  // A grouping edit on the unsaved Default layout saves it as a view first
+  // (as adding a card does).
+  const editView = (mutate) => {
+    if (draftRef.current.id) { setDraft((d) => mutate(d)); return; }
+    const name = window.prompt("Grouping saves this layout as a view. Name it:", "Overview");
+    if (!name || !name.trim()) return;
+    const next = mutate({ ...draftRef.current, widgets: cleanWidgets(), layout: materialisedLayout() });
+    pendingCreateRef.current = true;
+    const layout = {};
+    for (const [k, g] of Object.entries(next.layout)) {
+      layout[k] = { ...g };
+      delete layout[k].maxHeight; // this screen's cap only (see materialisedLayout)
+    }
+    saveView(viewPayload({ id: undefined, name: name.trim(), widgets: next.widgets.map(cleanWidget), layout }));
+  };
+  const geomOf = (d, id) => d.layout[id] || effLayoutRef.current[id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
+  const isGroupable = (w) => w && (w.type === "stream" || w.type === "sound");
+  const toggleSelected = (id) => setSelected((cur) => {
+    const next = new Set(cur);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  // Group cards already on the view: the group takes their place (the box
+  // around them, top-left first), its columns from the cards in the top row.
+  const groupCards = (ids, extraMembers = [], fallbackSlot = null) => editView((d) => {
+    const picked = d.widgets.filter((w) => ids.includes(w.id) && isGroupable(w));
+    const geoms = picked.map((w) => ({ w, g: geomOf(d, w.id) }))
+      .sort((a, b) => (a.g.y - b.g.y) || (a.g.x - b.g.x));
+    const members = [...geoms.map(({ w }) => ({ type: w.type, target: w.target })), ...extraMembers];
+    if (members.length < 2) return d;
+    let slot = fallbackSlot ?? { x: 24, y: 24, width: DEFAULT_TILE_W };
+    let cols = 0;
+    if (geoms.length) {
+      const x0 = Math.min(...geoms.map(({ g }) => g.x));
+      const y0 = Math.min(...geoms.map(({ g }) => g.y));
+      const x1 = Math.max(...geoms.map(({ g }) => g.x + (g.width || DEFAULT_TILE_W)));
+      slot = { x: x0, y: y0, width: Math.max(DEFAULT_TILE_W, x1 - x0) };
+      const topRow = geoms.filter(({ g }) => Math.abs(g.y - y0) < GRID).length;
+      cols = Math.min(members.length, Math.max(1, topRow));
+    }
+    const allMoths = members.every((m) => isMothTarget(m.target));
+    if (allMoths && cols === 1) cols = 0; // the automatic choice is one column
+    const id = `group:${Date.now().toString(36)}`;
+    const gone = new Set(picked.map((w) => w.id));
+    const layout = Object.fromEntries(Object.entries(d.layout).filter(([k]) => !gone.has(k)));
+    layout[id] = slot;
+    // The group can come out taller than the cards it replaces: move the
+    // cards it would cover down by the overlap, keeping their arrangement.
+    const group = { members, cols };
+    const bottom = slot.y + groupHeight(group, slot.width) + ARRANGE_GAP;
+    const across = (g) => g.x < slot.x + slot.width && slot.x < g.x + (g.width || DEFAULT_TILE_W);
+    const below = d.widgets.filter((w) => !gone.has(w.id))
+      .map((w) => ({ w, g: geomOf(d, w.id) }))
+      .filter(({ g }) => g.y >= slot.y && across(g));
+    const top = below.length ? Math.min(...below.map(({ g }) => g.y)) : Infinity;
+    if (top < bottom) {
+      const shift = bottom - top;
+      below.forEach(({ w, g }) => { layout[w.id] = { ...g, y: g.y + shift }; });
+    }
+    const at = d.widgets.findIndex((w) => gone.has(w.id));
+    const widgets = d.widgets.filter((w) => !gone.has(w.id));
+    widgets.splice(at < 0 ? widgets.length : Math.min(at, widgets.length), 0,
+      { id, type: GROUP_TYPE, members, cols });
+    return { ...d, widgets, layout };
+  });
+  const groupSelected = () => { groupCards([...selected]); setSelected(new Set()); };
+  // Every AudioMoth: the ones on the view (kept where they are) plus any the
+  // rig has that the view doesn't show yet.
+  const allMothTargets = () => moduleList.filter((m) => m.type === "microphone")
+    .flatMap((m) => mothSerials(m, audioLevels).map((sn) => `${m.id}:${sn}`));
+  const mothCardsOnView = widgets.filter((w) => w.type === "stream" && isMothTarget(w.target));
+  const groupAllMoths = () => {
+    const present = presentIds(widgets);
+    const extra = allMothTargets().filter((t) => !present.has(`stream:${t}`))
+      .map((t) => ({ type: "stream", target: t }));
+    groupCards(mothCardsOnView.map((w) => w.id), extra, slotFor({ type: "stream" }, widgets.length));
+    setSelected(new Set());
+  };
+  const canGroupAllMoths = mothCardsOnView.length
+    + allMothTargets().filter((t) => !presentIds(widgets).has(`stream:${t}`)).length >= 2;
+  const updateGroup = (id, patch) => editView((d) => ({
+    ...d,
+    widgets: d.widgets.map((w) => {
+      if (w.id !== id) return w;
+      const next = { ...w, ...patch };
+      if (!next.title) delete next.title;
+      return next;
+    }),
+  }));
+  // Ungroup: the members come back as their own cards, laid out on the
+  // group's grid where the group was.
+  const ungroup = (id) => editView((d) => {
+    const g = d.widgets.find((w) => w.id === id);
+    if (!g) return d;
+    const box = geomOf(d, id);
+    const cols = groupColumns(g);
+    const cellW = Math.max(160, Math.floor((box.width - (cols - 1) * ARRANGE_GAP) / cols));
+    const layout = { ...d.layout };
+    delete layout[id];
+    const present = presentIds(d.widgets.filter((w) => w.id !== id));
+    const back = g.members.map((m) => ({ id: memberId(m), type: m.type, target: m.target }))
+      .filter((w) => !present.has(w.id));
+    back.forEach((w, i) => {
+      const shape = isMothTarget(w.target) ? 4 : (ratios[w.id] || 16 / 9);
+      const rowH = Math.round(cellW / shape) + ARRANGE_GAP;
+      layout[w.id] = { x: box.x + (i % cols) * (cellW + ARRANGE_GAP), y: box.y + Math.floor(i / cols) * rowH, width: cellW };
+    });
+    const at = d.widgets.findIndex((w) => w.id === id);
+    const widgets = [...d.widgets];
+    widgets.splice(at, 1, ...back);
+    return { ...d, widgets, layout };
+  });
 
   const widgetFor = (key) => {
     if (key.startsWith("widget:")) return { id: key, type: key.slice("widget:".length) };
@@ -777,7 +928,7 @@ function Dashboard() {
 
   // Widgets that could still be added to the current saved view.
   const catalog = useMemo(() => {
-    const present = new Set(widgets.map((w) => w.id));
+    const present = presentIds(widgets);
     const out = [];
     CARDS.forEach((c) => {
       const key = `widget:${c.type}`;
@@ -847,6 +998,16 @@ function Dashboard() {
         disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
       <button type="button" className="dashboard-tab-btn" onClick={() => stepHistory(false)}
         disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+      <button type="button" className="dashboard-tab-btn" onClick={groupSelected}
+        disabled={selected.size < 2}
+        title={selected.size < 2 ? "Shift-click two or more stream cards, then group them into one card"
+          : `Put the ${selected.size} selected cards in one card, moved together`}>
+        {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
+      </button>
+      {canGroupAllMoths && (
+        <button type="button" className="dashboard-tab-btn" onClick={groupAllMoths}
+          title="One card with every AudioMoth spectrogram, stacked">Group AudioMoths</button>
+      )}
       <button type="button" className="dashboard-tab-btn dashboard-tab-btn--on"
         onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
         title="Lock the cards in place">Done</button>
@@ -920,6 +1081,50 @@ function Dashboard() {
             {opts.map((o) => <option key={o.target} value={o.target}>{o.label}</option>)}
           </select>
         )}
+      </div>
+    );
+  };
+
+  // One card's content: a stream (camera, AudioMoth, TTL monitor), a sound
+  // player or a registry card. `inGroup`: drawn inside a stream group, where
+  // a missing module is only named (no "Point at…").
+  const renderCard = (w, inGroup = false) => {
+    const isStream = w.type === "stream";
+    const isSound = w.type === "sound";
+    const [targetId, mothSerial] = isStream || isSound ? String(w.target).split(":") : [];
+    const mod = isStream || isSound ? moduleList.find((m) => m.id === targetId) : null;
+    const info = isStream && mod ? streamInfo(mod) : null;
+    const missing = (x) => (inGroup ? (
+      <div className="dashboard-widget-missing"><span>{x.target}</span><span>not on the rig</span></div>
+    ) : missingCard(x));
+    if (isStream && mothSerial) {
+      return mod ? <AudioMothStreamCard module={mod} serial={mothSerial} /> : missing(w);
+    }
+    if (isStream && isFitStream(mod) && info) {
+      return <FitStreamCard module={mod} port={info.port} label={info.label} />;
+    }
+    if (isStream) {
+      return mod && info ? (
+        <MJPEGStreamCard
+          ip={mod.ip}
+          port={info.port}
+          label={info.label}
+          isRecording={mod.status === "RECORDING"}
+          onAspectRatio={inGroup ? undefined : noteRatio(w.id)}
+          syncStatus={mod.config_sync_status}
+          settingsId={mod.id}
+          module={mod}
+        />
+      ) : missing(w);
+    }
+    if (isSound) return mod ? <SoundPlayWidget module={mod} /> : missing(w);
+    if (CARD_BY_TYPE[w.type]) {
+      return React.createElement(CARD_BY_TYPE[w.type].Component, { moduleList, modules: groupModules });
+    }
+    return (
+      <div className="dashboard-widget-missing">
+        <span>{w.type}</span>
+        <span>not a card in this build</span>
       </div>
     );
   };
@@ -1135,12 +1340,11 @@ function Dashboard() {
               style={fitScale !== 1 ? { transform: `scale(${fitScale})` } : undefined}>
             {widgets.map((w) => {
               const t = effectiveLayout[w.id] || { x: 0, y: 0, width: DEFAULT_TILE_W };
+              const isGroup = w.type === GROUP_TYPE;
               const isStream = w.type === "stream";
-              const isSound = w.type === "sound";
               // An AudioMoth card's target is "<module>:<serial>".
-              const [targetId, mothSerial] = isStream || isSound ? String(w.target).split(":") : [];
-              const mod = isStream || isSound ? moduleList.find((m) => m.id === targetId) : null;
-              const info = isStream && mod ? streamInfo(mod) : null;
+              const [targetId, mothSerial] = isStream ? String(w.target).split(":") : [];
+              const mod = isStream ? moduleList.find((m) => m.id === targetId) : null;
               return (
                 <DraggableTile
                   key={w.id}
@@ -1153,6 +1357,8 @@ function Dashboard() {
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
                   resize={isStream && !mothSerial && !isFitStream(mod) ? "aspect" : "both"}
+                  selected={selected.has(w.id)}
+                  onSelectToggle={arranging && isGroupable(w) ? () => toggleSelected(w.id) : undefined}
                   gap={ARRANGE_GAP}
                   onGuides={setGuides}
                   bounds={canvasSize}
@@ -1162,36 +1368,12 @@ function Dashboard() {
                   onAutoHeight={isStream && !mothSerial && !isFitStream(mod) ? undefined : noteAutoHeight(w.id)}
                   onActivate={() => bringToFront(w.id)}
                 >
-                  {isStream && mothSerial ? (
-                    mod ? (
-                      <AudioMothStreamCard module={mod} serial={mothSerial} />
-                    ) : missingCard(w)
-                  ) : isStream && isFitStream(mod) && info ? (
-                    <FitStreamCard module={mod} port={info.port} label={info.label} />
-                  ) : isStream ? (
-                    mod && info ? (
-                      <MJPEGStreamCard
-                        ip={mod.ip}
-                        port={info.port}
-                        label={info.label}
-                        isRecording={mod.status === "RECORDING"}
-                        onAspectRatio={noteRatio(w.id)}
-                        syncStatus={mod.config_sync_status}
-                        settingsId={mod.id}
-                        module={mod}
-                      />
-                    ) : missingCard(w)
-                  ) : isSound ? (
-                    mod ? <SoundPlayWidget module={mod} /> : missingCard(w)
-                  ) : CARD_BY_TYPE[w.type] ? (
-                    React.createElement(CARD_BY_TYPE[w.type].Component,
-                      { moduleList, modules: groupModules })
-                  ) : (
-                    <div className="dashboard-widget-missing">
-                      <span>{w.type}</span>
-                      <span>not a card in this build</span>
-                    </div>
-                  )}
+                  {isGroup ? (
+                    <StreamGroupCard widget={w} arranging={arranging}
+                      renderMember={(m) => renderCard({ id: memberId(m), type: m.type, target: m.target }, true)}
+                      onChange={(patch) => updateGroup(w.id, patch)}
+                      onUngroup={() => ungroup(w.id)} />
+                  ) : renderCard(w)}
                 </DraggableTile>
               );
             })}

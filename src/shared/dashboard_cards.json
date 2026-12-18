@@ -1,6 +1,10 @@
 {
   "_doc": "Dashboard card types a saved view may hold. Read by the controller (dashboard_views.py validates views against it) and the frontend (src/basic/dashboard/registry.js warns about a registered card missing here). A new card: add its type here, then register its component (basic/dashboard/cards.jsx, or <variant>/dashboardCards.jsx). module_cards name a module in `target`.",
   "module_cards": ["stream", "sound"],
+  "group_cards": {
+    "_doc": "Cards that hold other cards: `members` is a list of module cards ({type, target}), shown together and moved as one; `cols` (0 = automatic) and `title` are optional.",
+    "stream-group": "Stream group"
+  },
   "cards": {
     "health": "Health summary",
     "module-list": "Module list",

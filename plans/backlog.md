@@ -55,16 +55,6 @@ Account/settings actions on github.com, recorded here so they aren't lost:
 
 ## Reliability / UX
 
-- **Sound re-arm counts cues it played as missed** (2026-12-17): after a
-  restart the resumed runner's `_protocol.json` reports `missed_cues` = every
-  cue before the resume point (45), though 27 of them played before the
-  restart. Count only cues after the last one the previous run logged (the
-  sound CSV of the earlier segment), or rename it `skipped_before_resume`.
-- **`verify_session.py` can't see a quarantined file** (2026-12-16): a file
-  quarantined on the module never reaches the share or its `SHA256SUMS`, so
-  the share copy verifies clean; only the session's error message names it.
-  Have the module export a `QUARANTINED` list (name, staging hash, reason)
-  next to `SHA256SUMS`, and the verifier report it.
 
 
 - **No SAVIOUR-side visibility into a pyControl session running alongside it, beyond what the REST API already gives pyControl to call in** — two independent increments scoped: (1a) watch the `external_host` Pi's pyControl data directory and export its `.tsv` alongside the SAVIOUR session (cheap, no new dependency, carries pyControl's own recommended start/end-interpolated sync anchors); (1b) a live `v.api_class`-based event bridge onto SAVIOUR's status/SSE pipeline for dashboard visibility (real dependency on pyControl's Python package, explicitly a visibility feature not a precision one). Full design + alternatives considered (Rsync hardware sync, full GUI fusion, reverse embedding) and why each was or wasn't picked: **`plans/pycontrol-live-event-bridge.md`**.

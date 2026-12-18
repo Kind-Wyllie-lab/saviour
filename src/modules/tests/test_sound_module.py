@@ -41,6 +41,7 @@ def _make_sound(**attrs) -> SoundModule:
     m.sound_to_play = None
     m._stream = None
     m._stream_lock = threading.Lock()
+    m._PROGRESS_FILE = "/nonexistent/sound_protocol_progress.json"
     m._protocol_status = {"running": False}
     m._protocol_error = None
     m._test_stop = None
@@ -179,6 +180,7 @@ class TestSessionProtocol:
         m.facade.get_segment_id.return_value = 0
         m.facade.get_utc_time.return_value = "20261124-120000"
         m.facade.get_current_session_name.return_value = "exp1"
+        m._PROGRESS_FILE = str(tmp_path / "progress.json")
         return m
 
     def _detect(self, hw=DAC8X):
@@ -222,6 +224,44 @@ class TestSessionProtocol:
             assert m._start_new_recording() is True
         assert FakeStream.instances[-1].scheduled == []
         assert m._protocol_status["missed"] == 5
+
+    def test_rearm_counts_cues_played_before_the_restart(self, tmp_path):
+        t0 = time.time()
+        m = self._module(tmp_path, t0=t0)
+        with self._detect(), patch(f"{_MOD}.SoundStream", FakeStream):
+            m._start_new_recording()
+        stream = FakeStream.instances[-1]
+        # The first two cues play, then the module restarts.
+        for target, _, _, meta in stream.scheduled[:2]:
+            m._on_sound_fired(meta, target, 0.0)
+        cue_times = sorted(t - t0 for t, *_ in stream.scheduled)
+        m._stop_recording()
+        # Re-armed after the fourth cue's time: two played, one missed.
+        (tmp_path / "rec2").mkdir()
+        m2 = _make_sound(_sounds_dir=m._sounds_dir)
+        m2.recording = m.recording
+        m2.facade.get_filename_prefix.return_value = str(tmp_path / "rec2" / "exp1_sound")
+        m2.facade.get_segment_id.return_value = 1
+        m2.facade.get_utc_time.return_value = "20261124-120100"
+        m2.facade.get_current_session_name.return_value = "exp1"
+        m2._PROGRESS_FILE = m._PROGRESS_FILE
+        with self._detect(), patch(f"{_MOD}.SoundStream", FakeStream), \
+                patch(f"{_MOD}.time.time", return_value=t0 + cue_times[2] + 1.0):
+            assert m2._start_new_recording() is True
+        st = m2._protocol_status
+        assert st["missed"] == 1 and st["played_before_resume"] == 2 and st["resumed"]
+        record = json.load(open(m2.current_sound_event_file[:-4] + "_protocol.json"))
+        assert (record["missed_cues"], record["played_before_resume"],
+                record["skipped_on_resume"]) == (1, 2, 3)
+
+    def test_rearm_ignores_another_sessions_progress(self, tmp_path):
+        m = self._module(tmp_path, t0=time.time() - 300)
+        json.dump({"session": "older", "t0": 1.0, "last_t_s": 1e9},
+                  open(m._PROGRESS_FILE, "w"))
+        with self._detect(), patch(f"{_MOD}.SoundStream", FakeStream):
+            m._start_new_recording()
+        assert m._protocol_status["missed"] == 5
+        assert m._protocol_status["played_before_resume"] == 0
 
     def test_invalid_protocol_refuses_the_recording(self, tmp_path):
         bad = {"version": 1, "steps": [
@@ -294,6 +334,18 @@ class TestProtocolTest:
         assert self._states(m) == ["running", "finished"]
         assert stream.running is False and m._stream is None
         assert m._sound_file_handle is None   # nothing recorded
+
+    def test_a_test_run_leaves_no_progress(self, tmp_path):
+        m = self._module(tmp_path)
+        m._PROGRESS_FILE = str(tmp_path / "progress.json")
+        with patch(f"{_MOD}.sound_hardware.detect", return_value=dict(DAC8X)), \
+                patch(f"{_MOD}.SoundStream", FakeStream):
+            m.test_protocol(self.SHORT, start_at=time.time() + 5)
+            target, _, _, meta = FakeStream.instances[-1].scheduled[0]
+            m._on_sound_fired(meta, target, 0.0)
+            m.stop_protocol_test()
+            self._wait(m)
+        assert not (tmp_path / "progress.json").exists()
 
     def test_stop_ends_it(self, tmp_path):
         m = self._module(tmp_path)

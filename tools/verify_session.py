@@ -4,12 +4,15 @@
 Every module folder on the share (<session>/<date>/<module>/, and
 _recovered/<session>/...) holds a SHA256SUMS written as each file was
 exported. This checks every listed file and also reports data files with no
-entry, which `sha256sum -c` can't tell you. Standard library only, so it
+entry, which `sha256sum -c` can't tell you, and files the module held back
+(QUARANTINED.json: changed on the module after recording, so never
+exported; they fail the check). Standard library only, so it
 runs anywhere a copy of the data ends up (NAS, archive, years later).
 
     python3 tools/verify_session.py /path/to/share/<session> [more ...] [--json]
 
-Exit 0 when every listed file matches and none is missing; 1 otherwise.
+Exit 0 when every listed file matches and none is missing or quarantined;
+1 otherwise.
 Files with no entry are reported but don't fail the check unless --strict
 (sessions exported before hashing shipped have none).
 """
@@ -23,9 +26,10 @@ import os
 import sys
 
 SUMS = "SHA256SUMS"
+QUARANTINED = "QUARANTINED.json"
 # Written by the controller or by export itself, not hashed at the source.
 NOT_DATA_PREFIXES = ("export_manifest_",)
-NOT_DATA = {SUMS, "config.json", "framesync_report.json"}
+NOT_DATA = {SUMS, QUARANTINED, "config.json", "framesync_report.json"}
 
 
 def sha256_file(path: str) -> str:
@@ -49,10 +53,23 @@ def _is_data(name: str) -> bool:
             and not name.startswith("PENDING_") and not name.endswith(".tmp"))
 
 
+def read_quarantined(folder: str) -> dict:
+    try:
+        with open(os.path.join(folder, QUARANTINED)) as f:
+            q = json.load(f)
+        return q if isinstance(q, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
 def check_folder(folder: str) -> dict:
-    with open(os.path.join(folder, SUMS)) as f:
-        listed = parse_sums(f.read())
-    r = {"folder": folder, "ok": [], "mismatch": [], "missing": [], "unlisted": []}
+    try:
+        with open(os.path.join(folder, SUMS)) as f:
+            listed = parse_sums(f.read())
+    except FileNotFoundError:          # every file in it was quarantined
+        listed = {}
+    r = {"folder": folder, "ok": [], "mismatch": [], "missing": [], "unlisted": [],
+         "quarantined": []}
     for name, digest in sorted(listed.items()):
         path = os.path.join(folder, name)
         if not os.path.isfile(path):
@@ -65,6 +82,11 @@ def check_folder(folder: str) -> dict:
         if (os.path.isfile(os.path.join(folder, name)) and _is_data(name)
                 and name not in listed):
             r["unlisted"].append(name)
+    # Held back on the module; a later good export of the same name (listed
+    # and matching) supersedes the entry.
+    for name, info in sorted(read_quarantined(folder).items()):
+        if name not in r["ok"]:
+            r["quarantined"].append({"name": name, **(info if isinstance(info, dict) else {})})
     return r
 
 
@@ -72,7 +94,7 @@ def module_folders(root: str):
     """(folder, has_sums) for every folder holding data files."""
     for dirpath, _dirs, files in os.walk(root):
         data = [f for f in files if _is_data(f)]
-        if SUMS in files:
+        if SUMS in files or QUARANTINED in files:
             yield dirpath, True
         elif data and os.path.relpath(dirpath, root) != ".":
             yield dirpath, False
@@ -101,7 +123,7 @@ def main(argv=None) -> int:
         rep = verify(root)
         reports.append(rep)
         for f in rep["folders"]:
-            bad |= bool(f["mismatch"] or f["missing"])
+            bad |= bool(f["mismatch"] or f["missing"] or f["quarantined"])
             bad |= a.strict and bool(f["unlisted"])
         bad |= a.strict and bool(rep["unhashed_folders"])
         bad |= not rep["folders"] and not rep["unhashed_folders"]
@@ -116,10 +138,15 @@ def main(argv=None) -> int:
                 rel = os.path.relpath(f["folder"], rep["session"])
                 print(f"  {rel}: {len(f['ok'])} ok"
                       + "".join(f", {len(f[k])} {k}" for k in
-                                ("mismatch", "missing", "unlisted") if f[k]))
+                                ("mismatch", "missing", "unlisted", "quarantined")
+                                if f[k]))
                 for k in ("mismatch", "missing", "unlisted"):
                     for name in f[k]:
                         print(f"    {k.upper()}: {name}")
+                for q in f["quarantined"]:
+                    where = f" ({q.get('module', '')}:{q['held_in']})" if q.get("held_in") else ""
+                    print(f"    QUARANTINED: {q['name']}: {q.get('reason', '?')}, "
+                          f"not on the share{where}")
             for folder in rep["unhashed_folders"]:
                 print(f"  {os.path.relpath(folder, rep['session'])}: no {SUMS}")
         print("FAIL" if bad else "OK")

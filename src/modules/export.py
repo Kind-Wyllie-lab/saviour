@@ -27,9 +27,11 @@ import time
 
 from src.modules.config import Config, sanitise_config
 from src.modules.file_hashes import (
+    QUARANTINE_NAME,
     SUMS_NAME,
     HashLedger,
     StagingHasher,
+    add_quarantined,
     append_sums,
 )
 from src.shared import timestamps
@@ -523,7 +525,8 @@ class Export:
                             hash_counts["quarantined"] += 1
                             self._quarantine(temp_source_path, filename, session,
                                              staged=self.hash_ledger.get(filename),
-                                             now=str(e))
+                                             now=str(e),
+                                             share_folder=session_export_path)
                         elif isinstance(e, _ReadbackMismatchError):
                             hash_counts["mismatch"] += 1
                             self._readback_mismatch(filename, session, digest, str(e))
@@ -827,16 +830,28 @@ class Export:
     def quarantine_folder(self) -> str:
         return f'{self.config.get("recording.recording_folder")}/quarantine'
 
-    def _quarantine(self, path: str, filename: str, session, staged, now) -> None:
+    def _quarantine(self, path: str, filename: str, session, staged, now,
+                    share_folder: str | None = None) -> None:
         """Hold back a file that changed since staging: neither copy can be
         trusted to be what was recorded, so it is not exported or deleted.
-        The ledger keeps the staging hash."""
+        The ledger keeps the staging hash; the module's folder on the share
+        lists it in QUARANTINED.json, so checking the share alone sees it."""
         os.makedirs(self.quarantine_folder, exist_ok=True)
         dest = os.path.join(self.quarantine_folder, filename)
         if os.path.exists(dest):
             dest = f"{dest}.{int(time.time())}"
         os.rename(path, dest)
         self.logger.error(f"Quarantined {filename} in {dest}: not exported")
+        if share_folder:
+            try:
+                add_quarantined(share_folder, filename, {
+                    "staged_sha256": staged, "now_sha256": now,
+                    "reason": "source_changed", "held_in": dest,
+                    "module": self.facade.get_module_name(),
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            except Exception as e:                          # noqa: BLE001
+                self.logger.error(
+                    f"Could not list {filename} in {QUARANTINE_NAME}: {e}")
         self._send_integrity_fault(
             filename, session, "source_changed", 1,
             f"{filename} changed on the module's disk after it was recorded "

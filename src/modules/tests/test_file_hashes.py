@@ -2,6 +2,7 @@
 (plans/recording-file-hashing.md, phase 1)."""
 
 import hashlib
+import json
 import os
 import subprocess
 from unittest.mock import MagicMock, patch
@@ -304,14 +305,48 @@ def test_file_changed_after_staging_is_quarantined(tmp_path):
     _stage(exp, tmp_path)
     (tmp_path / "to_export" / FILE).write_bytes(DATA + b"!")   # disk fault
     assert _export(exp, nas) == {"sessA-100744": False}
-    assert os.listdir(nas) == []                              # nothing exported
+    assert os.listdir(nas) == ["QUARANTINED.json"]            # nothing exported
     assert os.listdir(exp.to_export_folder) == []
     assert os.listdir(exp.quarantine_folder) == [FILE]
+    q = json.loads((nas / "QUARANTINED.json").read_text())[FILE]
+    assert q["staged_sha256"] == _digest(DATA) and q["reason"] == "source_changed"
+    assert q["now_sha256"] == _digest(DATA + b"!") and q["module"] == "camera_ab12"
+    assert q["held_in"] == os.path.join(exp.quarantine_folder, FILE)
     assert exp.hash_ledger.get(FILE) == _digest(DATA)         # the staging hash
     f = faults.call_args.args[0]
     assert f["kind"] == "source_changed" and f["filename"] == FILE
     # The next pass has nothing left to retry.
     assert _export(exp, nas) == {"sessA-100744": True}
+
+
+def test_verify_fails_on_a_quarantined_file(tmp_path, capsys):
+    root, mod = _session(tmp_path)
+    from src.modules.file_hashes import add_quarantined
+    add_quarantined(str(mod), "seg2.mp4", {
+        "staged_sha256": "a" * 64, "now_sha256": "b" * 64, "reason": "source_changed",
+        "held_in": "/var/lib/saviour/recordings/quarantine/seg2.mp4",
+        "module": "camera_ab12"})
+    assert _verify(root) == 1
+    out = capsys.readouterr().out
+    assert "2 ok, 1 quarantined" in out
+    assert "QUARANTINED: seg2.mp4: source_changed, not on the share" in out
+    assert "camera_ab12:/var/lib/saviour/recordings/quarantine/seg2.mp4" in out
+
+
+def test_verify_sees_a_folder_where_everything_was_quarantined(tmp_path, capsys):
+    exp, nas = _exp(tmp_path)
+    _stage(exp, tmp_path)
+    (tmp_path / "to_export" / FILE).write_bytes(DATA + b"!")
+    _export(exp, nas)
+    assert _verify(nas) == 1
+    assert f"QUARANTINED: {FILE}" in capsys.readouterr().out
+
+
+def test_verify_drops_a_quarantine_entry_once_a_good_copy_is_listed(tmp_path, capsys):
+    root, mod = _session(tmp_path)
+    from src.modules.file_hashes import add_quarantined
+    add_quarantined(str(mod), FILE, {"reason": "source_changed"})
+    assert _verify(root) == 0
 
 
 def test_readback_throttle_paces_the_read(tmp_path):

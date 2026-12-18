@@ -83,6 +83,10 @@ def _download(url: str, dest: str, digest: str | None) -> None:
 class SoundModule(Module):
     # A re-armed module skips protocol sounds more than this far in the past.
     _PROTOCOL_RESUME_GRACE_S = 0.5
+    # The last protocol cue played in this session (session name + t0), kept
+    # across a module restart so a re-armed runner can tell cues it played
+    # before the restart from ones it really missed.
+    _PROGRESS_FILE = "/var/lib/saviour/sound_protocol_progress.json"
     # A test with no start_at from the controller starts this long after the
     # command; one whose start_at is already this far past starts now instead.
     _PROTOCOL_TEST_LEAD_S = 0.5
@@ -560,11 +564,47 @@ class SoundModule(Module):
         stream.start()
         return stream, prepared, t0, skipped
 
+    def _read_progress(self, session, t0: float) -> float | None:
+        """t_s of the last cue this session's runner played before a
+        restart, or None (nothing recorded for this session and t0)."""
+        try:
+            with open(self._PROGRESS_FILE) as f:
+                prog = json.load(f)
+            if prog.get("session") == session and abs(float(prog.get("t0")) - t0) < 1e-3:
+                return float(prog["last_t_s"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
+
+    def _write_progress(self, t_s: float) -> None:
+        status = self._protocol_status
+        if status.get("test") or status.get("session_start_at") is None:
+            return
+        try:
+            tmp = self._PROGRESS_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"session": status.get("session"),
+                           "t0": status["session_start_at"], "last_t_s": t_s}, f)
+            os.replace(tmp, self._PROGRESS_FILE)
+        except OSError as e:
+            self.logger.debug(f"Could not save sound protocol progress: {e}")
+
     def _start_protocol(self, expansion, csv_filename: str) -> None:
         stream, prepared, t0, skipped = self._open_protocol_stream(expansion)
+        session = self.facade.get_current_session_name()
+        # On a re-arm, cues up to the last one played before the restart
+        # weren't missed; only the rest of the skipped ones were.
+        played_before = 0
+        if skipped:
+            last = self._read_progress(session, t0)
+            if last is not None:
+                past = sorted(expansion.cues, key=lambda c: c.t_s)[:skipped]
+                played_before = sum(1 for c in past if c.t_s <= last + 1e-6)
+        missed = skipped - played_before
         self._protocol_status = {
-            "running": True, "session_start_at": t0, "total": len(expansion.cues),
-            "fired": 0, "late": 0, "max_late_ms": 0.0, "missed": skipped,
+            "running": True, "session": session, "session_start_at": t0,
+            "total": len(expansion.cues), "fired": 0, "late": 0, "max_late_ms": 0.0,
+            "missed": missed, "played_before_resume": played_before,
             "resumed": skipped > 0,
         }
         self._protocol_error = None
@@ -583,7 +623,12 @@ class SoundModule(Module):
             "session": self.facade.get_current_session_name(),
             "session_start_at": t0,
             "runner_started_at": time.time(),
-            "missed_cues": skipped,
+            # A re-armed runner: cues before its resume point, of which
+            # played_before_resume played before the restart and missed_cues
+            # never did (the progress file: _PROGRESS_FILE).
+            "missed_cues": missed,
+            "played_before_resume": played_before,
+            "skipped_on_resume": skipped,
             "board": self.hardware.get("board"),
             "device": self._playback_device(),
             "channels": self.hardware.get("channels"),
@@ -609,7 +654,8 @@ class SoundModule(Module):
             f"Sound protocol starting: {len(prepared)} sound(s) over "
             f"{expansion.duration_s:.3f}s on output(s) {expansion.outputs}, "
             f"output latency {stream.latency_s * 1000:.1f} ms"
-            + (f", {skipped} past sound(s) skipped (re-arm)" if skipped else ""))
+            + (f", resumed past {skipped} sound(s): {played_before} played before "
+               f"the restart, {missed} missed" if skipped else ""))
 
     # -- Test routine: the protocol's sounds now, nothing recorded -----------
 
@@ -734,6 +780,8 @@ class SoundModule(Module):
             status["fired"] = status.get("fired", 0) + 1
             late_ms = late_s * 1000
             status["max_late_ms"] = max(status.get("max_late_ms", 0.0), round(late_ms, 3))
+            if status.get("session_start_at") is not None:
+                self._write_progress(float(planned) - status["session_start_at"])
             source = f"{source} late_ms={late_ms:.3f}"
             if late_s > session_protocol.LATE_THRESHOLD_S:
                 status["late"] = status.get("late", 0) + 1

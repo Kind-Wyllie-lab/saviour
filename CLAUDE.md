@@ -43,6 +43,8 @@ npm run screenshots  # every page/tab/config card of all 5 variants in mock mode
 
 To check a UI change yourself, run `npm run screenshots -- --variants <v> --pages <page>` and read the PNGs. It drives the system Chromium through `playwright-core` (no browser download); `chromium --headless --screenshot` on its own hangs on this app, don't use it.
 
+**New frontend elements: use the shared styling** in `src/index.css` instead of per-component copies: form controls (select, text/number inputs, textarea) are themed there already (zero-specificity `:where()`, so leave them unstyled unless a card needs something different); `.ui-label` for field labels, `.ui-fields` for a label/value grid, `.ui-btn` (`--primary`, `--go`, `--danger`, `--small`) for buttons.
+
 **After making any frontend change, run `npm run build`** so the user can review the result (they don't run a dev server themselves). Deploys, `mend.sh` and `saviour-config` build as the checkout's owner and hand back root-owned files (fixed 2026-11-16); if `EACCES`/`unlink` errors under `dist/` still appear, `sudo chown -R $(whoami) src/controller/frontend/{dist,node_modules}` then rebuild, rather than deleting `dist/` outright.
 
 ### Analysis tools

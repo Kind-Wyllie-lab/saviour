@@ -64,22 +64,9 @@
 /* Recording card: start, check and stop a session from the dashboard. */
 .dcard-rec__open { margin-left: auto; font-size: 0.85em; opacity: 0.6; color: inherit; }
 .dcard-rec__open:hover { opacity: 1; color: var(--accent-color, #4a9eff); }
-.dcard-rec__form {
-  display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin: 2px 0 8px;
-}
-.dcard-rec__label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.6; }
-.dcard-rec__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  display: flex; align-items: center; gap: 6px; }
-.dcard-rec__value select, .dcard-rec__minutes { font-size: 0.95em; padding: 2px 4px; max-width: 100%; }
+.dcard-rec__form { margin: 2px 0 8px; }
 .dcard-rec__minutes { width: 5em; }
 .dcard-rec__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.dcard-rec__btn {
-  padding: 5px 16px; border-radius: 6px; border: 1px solid var(--border-color);
-  background: var(--card-bg-color); color: var(--text-color); cursor: pointer; font-weight: 600;
-}
-.dcard-rec__btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.dcard-rec__btn--go { background: #2e7d32; border-color: #2e7d32; color: #fff; }
-.dcard-rec__btn--stop { background: var(--error-color, #c62828); border-color: var(--error-color, #c62828); color: #fff; }
 .dcard-rec__hint { font-size: 0.82em; opacity: 0.75; min-width: 0; }
 .dcard-rec__dots { margin: 6px 0 2px; }
 .dcard-rec__error { margin-top: 6px; font-size: 0.85em; color: var(--error-color, #e5534b); }

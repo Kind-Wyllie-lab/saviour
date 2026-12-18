@@ -118,3 +118,15 @@ export function exposureUrl(moduleOrIp, { port = cameraPort(moduleOrIp) } = {}) 
   if (MOCK) return null;
   return `http://${host(moduleOrIp)}:${port}/exposure.json?t=${Date.now()}`;
 }
+
+// Drawn streams (AudioMoth spectrograms, TTL monitors) are rendered by the
+// module at the size asked for, with text at a fixed pixel size. Past about
+// 1280 x 800 ask for that (same shape) and let the browser scale it up, so
+// on a fullscreen or very large card the text grows with the picture
+// instead of shrinking relative to it.
+export const DRAWN_MAX_W = 1280;
+export const DRAWN_MAX_H = 800;
+export function drawnSize(w, h) {
+  const k = Math.max(1, w / DRAWN_MAX_W, h / DRAWN_MAX_H);
+  return { w: w / k, h: h / k };
+}

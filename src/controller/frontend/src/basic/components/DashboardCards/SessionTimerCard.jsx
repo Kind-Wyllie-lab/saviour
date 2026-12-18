@@ -157,12 +157,12 @@ function Idle({ last, now, modules, loggedIn, head, errorLine, onError }) {
     <div className="dcard dcard-session dcard-rec card">
       {head(loggedIn ? "Idle" : null, "is-muted")}
       {loggedIn ? (
-        <div className="dcard-rec__form">
-          <span className="dcard-rec__label">Name</span>
+        <div className="ui-fields dcard-rec__form">
+          <span className="ui-label">Name</span>
           <span className="dcard-rec__value" title={experimentName || ""}>
             {experimentName || <span className="is-warn">not set</span>}
           </span>
-          <span className="dcard-rec__label">Length</span>
+          <span className="ui-label">Length</span>
           <span className="dcard-rec__value">
             <select value={timed ? "timed" : "immediate"} aria-label="Session length"
               onChange={(e) => setMode(e.target.value === "timed" ? "timed" : "immediate")}>
@@ -177,7 +177,7 @@ function Idle({ last, now, modules, loggedIn, head, errorLine, onError }) {
               </>
             )}
           </span>
-          <span className="dcard-rec__label">Protocol</span>
+          <span className="ui-label">Protocol</span>
           <span className="dcard-rec__value">
             <select value={missing ? "" : protocolName} aria-label="Protocol"
               onChange={(e) => setProtocolName(e.target.value)}>
@@ -190,7 +190,7 @@ function Idle({ last, now, modules, loggedIn, head, errorLine, onError }) {
       {errorLine}
       {loggedIn ? (
         <div className="dcard-rec__actions">
-          <button type="button" className="dcard-rec__btn dcard-rec__btn--go" onClick={create}
+          <button type="button" className="ui-btn ui-btn--go" onClick={create}
             disabled={!!problem || busy}
             title={problem ?? `Create a session on all ${online.length} online modules; Start recording comes next, once they're checked`}>
             {busy ? "Creating…" : "New session"}
@@ -273,12 +273,12 @@ function Pending({ session, modules, loggedIn, head, errorLine, onError }) {
       {errorLine}
       {loggedIn && (
         <div className="dcard-rec__actions">
-          <button type="button" className="dcard-rec__btn dcard-rec__btn--go" onClick={start}
+          <button type="button" className="ui-btn ui-btn--go" onClick={start}
             disabled={!allReady || starting}
             title={allReady ? "Begin recording now" : "Waiting for every module to pass its readiness check"}>
             {starting ? "Starting…" : "Start recording"}
           </button>
-          <button type="button" className="dcard-rec__btn" onClick={cancel}>Cancel</button>
+          <button type="button" className="ui-btn" onClick={cancel}>Cancel</button>
         </div>
       )}
     </div>
@@ -335,7 +335,7 @@ function Live({ session, more, modules, now, loggedIn, head, errorLine }) {
       {errorLine}
       {loggedIn && (
         <div className="dcard-rec__actions">
-          <button type="button" className="dcard-rec__btn dcard-rec__btn--stop" onClick={stop}
+          <button type="button" className="ui-btn ui-btn--danger" onClick={stop}
             disabled={stopping}>{stopping ? "Stopping…" : "Stop"}</button>
         </div>
       )}

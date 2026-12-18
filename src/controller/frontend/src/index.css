@@ -38,6 +38,77 @@ textarea {
   font-size: inherit;
 }
 
+/* ── Base form controls and shared UI classes ───────────────────────────
+   Every select, text/number input and textarea gets the theme's colours,
+   border and focus ring, so a new card's controls never come out as the
+   browser's white defaults. :where() keeps these at zero specificity: any
+   component rule still wins, so existing styling is untouched.
+   For new elements, prefer these over per-component copies:
+     .ui-label            small uppercase field label (secondary text)
+     .ui-fields           label / value grid (two columns)
+     .ui-btn              plain button; --primary (accent), --go (green),
+                          --danger (red), --small */
+:where(select, textarea,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"],
+    [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"])) {
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.3rem 0.55rem;
+  max-width: 100%;
+}
+:where(select, textarea, input):focus-visible {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 30%, transparent);
+}
+:where(select, textarea, input):disabled { opacity: 0.55; cursor: not-allowed; }
+:where(input, textarea)::placeholder { color: var(--secondary-text-color); opacity: 0.8; }
+
+.ui-label {
+  font-size: 0.75em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--secondary-text-color);
+  white-space: nowrap;
+}
+.ui-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  align-items: center;
+}
+.ui-fields > :nth-child(even) {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-btn {
+  padding: 0.35rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: border-color 0.15s, filter 0.15s;
+}
+.ui-btn:hover:not(:disabled) { border-color: var(--accent-color); }
+.ui-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ui-btn--primary { background: var(--accent-color); border-color: var(--accent-color); color: #fff; }
+.ui-btn--go { background: #2e7d32; border-color: #2e7d32; color: #fff; }
+.ui-btn--danger { background: #c62828; border-color: #c62828; color: #fff; }
+.ui-btn--primary:hover:not(:disabled), .ui-btn--go:hover:not(:disabled),
+.ui-btn--danger:hover:not(:disabled) { filter: brightness(1.1); border-color: transparent; }
+.ui-btn--small { padding: 0.15rem 0.6rem; font-size: 0.85em; }
+
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-heading);
 }
@@ -65,6 +136,7 @@ code {
 
 /* Dark mode */
 body.dark-mode {
+  color-scheme: dark;             /* native parts (dropdown lists, spinners) dark too */
   --bg-color: #1e1e1e;            /* Page background */
   --card-bg-color: #2a2a2a;       /* Cards or panels */
   --text-color: #e0e0e0;          /* Main text */

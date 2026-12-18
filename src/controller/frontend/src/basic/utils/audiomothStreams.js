@@ -6,7 +6,7 @@
 // animation frame draws each card's slice onto its canvas. Browsers open at
 // most 6 connections per host, so one stream per AudioMoth card would
 // starve with two tabs on a 4-unit module.
-import { audiomothStackUrl } from "./streamUrls";
+import { audiomothStackUrl, drawnSize } from "./streamUrls";
 
 const DEFAULT_W = 640;
 const DEFAULT_H = 160;
@@ -133,7 +133,7 @@ export function subscribeAudioMoth(module, serial, canvas, { port = 8081, label 
     resize(w, h) {
       const sub = s.subs.get(id);
       if (!sub || !w || !h) return;
-      sub.size = { w, h };
+      sub.size = drawnSize(w, h);
       maybeReplan(s);
     },
     unsubscribe() {

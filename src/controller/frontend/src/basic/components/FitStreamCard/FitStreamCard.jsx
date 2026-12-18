@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router";
-import { fitFeedUrl } from "/src/basic/utils/streamUrls";
+import { drawnSize, fitFeedUrl } from "/src/basic/utils/streamUrls";
 import "/src/basic/components/MJPEGStreamCard/MJPEGStreamCard.css";
 import "/src/basic/components/FullscreenVideo/FullscreenVideo.css";
 import "./FitStreamCard.css";
@@ -27,8 +27,9 @@ function useFitSrc(module, port, boxRef) {
     const measure = () => {
       clearTimeout(t);
       t = setTimeout(() => {
-        const w = r10(el.clientWidth);
-        const h = r10(el.clientHeight);
+        const d = drawnSize(el.clientWidth, el.clientHeight);
+        const w = r10(d.w);
+        const h = r10(d.h);
         setSize((cur) => (cur && Math.abs(cur.w - w) <= cur.w * 0.06
           && Math.abs(cur.h - h) <= cur.h * 0.06 ? cur : { w, h }));
       }, DEBOUNCE_MS);

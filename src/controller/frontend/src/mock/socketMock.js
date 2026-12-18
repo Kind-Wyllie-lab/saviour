@@ -909,6 +909,55 @@ const ROUTER = {
     }
     this._fire("module_status", { module_id: id, type: "config_saved" });
   },
+  // Session lifecycle, as web.py: created pending on every online module,
+  // started by force_start_session once they're ready, stopped, cancelled.
+  create_session({ session_name, duration_minutes = null, protocol = null } = {}) {
+    const ids = Object.values(state.modules).filter((m) => m.status !== "OFFLINE" && m.online !== false)
+      .map((m) => m.id);
+    const busy = ids.filter((id) => state.modules[id].status === "RECORDING");
+    if (busy.length) {
+      this._fire("session_error", { error: `Already recording: ${busy.join(", ")}` });
+      return;
+    }
+    const d = new Date();
+    const stamp = d.toISOString().slice(11, 19).replace(/:/g, "") + "Z";
+    const name = `${String(session_name || "session").replace(/[^a-zA-Z0-9 \-_]/g, "").trim().replace(/ /g, "_")}-${stamp}`;
+    state.sessions[name] = {
+      session_name: name, target: "all", state: "pending", modules: ids,
+      start_time: null, end_time: null, error_message: "", error_time: null, scheduled: false,
+      duration_minutes, protocol, timed_stop_at: null, module_stop_states: {}, module_export_states: {},
+      total_exports_complete: 0, total_exports_failed: 0, pending_exports: 0, stopped_epoch: null,
+    };
+    this._fire("sessions_update", clone(state.sessions));
+    this._fire("create_session_result", { success: true, session_name: name });
+  },
+  force_start_session({ session_name } = {}) {
+    const s = state.sessions[session_name];
+    if (!s || s.state !== "pending") return;
+    for (const id of s.modules) if (state.modules[id]) state.modules[id].status = "RECORDING";
+    s.state = "active";
+    s.start_time = new Date().toISOString();
+    s.timed_stop_at = s.duration_minutes ? Date.now() / 1000 + s.duration_minutes * 60 : null;
+    s.module_stop_states = Object.fromEntries(s.modules.map((id) => [id, "recording"]));
+    state.systemState.recording = true;
+    this._fire("modules_update", clone(state.modules));
+    this._fire("sessions_update", clone(state.sessions));
+  },
+  stop_session({ session_name } = {}) {
+    const s = state.sessions[session_name];
+    if (!s) return;
+    for (const id of s.modules) if (state.modules[id]?.status === "RECORDING") state.modules[id].status = "READY";
+    s.state = "stopped";
+    s.end_time = new Date().toISOString();
+    s.stopped_epoch = Date.now() / 1000;
+    state.systemState.recording = Object.values(state.sessions).some((x) => x.state === "active");
+    this._fire("modules_update", clone(state.modules));
+    this._fire("sessions_update", clone(state.sessions));
+  },
+  delete_session({ session_name } = {}) {
+    delete state.sessions[session_name];
+    this._fire("sessions_update", clone(state.sessions));
+  },
   start_recording() {
     for (const m of Object.values(state.modules)) if (m.ready && m.type !== "ttl") m.status = "RECORDING";
     state.systemState.recording = true;

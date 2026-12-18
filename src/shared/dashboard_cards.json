@@ -9,7 +9,7 @@
     "health": "Health summary",
     "module-list": "Module list",
     "protocol": "Protocol playback",
-    "session": "Session timer",
+    "session": "Recording",
     "sync": "Sync (PTP offsets)",
     "exports": "Exports",
     "live-map": "Habitat map",

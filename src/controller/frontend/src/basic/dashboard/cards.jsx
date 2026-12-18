@@ -20,6 +20,7 @@ export const runsProtocols = (modules) =>
 //              (packed with the streams at `shape` = width / height)
 // A variant adds its own in src/<variant>/dashboardCards.jsx.
 export const BASE_CARDS = [
+  { type: "session", Component: SessionTimerCard, inDefault: () => true },
   { type: "health", Component: HealthSummaryWidget, inDefault: () => true },
   {
     type: "module-list",
@@ -31,7 +32,6 @@ export const BASE_CARDS = [
     Component: ProtocolPlaybackWidget,
     inDefault: ({ moduleList }) => runsProtocols(moduleList),
   },
-  { type: "session", Component: SessionTimerCard },
   { type: "sync", Component: SyncCard },
   { type: "exports", Component: ExportsCard },
 ];

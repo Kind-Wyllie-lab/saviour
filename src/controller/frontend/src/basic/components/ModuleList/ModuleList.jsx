@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState } from "react";
 import { buildBadge } from "/src/basic/utils/buildState";
 import { useNavigate } from "react-router";
-import socket from "/src/socket";
 import useSessions from "/src/hooks/useSessions";
-import UpdateProgressModal from "../UpdateProgressModal/UpdateProgressModal";
 import "./ModuleList.css";
 
 // Status word and dot colour per module status (the dot used to stay blank
@@ -31,42 +28,6 @@ function ModuleList({ modules }) {
     .flatMap((x) => x.modules ?? []));
   const statusFor = (m) => (faulted.has(m.id)
     ? { raw: "SESSION_FAULT", text: "Session fault", cls: "error" } : statusOf(m));
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef(null);
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const close = (e) => { if (!menuRef.current?.contains(e.target)) setMenuOpen(false); };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [menuOpen]);
-  const [showRebootConfirm, setShowRebootConfirm] = useState(false);
-  const [updateStatuses, setUpdateStatuses] = useState({}); // { module_id: "updating" | { success, output } }
-  const [showUpdateProgress, setShowUpdateProgress] = useState(false);
-
-  useEffect(() => {
-    const handler = (data) => {
-      setUpdateStatuses(prev => ({
-        ...prev,
-        [data.module_id]: { success: data.success, output: data.output },
-      }));
-    };
-    socket.on("module_update_result", handler);
-    return () => socket.off("module_update_result", handler);
-  }, []);
-
-  const handleUpdateAll = () => {
-    const pending = {};
-    modules.forEach(m => { pending[m.id] = "updating"; });
-    setUpdateStatuses(pending);
-    setShowUpdateProgress(true);
-    socket.emit("send_command", { module_id: "all", type: "update_saviour", params: {} });
-  };
-
-  const handleRebootAll = () => {
-    socket.emit("send_command", { module_id: "all", type: "reboot", params: {} });
-    setShowRebootConfirm(false);
-  };
-
   // Full IP is available via tooltip; the column only needs the last octet
   // to tell same-subnet devices apart at a glance.
   const lastOctet = (ip) => {
@@ -98,36 +59,16 @@ function ModuleList({ modules }) {
   // Track which group labels we've already rendered
   let lastGroup = undefined;
   const online = modules.filter((m) => m.online !== false && m.status !== "OFFLINE").length;
-  const updating = modules.some((m) => updateStatuses[m.id] === "updating");
 
   return (
     <div className="module-list-container card">
-      {/* Title row: the count, and the fleet actions behind ⋯ (they used to
-          be a row of buttons under the list, Reboot All one click away). */}
+      {/* Title row: the count. Fleet actions (reboot all, updates) live on
+          the System page. */}
       <div className="module-list-title">
         <span className="module-list-title__name">Modules</span>
         <span className={`module-list-title__count ${online < modules.length ? "is-warn" : ""}`}>
           {online}/{modules.length} online
         </span>
-        {modules.length > 0 && (
-          <span className="module-list-menu" ref={menuRef}>
-            <button type="button" className="module-list-menu__btn" aria-haspopup="menu"
-              aria-expanded={menuOpen} title="Update or reboot every module"
-              onClick={() => setMenuOpen((o) => !o)}>⋯</button>
-            {menuOpen && (
-              <span className="module-list-menu__list" role="menu">
-                <button type="button" role="menuitem" disabled={updating}
-                  onClick={() => { setMenuOpen(false); handleUpdateAll(); }}>
-                  {updating ? "Updating…" : "Update all modules"}
-                </button>
-                <button type="button" role="menuitem" className="is-danger"
-                  onClick={() => { setMenuOpen(false); setShowRebootConfirm(true); }}>
-                  Reboot all modules…
-                </button>
-              </span>
-            )}
-          </span>
-        )}
       </div>
 
       <div className="module-list">
@@ -177,29 +118,6 @@ function ModuleList({ modules }) {
         })}
       </div>
 
-      {showUpdateProgress && (
-        <UpdateProgressModal
-          rows={modules.map(m => ({ id: m.id, name: m.name, status: updateStatuses[m.id] }))}
-          onClose={() => setShowUpdateProgress(false)}
-        />
-      )}
-
-      {showRebootConfirm && (
-        <div className="modal-overlay" onClick={() => setShowRebootConfirm(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <p>Reboot all <strong>{modules.length}</strong> module{modules.length !== 1 ? "s" : ""}?</p>
-            <p className="modal-subtext">Any active recordings will be interrupted.</p>
-            <div className="modal-buttons">
-              <button className="reset-button" type="button" onClick={handleRebootAll}>
-                Reboot All
-              </button>
-              <button className="save-button" type="button" onClick={() => setShowRebootConfirm(false)}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

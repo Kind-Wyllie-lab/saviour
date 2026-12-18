@@ -194,6 +194,13 @@ const presentIds = (widgets) => new Set(widgets.flatMap((w) =>
   w.type === GROUP_TYPE ? (w.members ?? []).map(memberId) : [w.id]));
 const isMothTarget = (t) => String(t).includes(":");
 // Width / height of a group, roughly: its member shape across its columns.
+// A group is always as tall as its members at its width (each at its own
+// shape, so they stay equal widths): its corner drag sets the width only.
+const widthOnly = (patch) => {
+  const out = { ...patch };
+  delete out.height;
+  return out;
+};
 // A group's height at a width, roughly (header, rows of members, gaps).
 const groupHeight = (w, width) => {
   const n = Math.max(1, w.members?.length ?? 1);
@@ -1110,7 +1117,7 @@ function Dashboard() {
           port={info.port}
           label={info.label}
           isRecording={mod.status === "RECORDING"}
-          onAspectRatio={inGroup ? undefined : noteRatio(w.id)}
+          onAspectRatio={noteRatio(w.id)}
           syncStatus={mod.config_sync_status}
           settingsId={mod.id}
           module={mod}
@@ -1352,7 +1359,7 @@ function Dashboard() {
                   x={t.x}
                   y={t.y}
                   width={t.width}
-                  height={t.height}
+                  height={isGroup ? undefined : t.height}
                   maxHeight={t.maxHeight}
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
@@ -1362,7 +1369,7 @@ function Dashboard() {
                   gap={ARRANGE_GAP}
                   onGuides={setGuides}
                   bounds={canvasSize}
-                  onChange={(patch) => updateTile(w.id, patch)}
+                  onChange={(patch) => updateTile(w.id, isGroup ? widthOnly(patch) : patch)}
                   onRemove={draft.id ? () => removeWidget(w.id) : undefined}
                   locked={!arranging}
                   onAutoHeight={isStream && !mothSerial && !isFitStream(mod) ? undefined : noteAutoHeight(w.id)}

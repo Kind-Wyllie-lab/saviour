@@ -161,6 +161,13 @@ class MJPEGStreamServer:
         return self.get_latest_frame()
 
     def _register_routes(self):
+        def _jpeg_response(jpeg, headers):
+            # An explicit image Response, never text: the bytes can depend on
+            # the URL, and a bare tuple doesn't say they can't be read as HTML.
+            return Response(jpeg, status=200, mimetype="image/jpeg",
+                            headers={k: v for k, v in headers.items()
+                                     if k != "Content-Type"})
+
         @self.app.route('/')
         def index():
             return f"{self.name} Monitoring Server"
@@ -197,7 +204,7 @@ class MJPEGStreamServer:
                 jpeg = None
             if jpeg is None:
                 return ("No frame available", 503, headers)
-            return (jpeg, 200, headers)
+            return _jpeg_response(jpeg, headers)
 
         @self.app.route('/snapshot.jpg', methods=['GET'])
         def snapshot():
@@ -217,7 +224,7 @@ class MJPEGStreamServer:
             jpeg = self._snapshot_bytes()
             if jpeg is None:
                 return ("No frame available", 503, headers)
-            return (jpeg, 200, headers)
+            return _jpeg_response(jpeg, headers)
 
     @staticmethod
     def _mjpeg_chunk(frame: bytes) -> bytes:

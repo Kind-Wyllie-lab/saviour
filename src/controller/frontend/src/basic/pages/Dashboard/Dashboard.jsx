@@ -115,7 +115,6 @@ function packStreams(boxW, boxH, shapes) {
 
 const LS_VIEW = "saviour_dashboard_view";       // last-selected view id (per browser)
 const LS_LEGACY_LAYOUT = "saviour_dashboard_layout"; // dead Phase 1 key — cleared on mount
-const LS_TOOLBAR = "saviour_dashboard_toolbar_open"; // "1" = view toolbar shown (per browser)
 const LS_FIT = "saviour_dashboard_fit";               // "1" = scale the view to fit (per browser)
 const HISTORY_MAX = 50;
 const HISTORY_SETTLE_MS = 350; // a drag's many steps count as one change
@@ -300,13 +299,17 @@ function Dashboard() {
   useEffect(() => { if (!arranging) setSelected(new Set()); }, [arranging]);
 
   const [activeViewId, setActiveViewId] = useState(() => readLS(LS_VIEW, ""));
-  // The view toolbar stays tucked behind a tab at the top of the canvas until
-  // asked for, so the tiles get the full height; remembered per browser.
-  const [toolbarOpen, setToolbarOpenState] = useState(() => readLS(LS_TOOLBAR, "") === "1");
-  const setToolbarOpen = (open) => {
-    setToolbarOpenState(open);
-    writeLS(LS_TOOLBAR, open ? "1" : "");
-  };
+  // The view menu (switch view, fit to screen, wall link) at rest.
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef(null);
+  useEffect(() => {
+    if (!viewMenuOpen) return undefined;
+    const away = (e) => { if (!viewMenuRef.current?.contains(e.target)) setViewMenuOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setViewMenuOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
+  }, [viewMenuOpen]);
   // Working copy of the active view. `id: null` == an unsaved bootstrap view
   // whose widget list is derived live from the connected modules.
   const [draft, setDraft] = useState({
@@ -999,34 +1002,6 @@ function Dashboard() {
   // admin; the unsaved Default layout can be arranged by anyone (nothing is
   // kept until it's saved as a view).
   const canArrange = canManage || !draft.id;
-  const arrangeControls = arranging ? (
-    <>
-      <button type="button" className="dashboard-tab-btn" onClick={() => stepHistory(true)}
-        disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
-      <button type="button" className="dashboard-tab-btn" onClick={() => stepHistory(false)}
-        disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
-      <button type="button" className="dashboard-tab-btn" onClick={groupSelected}
-        disabled={selected.size < 2}
-        title={selected.size < 2 ? "Shift-click two or more stream cards, then group them into one card"
-          : `Put the ${selected.size} selected cards in one card, moved together`}>
-        {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
-      </button>
-      {canGroupAllMoths && (
-        <button type="button" className="dashboard-tab-btn" onClick={groupAllMoths}
-          title="One card with every AudioMoth spectrogram, stacked">Group AudioMoths</button>
-      )}
-      <button type="button" className="dashboard-tab-btn dashboard-tab-btn--on"
-        onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
-        title="Lock the cards in place">Done</button>
-    </>
-  ) : (
-    <button type="button" className="dashboard-tab-btn" onClick={() => setArranging(true)}
-      disabled={!canArrange}
-      title={canArrange ? "Move, resize and remove cards" : "Log in to arrange this view"}>
-      Arrange
-    </button>
-  );
-
   // A link that opens this view on a wall monitor: no sidebar or toolbar,
   // scaled to fit the screen.
   const [copied, setCopied] = useState(false);
@@ -1136,6 +1111,8 @@ function Dashboard() {
     );
   };
 
+  const currentViewValue = draft.id || (draft.ready ? READY_PREFIX + draft.ready
+    : draft.group ? GROUP_PREFIX + draft.group : SYNTHETIC);
   // The view's name, for the folded tab and hints.
   const viewLabel = draft.id ? draft.name
     : draft.ready ? (READY_VIEWS.find((v) => v.key === draft.ready)?.name ?? "Default layout")
@@ -1147,74 +1124,72 @@ function Dashboard() {
         <button type="button" className="dashboard-kiosk-exit" onClick={exitKiosk}
           title="Leave the wall display (sidebar and toolbar back)">Exit wall display</button>
       )}
-      {!kiosk && !isCompact && !toolbarOpen && !error && (
+      {/* At rest: two tabs hanging from the top edge, the view menu (switch
+          view, fit to screen, wall display link) and Arrange. Arranging
+          opens one bar with everything for editing the view. */}
+      {!kiosk && !isCompact && !arranging && (
         <div className="dashboard-toolbar-tabs">
-        {arrangeControls}
-        {addCard}
-        <button
-          type="button"
-          className="dashboard-toolbar-tab"
-          onClick={() => setToolbarOpen(true)}
-          aria-expanded="false"
-          title="Show the view toolbar: switch, save, rename views, add widgets, shuffle, reset"
-        >
-          {viewLabel}
-          {pendingSave && <span className="dashboard-toolbar-tab__saving"> · saving…</span>}
-          <span aria-hidden="true"> ▾</span>
-        </button>
+          <div className="dashboard-view-menu" ref={viewMenuRef}>
+            <button type="button" className="dashboard-tab-btn dashboard-view-menu__btn"
+              aria-haspopup="menu" aria-expanded={viewMenuOpen}
+              onClick={() => setViewMenuOpen((o) => !o)} title="Switch view, fit to screen, wall display link">
+              {viewLabel}<span aria-hidden="true"> ▾</span>
+            </button>
+            {viewMenuOpen && (
+              <div className="dashboard-view-menu__list" role="menu">
+                <div className="dashboard-view-menu__head">Ready-made</div>
+                {[{ value: SYNTHETIC, label: "Default layout" },
+                  ...READY_VIEWS.map((v) => ({ value: READY_PREFIX + v.key, label: v.name })),
+                  ...groups.map((g) => ({ value: GROUP_PREFIX + g, label: `Group ${g}` }))].map((o) => (
+                  <button key={o.value} type="button" role="menuitemradio" className="dashboard-view-menu__item"
+                    aria-checked={currentViewValue === o.value}
+                    onClick={() => { setViewMenuOpen(false); pickView(o.value); }}>{o.label}</button>
+                ))}
+                {views.length > 0 && <div className="dashboard-view-menu__head">Saved views</div>}
+                {views.map((v) => (
+                  <button key={v.id} type="button" role="menuitemradio" className="dashboard-view-menu__item"
+                    aria-checked={currentViewValue === v.id}
+                    onClick={() => { setViewMenuOpen(false); pickView(v.id); }}>
+                    {v.name}{v.id === defaultId ? "  ★" : ""}
+                  </button>
+                ))}
+                <div className="dashboard-view-menu__sep" />
+                <button type="button" role="menuitemcheckbox" className="dashboard-view-menu__item"
+                  aria-checked={fit}
+                  onClick={() => { setFitPref(!fit); writeLS(LS_FIT, fit ? "" : "1"); }}
+                  title="Scale the whole view to fit this screen (this browser)">Fit to screen</button>
+                <button type="button" role="menuitem" className="dashboard-view-menu__item dashboard-view-menu__item--plain"
+                  onClick={copyWallLink}
+                  title="Copy a link that opens this view on a wall monitor: no sidebar or toolbar, scaled to fit">
+                  {copied ? "Link copied" : "Copy wall display link"}
+                </button>
+              </div>
+            )}
+          </div>
+          <button type="button" className="dashboard-tab-btn" onClick={() => setArranging(true)}
+            disabled={!canArrange}
+            title={canArrange ? "Move, resize, add, group and remove cards; save, rename or delete this view"
+              : "Log in to arrange this view"}>
+            Arrange
+          </button>
         </div>
       )}
-      {!kiosk && !isCompact && (toolbarOpen || error) && (
+      {!kiosk && !isCompact && arranging && (
         <div className="dashboard-toolbar">
           <div className="dashboard-view-picker">
-            <label htmlFor="view-select">View:</label>
-            <select
-              id="view-select"
-              value={draft.id || (draft.ready ? READY_PREFIX + draft.ready
-                : draft.group ? GROUP_PREFIX + draft.group : SYNTHETIC)}
-              onChange={(e) => e.target.value && pickView(e.target.value)}
-            >
-              <optgroup label="Ready-made">
-                <option value={SYNTHETIC}>Default layout</option>
-                {READY_VIEWS.map((v) => (
-                  <option key={v.key} value={READY_PREFIX + v.key}>{v.name}</option>
-                ))}
-                {groups.map((g) => (
-                  <option key={g} value={GROUP_PREFIX + g}>Group {g}</option>
-                ))}
-              </optgroup>
-              {views.length > 0 && (
-                <optgroup label="Saved views">
-                  {views.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}{v.id === defaultId ? "  ★" : ""}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-
+            <span className="dashboard-toolbar__title">Arranging <strong>{viewLabel}</strong></span>
             {!draft.id ? (
-              <button
-                type="button"
-                className="dashboard-panel-toggle"
-                onClick={saveAsView}
+              <button type="button" className="dashboard-panel-toggle" onClick={saveAsView}
                 disabled={!canManage}
-                title={canManage ? "Save this layout as a named view" : "Log in to save views"}
-              >
+                title={canManage ? "Save this layout as a named view" : "Log in to save views"}>
                 Save as view…
               </button>
             ) : (
               <>
                 <button type="button" className="dashboard-panel-toggle" onClick={renameView} disabled={!canManage}>Rename</button>
                 <button type="button" className="dashboard-panel-toggle" onClick={duplicateView} disabled={!canManage}>Duplicate</button>
-                <button
-                  type="button"
-                  className="dashboard-panel-toggle"
-                  onClick={() => setDefaultView(draft.id)}
-                  disabled={!canManage || draft.id === defaultId}
-                  title="Show this view by default"
-                >
+                <button type="button" className="dashboard-panel-toggle" onClick={() => setDefaultView(draft.id)}
+                  disabled={!canManage || draft.id === defaultId} title="Show this view by default">
                   {draft.id === defaultId ? "Default ★" : "Set default"}
                 </button>
                 <button type="button" className="dashboard-panel-toggle" onClick={removeView} disabled={!canManage}>Delete</button>
@@ -1222,65 +1197,37 @@ function Dashboard() {
             )}
             <button type="button" className="dashboard-panel-toggle" onClick={newView} disabled={!canManage}>New view</button>
           </div>
-
           <div className="dashboard-toolbar-right">
-            {arrangeControls}
+            <button type="button" className="dashboard-panel-toggle" onClick={() => stepHistory(true)}
+              disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+            <button type="button" className="dashboard-panel-toggle" onClick={() => stepHistory(false)}
+              disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
             {addCard}
-            <button
-              type="button"
-              className="dashboard-panel-toggle"
-              aria-pressed={fit}
-              onClick={() => { setFitPref(!fit); writeLS(LS_FIT, fit ? "" : "1"); }}
-              title="Scale the whole view to fit this screen (this browser)"
-            >
-              {fit ? "Fit: on" : "Fit to screen"}
+            <button type="button" className="dashboard-panel-toggle" onClick={groupSelected}
+              disabled={selected.size < 2}
+              title={selected.size < 2 ? "Shift-click two or more stream cards, then group them into one card"
+                : `Put the ${selected.size} selected cards in one card, moved together`}>
+              {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
             </button>
-            <button
-              type="button"
-              className="dashboard-panel-toggle"
-              onClick={copyWallLink}
-              title="Copy a link that opens this view on a wall monitor: no sidebar or toolbar, scaled to fit"
-            >
-              {copied ? "Link copied" : "Wall display link"}
-            </button>
-            <button
-              type="button"
-              className="dashboard-panel-toggle"
-              disabled={!arranging}
-              onClick={resetLayout}
-              title="Clear the custom positions and re-flow the tiles"
-            >
-              Reset layout
-            </button>
-            <button
-              type="button"
-              className="dashboard-panel-toggle"
-              disabled={!arranging}
-              onClick={shuffleLayout}
-              title="Move every tile to a random spot, keeping sizes, none overlapping"
-            >
-              Shuffle
-            </button>
+            {canGroupAllMoths && (
+              <button type="button" className="dashboard-panel-toggle" onClick={groupAllMoths}
+                title="One card with every AudioMoth spectrogram, stacked">Group AudioMoths</button>
+            )}
+            <button type="button" className="dashboard-panel-toggle" onClick={resetLayout}
+              title="Clear the custom positions and re-flow the tiles">Reset layout</button>
+            <button type="button" className="dashboard-panel-toggle" onClick={shuffleLayout}
+              title="Move every tile to a random spot, keeping sizes, none overlapping">Shuffle</button>
             <span className="dashboard-saving-hint">{savingHint}</span>
-            {/* A tab hanging from the bar's top edge, like the show tab but
-                inside the open bar (ribbon style). */}
-            <button
-              type="button"
-              className="dashboard-toolbar-hide"
-              onClick={() => setToolbarOpen(false)}
-              aria-expanded="true"
-              title="Hide the view toolbar"
-            >
-              Hide<span aria-hidden="true"> ▴</span>
-            </button>
+            <button type="button" className="dashboard-panel-toggle dashboard-toolbar__done"
+              onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
+              title="Lock the cards in place">Done</button>
           </div>
-
-          {error && (
-            <div className="dashboard-view-error" role="alert">
-              {error}
-              <button type="button" onClick={clearError} aria-label="Dismiss">✕</button>
-            </div>
-          )}
+        </div>
+      )}
+      {error && (
+        <div className="dashboard-view-error" role="alert">
+          {error}
+          <button type="button" onClick={clearError} aria-label="Dismiss">✕</button>
         </div>
       )}
 

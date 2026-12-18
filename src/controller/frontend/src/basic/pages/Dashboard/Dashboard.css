@@ -7,73 +7,6 @@
   overflow: hidden;
 }
 
-/* ── Tab that reveals the hidden view toolbar ──────────────────────────── */
-
-/* Top-right corner of the canvas, clear of the tiles' usual top-left start. */
-.dashboard-toolbar-tab {
-  position: absolute;
-  top: 0;
-  right: 16px;
-  z-index: 20;
-  max-width: min(60%, 360px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.78em;
-  padding: 2px 14px 3px;
-  border: 1px solid var(--border-color);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  background-color: var(--card-bg-color);
-  color: var(--text-color);
-  opacity: 0.75;
-  cursor: pointer;
-  transition: opacity 0.15s, border-color 0.15s;
-}
-.dashboard-toolbar-tab:hover,
-.dashboard-toolbar-tab:focus-visible {
-  opacity: 1;
-  border-color: var(--accent-color, #4a9eff);
-}
-.dashboard-toolbar-tab__saving { opacity: 0.6; }
-
-/* Hide, last in the open bar's row: a tab the full height of the bar (pulled
-   through its top and bottom padding), open at the top and rounded at the
-   bottom like .dashboard-toolbar-tab. */
-.dashboard-toolbar-hide {
-  align-self: stretch;
-  margin: -6px 0;
-  display: flex;
-  align-items: center;
-  font-size: 0.78em;
-  padding: 2px 14px 3px;
-  border: 1px solid var(--border-color);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  background-color: var(--card-bg-color);
-  color: var(--text-color);
-  opacity: 0.75;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: opacity 0.15s, border-color 0.15s;
-}
-.dashboard-toolbar-hide:hover,
-.dashboard-toolbar-hide:focus-visible {
-  opacity: 1;
-  border-color: var(--accent-color, #4a9eff);
-}
-
-/* ── Main body: one full-width canvas of tiles ──────────────────────────── */
-
-.dashboard-main {
-  flex: 1;
-  display: flex;
-  gap: 16px;
-  padding: 16px;
-  min-height: 0;
-  overflow: hidden;
-}
-
 /* ── Toolbar (Saved View picker + widget controls) ─────────────────────── */
 
 .dashboard-toolbar {
@@ -94,11 +27,9 @@
   flex-wrap: wrap;
 }
 
-/* Push the widget/group controls to the right of the toolbar row; full row
-   height so the Hide tab can hang from the bar's top edge. */
+/* Editing controls on the right of the arrange bar. */
 .dashboard-toolbar-right {
   margin-left: auto;
-  align-self: stretch;
 }
 
 .dashboard-group-filter {
@@ -269,8 +200,7 @@
   min-width: 0;
 }
 
-/* Folded toolbar: "+ Add card" beside the view tab, both hanging from the
-   top edge, so adding a card never needs the toolbar opened first. */
+/* At rest: the view menu and Arrange, hanging from the top edge. */
 .dashboard-toolbar-tabs {
   position: absolute;
   top: 0;
@@ -279,14 +209,6 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-}
-.dashboard-toolbar-tabs .dashboard-toolbar-tab { position: static; }
-.dashboard-toolbar-tabs .dashboard-add-widget {
-  font-size: 0.75em;
-  padding: 2px 22px 3px 10px;
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  opacity: 0.85;
 }
 .dashboard-add-widget:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -394,3 +316,64 @@ body.saviour-kiosk .sidebar-reopen { display: none !important; }
   cursor: pointer;
 }
 .dashboard-kiosk-exit:hover, .dashboard-kiosk-exit:focus-visible { opacity: 0.9; }
+
+/* View menu: the current view's name; opens a list of views plus the
+   display options (fit to screen, wall display link). */
+.dashboard-view-menu { position: relative; }
+.dashboard-view-menu__btn {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dashboard-view-menu__list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 220px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 6px 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg-color);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+}
+.dashboard-view-menu__head {
+  padding: 6px 14px 2px;
+  font-size: 0.7em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.5;
+}
+.dashboard-view-menu__item {
+  text-align: left;
+  padding: 5px 14px 5px 30px;
+  border: none;
+  background: none;
+  color: var(--text-color);
+  font-size: 0.85em;
+  cursor: pointer;
+  position: relative;
+}
+.dashboard-view-menu__item:hover { background: color-mix(in srgb, var(--accent-color, #4a9eff) 18%, transparent); }
+.dashboard-view-menu__item[aria-checked="true"]::before {
+  content: "✓";
+  position: absolute;
+  left: 12px;
+  color: var(--accent-color, #4a9eff);
+}
+.dashboard-view-menu__sep { height: 1px; margin: 6px 0; background: var(--border-color); }
+
+/* Arrange bar */
+.dashboard-toolbar__title { font-size: 0.85em; opacity: 0.85; margin-right: 4px; }
+.dashboard-toolbar__done {
+  background: var(--accent-color, #4a9eff);
+  border-color: var(--accent-color, #4a9eff);
+  color: #fff;
+  font-weight: 600;
+}

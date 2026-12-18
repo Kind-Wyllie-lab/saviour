@@ -116,6 +116,19 @@ SRC_ROOT = "/usr/local/src/saviour"
 UPDATE_STORE = "/var/lib/saviour/updates"
 UPDATE_ZIP = os.path.join(UPDATE_STORE, "saviour-latest.zip")
 UPDATE_META = os.path.join(UPDATE_STORE, "update_meta.json")
+
+
+def version_from_filename(filename: str) -> str | None:
+    """The release version a package's filename names, as ``v<x.y[.z]>``:
+    ``saviour-v0.13.zip`` (ours) and ``saviour-0.13.zip`` (GitHub's "Source
+    code (zip)" for tag v0.13, which drops the ``v``). None when the name
+    carries no version (``saviour-main.zip``, ``backup.zip``)."""
+    import re
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    m = re.search(r"(?:^|[-_])v?(\d+\.\d+(?:\.\d+)*(?:-[\w.]+)?)$", stem)
+    return f"v{m.group(1)}" if m else None
+
+
 def package_version(data: bytes) -> str | None:
     """The version in a package's ``src/__version__.py`` (top folder or
     not), else None."""

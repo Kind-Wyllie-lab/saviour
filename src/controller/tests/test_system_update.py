@@ -400,3 +400,20 @@ def test_check_release_package():
     assert "v0.12-3-gabc" in su.check_release_package(
         other, hashlib.sha256(other).hexdigest(), "v0.13")
 
+
+
+class TestVersionFromFilename:
+    """Hand-uploaded packages: the version their filename names."""
+
+    def test_our_names_and_githubs(self):
+        from src.controller.system_update import version_from_filename as v
+        assert v("saviour-v0.13.zip") == "v0.13"
+        assert v("saviour-0.13.zip") == "v0.13"          # GitHub source zip
+        assert v("saviour-v0.13.1.zip") == "v0.13.1"
+        assert v("/tmp/x/saviour-0.14-rc1.zip") == "v0.14-rc1"
+
+    def test_no_version_in_name(self):
+        from src.controller.system_update import version_from_filename as v
+        assert v("saviour-main.zip") is None
+        assert v("backup.zip") is None
+        assert v("") is None

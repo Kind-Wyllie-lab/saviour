@@ -36,3 +36,6 @@ The frontend variant is selected by which App is imported in `src/controller/fro
 
 ***Do all modules need to be the same type?***<br>
 No - a system is any mix of camera, microphone, TTL, RFID and rig-specific module types (loom camera, APA camera/arduino) all reporting to one controller. Add or remove modules freely; the controller discovers them automatically over mDNS.
+
+***How do I update SAVIOUR on my rig?***<br>
+From the web page: on the System page click "Update", then "Update rig" if a new release is available. The computer running the browser needs internet access; the rig doesn't. The modules follow the controller by themselves. See [Updating Your Rig](updating.md) for the details, updating without internet, and going back.

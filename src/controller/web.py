@@ -3488,14 +3488,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                         _emit("upload_update_error", {"error": problem})
                         return
                 # Try version sources in order of reliability:
-                # 1. v<digits> tag in the filename (release ZIPs from GitHub)
+                # 1. the version in the filename (saviour-v0.13.zip, or
+                #    GitHub's saviour-0.13.zip for tag v0.13)
                 # 2. src/__version__.py inside the ZIP (tracked file, updated at tag time)
                 # 3. Filename stem as a last resort
-                m = re.search(r'v(\d[\d\.\-\w]*)', filename)
+                named = su.version_from_filename(filename)
                 if release_tag:
                     version = release_tag
-                elif m:
-                    version = f"v{m.group(1)}"
+                elif named:
+                    version = named
                 else:
                     version = None
                     try:
@@ -3743,6 +3744,15 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                     subprocess.run(
                         ["sudo", "saviour-config", "--regenerate-service"],
                         capture_output=True, text=True, check=False, timeout=60)
+                    # The staged package is the version being left behind.
+                    # Drop its record so the restarted controller stages the
+                    # reverted code and module version sync takes the modules
+                    # back too (else a package from the last hour reads as
+                    # "uploaded, waiting to be installed" and sync pauses).
+                    try:
+                        os.remove(_UPDATE_META)
+                    except FileNotFoundError:
+                        pass
                 except Exception as e:
                     self.logger.error(f"Controller revert failed: {e}")
                     self.socketio.emit("deploy_update_error", {"error": str(e)})

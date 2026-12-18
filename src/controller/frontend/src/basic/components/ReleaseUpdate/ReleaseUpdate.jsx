@@ -127,6 +127,8 @@ export default function ReleaseUpdate({ recording = false }) {
           {rc.checking ? "Checking…" : "Check for updates"}
         </button>
       </div>
+      <a className="release-update__help release-update__muted" href="/guide#updating"
+        target="_blank" rel="noreferrer">How updates work</a>
 
       {!latest && !rc.error && (
         <p className="release-update__line">

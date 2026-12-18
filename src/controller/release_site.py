@@ -130,7 +130,7 @@ def build(repo: str, out_dir: str, keep: int = 3, part_mb: float = 40,
     with open(os.path.join(out_dir, "index.html"), "w") as f:
         f.write("<!doctype html><meta charset=utf-8><title>SAVIOUR releases</title>"
                 "<h1>SAVIOUR releases</h1><p>Rigs update from here through their web "
-                "UI (System → Update). Newest first:</p><ul>"
+                "UI (the Update button on the System page). Newest first:</p><ul>"
                 + "".join(f"<li>{m['tag']} ({m['date'][:10]}, {m['size'] // 1048576} MB)"
                           "</li>" for m in metas) + "</ul>")
     return metas

@@ -22,6 +22,9 @@ import threading
 
 CHUNK = 1024 * 1024
 SUMS_NAME = "SHA256SUMS"
+# Beside SHA256SUMS: files the module held back (changed after staging), so
+# a check of the share alone sees them (tools/verify_session.py).
+QUARANTINE_NAME = "QUARANTINED.json"
 _LOG = logging.getLogger(__name__)
 
 
@@ -158,3 +161,19 @@ def append_sums(folder: str, entries: dict[str, str]) -> None:
         current = {}
     current.update(entries)
     _write_atomic(path, "".join(sums_line(d, n) for n, d in sorted(current.items())))
+
+
+def add_quarantined(folder: str, name: str, info: dict) -> None:
+    """Add/replace `name` in `<folder>/QUARANTINED.json`
+    ({name: {staged_sha256, now_sha256, reason, held_in, at}})."""
+    import json
+    path = os.path.join(folder, QUARANTINE_NAME)
+    try:
+        with open(path) as f:
+            current = json.load(f)
+        if not isinstance(current, dict):
+            current = {}
+    except (FileNotFoundError, ValueError):
+        current = {}
+    current[name] = info
+    _write_atomic(path, json.dumps(current, indent=1, sort_keys=True) + "\n")

@@ -1,8 +1,12 @@
 // Auto arrange: a whole dashboard layout from the cards on a view and the
 // screen's size. Pure (no DOM), so it can be tested on its own.
 //
-//   mains   [{ id, shape }]  streams, stream groups and "main" cards, in view
-//                            order; shape = width / height
+//   mains   [{ id, shape, extra?, stretch? }]  streams, stream groups and
+//                            "main" cards, in view order: a card w wide is
+//                            w / shape + extra tall (extra: a group's header,
+//                            default the tile border); stretch = it can be
+//                            given more height (AudioMoth plots), and takes
+//                            what's left at the bottom of its column
 //   panels  [{ id, type, h }] the other cards; h = the card's content height
 //   box     { w, h }         the canvas
 //
@@ -23,16 +27,19 @@ const rank = (p) => {
 };
 
 // Masonry of mains: for each column count, the widest width at which every
-// card (at its shape) fits boxH. { w, pos, usedW, usedH } or null.
+// card (at its shape) fits boxH. `shapes` are numbers (width / height) or
+// { shape, extra }. { w, pos: [{x, y, h}], usedW, usedH } or null.
 export function packMains(boxW, boxH, shapes, gap, chrome = 2) {
   const n = shapes.length;
+  const hOf = (r, w) => (typeof r === "number" ? w / r + chrome : w / (r.shape || 16 / 9) + (r.extra ?? chrome));
   if (!boxW || !boxH || n < 1) return null;
   const place = (cols, w) => {
     const heights = new Array(cols).fill(0);
     const pos = shapes.map((r) => {
       const c = heights.indexOf(Math.min(...heights));
-      const p = { x: c * (w + chrome + gap), y: heights[c] };
-      heights[c] += w / r + chrome + gap;
+      const h = hOf(r, w);
+      const p = { x: c * (w + chrome + gap), y: heights[c], h };
+      heights[c] += h + gap;
       return p;
     });
     return { pos, tallest: Math.max(...heights) - gap, cols };
@@ -76,7 +83,7 @@ export function autoArrange({ mains, panels, box, gap = 12, grip = 2, chrome = 2
   const ordered = [...panels].map((p, i) => ({ ...p, i, h: Math.min(Math.max(40, p.h || 200), panelCapH) }))
     .sort((a, b) => rank(a) - rank(b) || a.i - b.i);
   const colW = Math.round(Math.min(panelW, Math.max(panelMinW, W * 0.3)));
-  const shapes = mains.map((m) => m.shape || 16 / 9);
+  const shapes = mains.map((m) => ({ shape: m.shape || 16 / 9, extra: m.extra ?? chrome }));
 
   // A column that doesn't fit between top and bottom has its cards
   // shortened in proportion (each scrolls inside), none below panelMinH.
@@ -93,9 +100,30 @@ export function autoArrange({ mains, panels, box, gap = 12, grip = 2, chrome = 2
       y += h + grip + gap;
     }
   };
-  const placeMains = (fit, x0, y0) => mains.forEach((m, i) => {
-    out[m.id] = { x: Math.round(x0 + fit.pos[i].x), y: Math.round(y0 + fit.pos[i].y), width: fit.w };
-  });
+  // Each column's spare height (down to `bottom`) goes to the stretchy
+  // cards in it, shared equally; the cards below them move down.
+  const placeMains = (fit, x0, y0, bottom) => {
+    const cols = new Map();
+    mains.forEach((m, i) => {
+      const key = Math.round(fit.pos[i].x);
+      if (!cols.has(key)) cols.set(key, []);
+      cols.get(key).push(i);
+    });
+    for (const idx of cols.values()) {
+      idx.sort((a, b) => fit.pos[a].y - fit.pos[b].y);
+      const last = fit.pos[idx[idx.length - 1]];
+      const spare = Math.max(0, bottom - (y0 + last.y + last.h));
+      const stretchy = idx.filter((i) => mains[i].stretch);
+      const add = stretchy.length && spare > 8 ? Math.floor(spare / stretchy.length) : 0;
+      let shift = 0;
+      for (const i of idx) {
+        const m = mains[i];
+        const t = { x: Math.round(x0 + fit.pos[i].x), y: Math.round(y0 + fit.pos[i].y + shift), width: fit.w };
+        if (add && m.stretch) { t.height = Math.round(fit.pos[i].h + add); shift += add; }
+        out[m.id] = t;
+      }
+    }
+  };
 
   // ── Portrait / narrow: mains on top, panels in columns below. ─────────
   if (W < 900 || H > W * 1.1) {
@@ -105,7 +133,7 @@ export function autoArrange({ mains, panels, box, gap = 12, grip = 2, chrome = 2
     const bandH = ordered.length ? Math.min(s.tallest, H * 0.5) : 0;
     const fit = mains.length ? packMains(W - 2 * gap, H - bandH - 3 * gap, shapes, gap, chrome) : null;
     const top = fit ? gap + fit.usedH + gap : gap;
-    if (fit) placeMains(fit, gap, gap);
+    if (fit) placeMains(fit, gap, gap, gap + fit.usedH);
     s.cols.forEach((col, c) => placeCol(col, gap + c * (w + gap), w, top, H - gap));
     return out;
   }
@@ -176,7 +204,8 @@ export function autoArrange({ mains, panels, box, gap = 12, grip = 2, chrome = 2
     }
   }
   const mainsW = fit ? fit.usedW : 0;
-  if (fit) placeMains(fit, gap, gap);
+  // Under the mains: the band of cards if there is one, else the bottom.
+  if (fit) placeMains(fit, gap, gap, below.length ? gap + fit.usedH : H - gap);
   if (below.length && fit) {
     const bandK = Math.max(1, Math.floor((fit.usedW + gap) / (colW + gap)));
     const bw = Math.min(panelMaxW, (fit.usedW - (bandK - 1) * gap) / bandK);

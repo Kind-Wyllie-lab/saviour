@@ -825,7 +825,11 @@ function Dashboard() {
   // autoArrange.js), from each card's content height as drawn now. A card
   // that had to be shortened gets that height (it scrolls inside); the
   // rest stay content-sized. Undo puts the old layout back.
-  const autoArrangeNow = () => {
+  // Two steps: lay the cards out from estimates with every stream at its
+  // natural height, then measure how each stream and group actually drew
+  // (its shape, and a group's fixed header) and lay them out again from
+  // that, so nothing overlaps or leaves gaps from a wrong guess.
+  const autoArrangeNow = (measured = null) => {
     const canvas = canvasNode;
     if (!canvas) return;
     const natural = {};
@@ -839,7 +843,8 @@ function Dashboard() {
     const mains = list.filter(isMainWidget);
     const panels = list.filter((w) => !isMainWidget(w));
     const out = autoArrange({
-      mains: mains.map((w) => ({ id: w.id, shape: shapeOf(w) })),
+      mains: mains.map((w) => ({ id: w.id, ...(measured?.[w.id] ?? { shape: shapeOf(w) }),
+        stretch: w.type === GROUP_TYPE ? groupStretches(w) : w.type === "stream" && isMothTarget(w.target) })),
       panels: panels.map((w) => ({ id: w.id, type: w.type, h: natural[w.id] ?? autoHeights[w.id] ?? PANEL_H_ESTIMATE })),
       box: { w: canvas.clientWidth, h: canvas.clientHeight }, gap: ARRANGE_GAP, grip: TILE_GRIP_PX,
       chrome: STREAM_TILE_CHROME, panelW: PANEL_COL_W, panelCapH: PANEL_MAX_H_CAP,
@@ -853,10 +858,25 @@ function Dashboard() {
           // Shortened below its content: fixed at that height (saved).
           if (t.maxHeight + 2 < Math.min(natural[id] ?? Infinity, PANEL_MAX_H_CAP)) next.height = t.maxHeight;
         }
+        if (t.height != null && measured) next.height = t.height; // a stretched stream or group
         layout[id] = next;
       }
       return { ...d, layout };
     });
+    if (measured) return;
+    // Measure the streams as drawn at their new widths, then lay out again.
+    setTimeout(() => {
+      const m = {};
+      for (const w of mains) {
+        const el = canvas.querySelector(`[data-tile-id="${CSS.escape(w.id)}"]`);
+        if (!el || !el.offsetWidth || !el.offsetHeight) continue;
+        const head = w.type === GROUP_TYPE ? (el.querySelector(".stream-group__head")?.offsetHeight ?? 0) : 0;
+        const extra = head + STREAM_TILE_CHROME;
+        const body = el.offsetHeight - extra;
+        if (body > 4) m[w.id] = { shape: el.offsetWidth / body, extra };
+      }
+      autoArrangeNow(m);
+    }, 300);
   };
 
   // ── view management (all admin-gated server-side) ────────────────────
@@ -1173,7 +1193,7 @@ function Dashboard() {
                 : `Put the ${selected.size} selected cards in one card, moved together`}>
               {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
             </button>
-            <button type="button" className="dashboard-panel-toggle" onClick={autoArrangeNow}
+            <button type="button" className="dashboard-panel-toggle" onClick={() => autoArrangeNow()}
               title="Lay the whole view out afresh for this screen: streams as large as they go, the other cards in columns beside them (Undo puts it back)">
               Auto arrange
             </button>

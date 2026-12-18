@@ -46,6 +46,7 @@ const PANEL_H_ESTIMATE = 210; // fallback until a widget reports its real height
 const PANEL_MAX_H_CAP = 480;
 const PANEL_MIN_H = 160;
 const TILE_GRIP_PX = 2;       // tile border: the drag grip overlays the body, shown on hover
+const GROUP_HEAD_PX = 30;     // a stream group's title row (doesn't scale with it)
 const STREAM_TILE_CHROME = 2;  // tile border: grip and stream header overlay the picture
 
 // Random non-overlapping positions for tiles of the given sizes, all inside
@@ -840,27 +841,68 @@ function Dashboard() {
   const resetLayout = () => setDraft((d) => ({ ...d, layout: {} }));
   // Shuffle: every visible tile keeps its size and moves to a random spot,
   // none overlapping (sizes measured from the rendered tiles).
-  const shuffleLayout = () => {
+  const [shuffleNote, setShuffleNote] = useState(null);
+  useEffect(() => {
+    if (!shuffleNote) return undefined;
+    const t = setTimeout(() => setShuffleNote(null), 8000);
+    return () => clearTimeout(t);
+  }, [shuffleNote]);
+  // Shrinking changes tiles' heights in ways an estimate can't follow (a
+  // TTL monitor's minimum height, a group's rows), so when tiles must
+  // shrink, shuffle does it in two steps: shrink, let the page lay the
+  // tiles out, then measure them again and place them (up to 4 rounds).
+  const shuffleLayout = (round = 0) => {
     const canvas = canvasNode;
     if (!canvas) return;
     const measured = [...canvas.querySelectorAll("[data-tile-id]")].map((el) => ({
       id: el.dataset.tileId, w: el.offsetWidth, h: el.offsetHeight }));
     if (!measured.length) return;
+    setShuffleNote(null);
     const isStreamId = (id) => id.startsWith("stream:");
+    // Streams and stream groups shrink with their width (a group's members
+    // follow it); other cards keep their width.
+    const scales = (id) => isStreamId(id) || id.startsWith("group:");
+    const boxW = canvas.clientWidth;
+    const boxH = canvas.clientHeight;
+    // A card taller than the screen is capped to it (it scrolls inside).
+    const capH = Math.max(PANEL_MIN_H, boxH - 2 * ARRANGE_GAP);
+    for (const m of measured) if (!scales(m.id) && m.h > capH) m.h = capH;
     // Everything must land inside the visible canvas. If it won't at the
     // current sizes, shrink the stream tiles (aspect-locked: only the video
     // part scales, the header strip doesn't) a step at a time until it does.
     let spots = null;
     let scale = 1;
     for (; scale >= 0.3 && !spots; scale = +(scale - 0.1).toFixed(2)) {
-      const sizes = measured.map((m) => (isStreamId(m.id) && scale < 1
+      const chrome = (id) => (id.startsWith("group:") ? GROUP_HEAD_PX : STREAM_TILE_CHROME);
+      const sizes = measured.map((m) => (scales(m.id) && scale < 1
         ? { id: m.id, w: Math.floor(m.w * scale),
-            h: Math.ceil(STREAM_TILE_CHROME + (m.h - STREAM_TILE_CHROME) * scale) }
+            h: Math.ceil(chrome(m.id) + (m.h - chrome(m.id)) * scale) }
         : m));
-      spots = shuffleRects(sizes, canvas.clientWidth, canvas.clientHeight);
+      // A grid step of gap: snapping each card to the grid afterwards moves
+      // it by up to half a step, so two neighbours can never end up touching.
+      spots = shuffleRects(sizes, boxW, boxH, Math.max(ARRANGE_GAP, GRID));
       if (spots) break;
     }
-    if (!spots) return; // can't fit even at 30%: leave the layout alone
+    if (spots && scale < 1 && round < 4) {
+      setDraft((d) => {
+        const layout = { ...d.layout };
+        for (const m of measured) {
+          if (!scales(m.id)) continue;
+          const prev = d.layout[m.id] || effLayoutRef.current[m.id] || { width: DEFAULT_TILE_W };
+          const next = { ...prev, width: Math.floor((prev.width || DEFAULT_TILE_W) * scale) };
+          if (isStreamId(m.id) && prev.height) next.height = Math.floor(prev.height * scale);
+          layout[m.id] = next;
+        }
+        return { ...d, layout };
+      });
+      setTimeout(() => shuffleLayout(round + 1), 150);
+      return;
+    }
+    if (!spots) {
+      // Can't fit even at 30%: leave the layout alone, and say so.
+      setShuffleNote("Too many cards to shuffle onto this screen without overlaps. Remove or shrink some first.");
+      return;
+    }
     const heights = Object.fromEntries(measured.map((m) => [m.id, m.h]));
     setDraft((d) => {
       const layout = { ...d.layout };
@@ -869,12 +911,12 @@ function Dashboard() {
         const next = { ...prev, ...pos };
         next.x = Math.round(next.x / GRID) * GRID; // land on the snap grid
         next.y = Math.round(next.y / GRID) * GRID;
-        if (isStreamId(id) && scale < 1) next.width = Math.floor((prev.width || DEFAULT_TILE_W) * scale);
+        if (scales(id) && scale < 1) next.width = Math.floor((prev.width || DEFAULT_TILE_W) * scale);
         if (isStreamId(id) && scale < 1 && prev.height) next.height = Math.floor(prev.height * scale);
         // A content-sized panel keeps its measured height on this screen, so
         // it can't grow past the bottom from its new spot (maxHeight isn't
         // saved; see materialisedLayout).
-        if (!isStreamId(id) && next.height == null) next.maxHeight = heights[id] - TILE_GRIP_PX;
+        if (!scales(id) && next.height == null) next.maxHeight = Math.min(heights[id], capH) - TILE_GRIP_PX;
         layout[id] = next;
       }
       return { ...d, layout };
@@ -1197,9 +1239,9 @@ function Dashboard() {
             </button>
             <button type="button" className="dashboard-panel-toggle" onClick={resetLayout}
               title="Clear the custom positions and re-flow the tiles">Reset layout</button>
-            <button type="button" className="dashboard-panel-toggle" onClick={shuffleLayout}
+            <button type="button" className="dashboard-panel-toggle" onClick={() => shuffleLayout()}
               title="Move every tile to a random spot, keeping sizes, none overlapping">Shuffle</button>
-            <span className="dashboard-saving-hint">{savingHint}</span>
+            <span className="dashboard-saving-hint">{shuffleNote ?? savingHint}</span>
             <button type="button" className="dashboard-panel-toggle dashboard-toolbar__done"
               onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
               title="Lock the cards in place">Done</button>

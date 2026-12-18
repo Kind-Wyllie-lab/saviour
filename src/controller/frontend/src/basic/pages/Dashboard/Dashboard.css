@@ -7,6 +7,17 @@
   overflow: hidden;
 }
 
+/* ── Main body: one full-width canvas of tiles ──────────────────────────── */
+
+.dashboard-main {
+  flex: 1;
+  display: flex;
+  gap: 16px;
+  padding: 16px;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* ── Toolbar (Saved View picker + widget controls) ─────────────────────── */
 
 .dashboard-toolbar {

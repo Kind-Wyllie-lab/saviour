@@ -1507,6 +1507,61 @@ class AudiomothModule(Module):
                             cv2.FONT_HERSHEY_SIMPLEX, 0.42, colour, 1,
                             cv2.LINE_AA)
 
+    # Time axis under the live spectrogram: the newest column is "0" at the
+    # right edge, older ones to the left in seconds. Steps are the smallest
+    # from this list that keeps labels >= TIME_TICK_MIN_PX apart (on a
+    # narrow plot, the largest step that fits in the window).
+    TIME_TICK_STEPS = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0)
+    TIME_TICK_MIN_PX = 110
+    TIME_AXIS_MIN_PLOT_H = 50   # smaller plots skip the axis (it would hide calls)
+
+    @classmethod
+    def _time_ticks(cls, span_s: float, plot_w: int) -> list[tuple[float, int]]:
+        """[(seconds_ago, x offset from the plot's left edge)] for a plot
+        plot_w px wide showing the last span_s seconds; 0 s at the right."""
+        if span_s <= 0 or plot_w <= 0:
+            return []
+        px_per_s = plot_w / span_s
+        step = next((st for st in cls.TIME_TICK_STEPS
+                     if st <= span_s and st * px_per_s >= cls.TIME_TICK_MIN_PX), None)
+        if step is None:  # narrow plot: the largest step the window holds
+            step = max((st for st in cls.TIME_TICK_STEPS if st <= span_s), default=None)
+        if step is None:
+            return [(0.0, plot_w)]
+        ticks = []
+        k = 0
+        while k * step <= span_s + 1e-9:
+            t = k * step
+            ticks.append((t, int(round(plot_w - t * px_per_s))))
+            k += 1
+        return ticks
+
+    @staticmethod
+    def _tick_label(t: float) -> str:
+        if t == 0:
+            return "0"
+        return f"-{t:g}"
+
+    def _draw_time_axis(self, cell: np.ndarray, px0: int, px1: int, py1: int,
+                        span_s: float) -> None:
+        """Ticks along the bottom edge inside the plot, labels just above
+        them (outlined so they read on any colour); unit on the oldest."""
+        ticks = self._time_ticks(span_s, px1 - px0)
+        font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.3
+        last = len(ticks) - 1
+        for i, (t, dx) in enumerate(ticks):
+            x = px0 + dx
+            cv2.line(cell, (x, py1 - 4), (x, py1), (170, 170, 170), 1)
+            txt = self._tick_label(t) + (" s" if i == last and t > 0 else "")
+            (tw, _), _ = cv2.getTextSize(txt, font, scale, 1)
+            # Right of the tick, except at the right edge (0 s) where it
+            # sits left of it; never past the plot's left edge.
+            tx = x - tw - 2 if dx >= (px1 - px0) - tw - 4 else x + 2
+            tx = max(px0 + 2, tx)
+            ty = py1 - 5
+            cv2.putText(cell, txt, (tx, ty), font, scale, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(cell, txt, (tx, ty), font, scale, (190, 190, 190), 1, cv2.LINE_AA)
+
     def _render_cell(self, cell_w: int, cell_h: int, serial: str, data: dict,
                      mode: str, freq_range: str, sample_rate: int,
                      bare: bool = False) -> np.ndarray:
@@ -1795,6 +1850,11 @@ class AudiomothModule(Module):
                     spec_norm, base, bands, row_hz)
                 self._draw_band_key(cell, bands, px0, py0, PLOT_H,
                                     plot_lo_hz, plot_hi_hz)
+                if PLOT_H >= self.TIME_AXIS_MIN_PLOT_H:
+                    # One column per FFT block (no overlap): what's on screen.
+                    fft_size = int(self.config.get("monitoring._fft_size", 4096))
+                    span_s = len(spec_buf) * fft_size / float(sample_rate or 1)
+                    self._draw_time_axis(cell, px0, px1, py1, span_s)
 
             cv2.rectangle(cell, (px0, py0), (px1, py1), (60, 60, 60), 1)
 

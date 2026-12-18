@@ -7,6 +7,7 @@ soundfile writer, so the real recording threads run against in-memory
 stand-ins.
 """
 
+import itertools
 import sys
 import threading
 import time
@@ -1018,3 +1019,56 @@ def test_stack_takes_a_width_per_unit_padded_to_the_widest(tmp_path):
     jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300",
                                      "ws": "500,240", "hs": "100,80"})
     assert _jpeg_size(jpeg) == (500, 180)
+
+
+# ---------------------------------------------------------------------------
+# Live spectrogram time axis
+# ---------------------------------------------------------------------------
+
+def test_time_ticks_put_now_at_the_right_edge():
+    from src.modules.variants.microphone.microphone_module import AudiomothModule as M
+    ticks = M._time_ticks(3.0, 500)
+    assert ticks[0] == (0.0, 500)                      # 0 s at the right edge
+    assert [t for t, _ in ticks] == [0.0, 1.0, 2.0, 3.0]
+    assert ticks[-1][1] == 0                           # -3 s at the left edge
+    assert [M._tick_label(t) for t, _ in ticks] == ["0", "-1", "-2", "-3"]
+
+
+def test_time_ticks_space_out_and_stay_inside_the_window():
+    from src.modules.variants.microphone.microphone_module import AudiomothModule as M
+    for span, w in [(3.0, 150), (3.0, 1200), (10.0, 900), (60.0, 200), (0.4, 300)]:
+        ticks = M._time_ticks(span, w)
+        xs = [x for _, x in ticks]
+        assert ticks[0][0] == 0.0 and all(0 <= x <= w for x in xs)
+        assert all(t <= span + 1e-9 for t, _ in ticks)
+        assert len(ticks) >= 2 or span < 0.25
+        gaps = [a - b for a, b in itertools.pairwise(xs)]
+        assert all(g >= 40 for g in gaps)
+    assert M._time_ticks(0, 500) == [] and M._time_ticks(3.0, 0) == []
+
+
+def _axis_strip(cell, px0, py1, w=400):
+    """The bottom few rows of the plot, where tick marks are drawn."""
+    return cell[py1 - 4:py1, px0 + 2:px0 + w]
+
+
+def test_spectrogram_draws_the_time_axis_on_a_normal_card(tmp_path):
+    cell, _, px0 = _render_spectrogram(tmp_path, {"colormap": "grayscale"}, lines_hz=())
+    py1 = 30 + (300 - 45)
+    strip = _axis_strip(cell, px0, py1)
+    # Tick marks are light grey on the (dark, quiet) spectrogram.
+    assert (strip.max(axis=2) > 150).any()
+
+
+def test_small_spectrogram_skips_the_time_axis(tmp_path):
+    m, _ = _make(tmp_path)
+    cfg = {"monitoring.freq_lo_hz": 0, "monitoring.freq_hi_hz": 96000,
+           "monitoring.colormap": "grayscale"}
+    m.config.get.side_effect = lambda key, default=None: cfg.get(key, default)
+    m.peak_hold_data = {}
+    frame = np.full(960, -80.0, dtype=np.float32)
+    data = {"spec_buffer": [frame] * 50, "timestamp": time.time(),
+            "level_db": -30.0, "peak_db": -20.0}
+    cell = m._render_cell(640, 50, "AAAA", data, "spectrogram", "band", 192000, bare=True)
+    py1 = 4 + (50 - 8)
+    assert not (_axis_strip(cell, 40, py1).max(axis=2) > 150).any()

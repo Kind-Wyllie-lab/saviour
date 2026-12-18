@@ -216,6 +216,32 @@ body.dash-tile-dragging .mjpeg-stream-card > .mjpeg-stream-header {
 .dash-tile .hsw-header, .dash-tile .module-list-title { cursor: grab; }
 body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 
+/* Make the handle findable. A stream's header strip overlays the picture
+   and used to let the pointer through everywhere but the label text, so
+   only the camera name could be grabbed: the whole strip is the handle
+   now, with grip dots before the label and a darker shade under the
+   pointer. Other cards' title rows tint on hover. */
+.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
+  pointer-events: auto;
+  cursor: grab;
+  padding-bottom: 14px;
+}
+/* While arranging (tiles unlocked) stream headers stay up, not hover-only,
+   so every handle is in view at once. */
+.dash-tile:not(.dash-tile--locked) .mjpeg-stream-card > .mjpeg-stream-header { opacity: 1; }
+.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-label::before,
+.dash-tile:not(.dash-tile--locked) .am-card__bar .am-card__label::before {
+  content: "⠿";
+  margin-right: 6px;
+  opacity: 0.85;
+}
+.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header:hover {
+  background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.15));
+}
+.dash-tile:not(.dash-tile--locked) :is(.am-card__bar, .dcard__head, .hsw-header, .module-list-title):hover {
+  background-color: color-mix(in srgb, var(--border-color, #888) 18%, transparent);
+}
+
 /* ✕ in the top-right corner on hover, where a close button is expected.
    Cards that have one keep that corner free: their own top-right controls
    (⚙, ⋯, System →, the AudioMoth chip) step left of it. */
@@ -248,3 +274,10 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 .dash-tile--locked .mjpeg-stream-header, .dash-tile--locked .am-card__bar,
 .dash-tile--locked .dcard__head, .dash-tile--locked .hsw-header,
 .dash-tile--locked .module-list-title { cursor: auto; }
+
+/* The recording dot sits in the picture's top-left corner, under the
+   header strip: step it down below the strip whenever the strip shows. */
+.dash-tile__body .mjpeg-rec-dot { transition: top 0.12s ease; }
+.dash-tile:hover .dash-tile__body .mjpeg-rec-dot,
+.dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot,
+.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-rec-dot { top: 36px; }

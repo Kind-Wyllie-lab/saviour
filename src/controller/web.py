@@ -3806,12 +3806,23 @@ class Web(ABC):  # noqa: B024 -- subclassed per rig; no required overrides
                         age = time.time() - os.path.getmtime(_UPDATE_ZIP)
                     except OSError:
                         age = _UPLOAD_HOLD_S
-                    if age < _UPLOAD_HOLD_S:
+                    # Installed already (this start is the restart after
+                    # it): nothing to wait for, this build goes to modules.
+                    try:
+                        installed = _bid.package_installed(_UPDATE_ZIP, _SRC_ROOT)
+                    except Exception as e:  # noqa: BLE001 -- can't tell: wait
+                        self.logger.warning(f"Couldn't check the staged package: {e}")
+                        installed = False
+                    if age < _UPLOAD_HOLD_S and not installed:
                         self.logger.info(
                             "Module sync paused: an uploaded package is waiting "
                             "to be installed on the controller")
                         self.facade.build_sync.set_reference(None)
                         return
+                    if installed:
+                        self.logger.info(
+                            f"Uploaded package {meta.get('version')} is installed "
+                            f"on this controller")
                 self.logger.info(f"Staging this controller's build {own} for modules")
                 meta = _stage_current_version_zip()
             self.facade.build_sync.set_reference(meta.get("build"))

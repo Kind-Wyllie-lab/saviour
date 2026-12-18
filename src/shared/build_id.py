@@ -31,6 +31,56 @@ _SKIP_REL = ("src/controller/frontend",)
 _SKIP_FILES = {"src/__version__.py"}
 
 
+def counts(rel: str) -> bool:
+    """Whether the file at ``rel`` (relative to a checkout's root, ``/``
+    separators) is part of the build: the same rule as ``_files``."""
+    if rel in BUILD_FILES:
+        return True
+    parts = rel.split("/")
+    if len(parts) < 2 or parts[0] not in BUILD_DIRS or rel in _SKIP_FILES:
+        return False
+    if rel.endswith((".pyc", ".pyo")):
+        return False
+    for i, d in enumerate(parts[:-1]):
+        if d in _SKIP_DIRS or d.endswith(".egg-info") \
+                or "/".join(parts[:i + 1]) in _SKIP_REL:
+            return False
+    return True
+
+
+def package_installed(zip_path: str, root: str) -> bool:
+    """Whether every build file in the package at ``zip_path`` is on disk
+    under ``root`` with the same contents: the package has been installed
+    there. Files the package doesn't have (left over from an older version)
+    don't count against it. A package wrapped in one top folder (GitHub's
+    and the release site's ZIPs) is read from inside it."""
+    import zipfile
+    with zipfile.ZipFile(zip_path) as z:
+        names = [n for n in z.namelist() if not n.endswith("/")]
+        tops = {n.split("/", 1)[0] for n in names}
+        strip = (len(tops) == 1 and all("/" in n for n in names))
+        seen = 0
+        for n in names:
+            rel = n.split("/", 1)[1] if strip else n
+            if not counts(rel):
+                continue
+            p = os.path.join(root, rel)
+            if not os.path.isfile(p):
+                return False
+            zh = hashlib.sha256()
+            with z.open(n) as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    zh.update(block)
+            fh = hashlib.sha256()
+            with open(p, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    fh.update(block)
+            if zh.digest() != fh.digest():
+                return False
+            seen += 1
+    return seen > 0
+
+
 def _files(root: str):
     for name in BUILD_FILES:
         p = os.path.join(root, name)

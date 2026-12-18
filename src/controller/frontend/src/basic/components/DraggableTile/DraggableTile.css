@@ -263,9 +263,11 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
 .dash-tile:hover .dash-tile__body .mjpeg-rec-dot,
 .dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot { top: 32px; }
 
-/* The card under the pointer comes to the front while arranging, so its
-   tab isn't hidden under the card above. */
-.dash-tile:not(.dash-tile--locked):hover { z-index: 9000 !important; }
+/* While the pointer is on a card's tab, that card comes to the front, so
+   the tab isn't hidden under the card above. Only the tab: raising on any
+   hover let a card pull itself over one overlapping it, out of reach.
+   (Clicking a card brings it to the front for good: bringToFront.) */
+.dash-tile:not(.dash-tile--locked):has(> .dash-tile__grip:hover) { z-index: 9000 !important; }
 
 /* Picked for grouping (shift-click while arranging). */
 .dash-tile--selected {

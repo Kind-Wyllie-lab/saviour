@@ -786,14 +786,37 @@ function Dashboard() {
     if (key.startsWith("sound:")) return { id: key, type: "sound", target: key.slice("sound:".length) };
     return { id: key, type: "stream", target: key.slice("stream:".length) };
   };
-  const slotFor = (w, count) => {
-    const n = count % 6;
+  // Where a new card goes: the first free spot (scanning rows from the top
+  // left, on the snap grid) where it overlaps no card on the canvas as
+  // drawn; else under everything.
+  const slotFor = (w) => {
     const isStream = w.type === "stream";
-    const slotY = 24 + n * 28;
+    const width = isStream ? DEFAULT_TILE_W : PANEL_COL_W;
+    const estH = isStream ? Math.round(width / (String(w.target).includes(":") ? 4 : 16 / 9)) + 4
+      : PANEL_H_ESTIMATE;
+    const canvasW = canvasSize.width || 1200;
     const canvasH = canvasSize.height || 800;
+    const rects = canvasNode
+      ? [...canvasNode.querySelectorAll("[data-tile-id]")].map((el) => ({
+        x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }))
+      : [];
+    const g = ARRANGE_GAP;
+    const free = (x, y) => rects.every((r) => x + width + g <= r.x || r.x + r.w + g <= x
+      || y + estH + g <= r.y || r.y + r.h + g <= y);
+    let spot = null;
+    for (let y = g; !spot && y + estH <= canvasH; y += GRID) {
+      for (let x = g; x + width <= canvasW; x += GRID) {
+        if (free(x, y)) { spot = { x, y }; break; }
+      }
+    }
+    if (!spot) {
+      const bottom = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
+      spot = { x: g, y: Math.ceil((bottom + g) / GRID) * GRID };
+    }
+    const slotY = spot.y;
     const roomBelow = canvasH - slotY - ARRANGE_GAP - TILE_GRIP_PX;
     return {
-      x: 24 + n * 28,
+      x: spot.x,
       y: slotY,
       width: isStream ? DEFAULT_TILE_W : PANEL_COL_W, // panels stay content-sized
       ...(isStream ? {} : { maxHeight: Math.min(PANEL_MAX_H_CAP, Math.max(PANEL_MIN_H, roomBelow)) }),
@@ -807,7 +830,7 @@ function Dashboard() {
       // adding one saves it as a named view first, with the card on it.
       const name = window.prompt("Adding a card saves this layout as a view. Name it:", "Overview");
       if (!name || !name.trim()) return;
-      const { maxHeight: _mh, ...slot } = slotFor(w, widgetsRef.current.length);
+      const { maxHeight: _mh, ...slot } = slotFor(w);
       pendingCreateRef.current = true;
       saveView(viewPayload({
         id: undefined, name: name.trim(),
@@ -817,9 +840,20 @@ function Dashboard() {
       return;
     }
     setDraft((d) => {
-      const slot = slotFor(w, d.widgets.length);
+      const slot = slotFor(w);
       return { ...d, widgets: [...d.widgets, w], layout: { ...d.layout, [w.id]: slot } };
     });
+    // On a full view it goes under everything: bring it into sight.
+    // (Once it has drawn at its full height.)
+    setTimeout(() => {
+      const el = canvasNode?.querySelector(`[data-tile-id="${CSS.escape(w.id)}"]`);
+      if (!el) return;
+      const c = canvasNode;
+      const below = el.offsetTop + el.offsetHeight + ARRANGE_GAP - (c.scrollTop + c.clientHeight);
+      const above = c.scrollTop - (el.offsetTop - TILE_GRIP_PX - ARRANGE_GAP);
+      if (below > 0) c.scrollTo({ top: c.scrollTop + below, behavior: "smooth" });
+      else if (above > 0) c.scrollTo({ top: c.scrollTop - above, behavior: "smooth" });
+    }, 500);
   };
   // Auto arrange: the whole view laid out afresh for this screen (see
   // autoArrange.js), from each card's content height as drawn now. A card

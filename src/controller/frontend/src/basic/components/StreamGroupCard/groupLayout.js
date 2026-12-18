@@ -15,3 +15,24 @@ export function groupTitle(widget) {
   const allMoths = members.length > 0 && members.every((m) => String(m.target).includes(":"));
   return allMoths ? "AudioMoths" : `${members.length} streams`;
 }
+
+// A member whose picture can take any height (an AudioMoth spectrogram),
+// as opposed to a camera, which keeps its shape.
+export const isStretchy = (m) => String(m?.target).includes(":");
+
+// Whether the group can be given a height by dragging its corner: only when
+// something in it can take up the height.
+export const groupStretches = (widget) => (widget?.members ?? []).some(isStretchy);
+
+// Row sizes for a group that has been given a height: a row holding a
+// camera keeps the camera's shape ("auto"); rows of spectrograms only share
+// what's left.
+export function groupRows(widget) {
+  const members = widget?.members ?? [];
+  const cols = groupColumns(widget);
+  const rows = [];
+  for (let i = 0; i < members.length; i += cols) {
+    rows.push(members.slice(i, i + cols).every(isStretchy) ? "minmax(0, 1fr)" : "auto");
+  }
+  return rows.join(" ");
+}

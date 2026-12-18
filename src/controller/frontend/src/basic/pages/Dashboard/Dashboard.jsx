@@ -15,7 +15,7 @@ import { CARDS, CARD_BY_TYPE, READY_VIEWS } from "/src/basic/dashboard/registry"
 import { isSoundModule } from "/src/basic/dashboard/cards";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
 import StreamGroupCard from "/src/basic/components/StreamGroupCard/StreamGroupCard";
-import { groupColumns } from "/src/basic/components/StreamGroupCard/groupLayout";
+import { groupColumns, groupStretches } from "/src/basic/components/StreamGroupCard/groupLayout";
 import { autoArrange } from "./autoArrange";
 import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
@@ -1266,7 +1266,7 @@ function Dashboard() {
                   x={t.x}
                   y={t.y}
                   width={t.width}
-                  height={isGroup ? undefined : t.height}
+                  height={isGroup && !groupStretches(w) ? undefined : t.height}
                   maxHeight={t.maxHeight}
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
@@ -1276,7 +1276,7 @@ function Dashboard() {
                   gap={ARRANGE_GAP}
                   onGuides={setGuides}
                   bounds={canvasSize}
-                  onChange={(patch) => updateTile(w.id, isGroup ? widthOnly(patch) : patch)}
+                  onChange={(patch) => updateTile(w.id, isGroup && !groupStretches(w) ? widthOnly(patch) : patch)}
                   onRemove={draft.id ? () => removeWidget(w.id) : undefined}
                   locked={!arranging}
                   onAutoHeight={isStream && !mothSerial && !isFitStream(mod) ? undefined : noteAutoHeight(w.id)}

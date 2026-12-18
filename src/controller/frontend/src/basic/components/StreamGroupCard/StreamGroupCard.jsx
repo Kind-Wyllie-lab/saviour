@@ -1,6 +1,6 @@
 import React from "react";
 import "./StreamGroupCard.css";
-import { groupColumns, groupTitle } from "./groupLayout";
+import { groupColumns, groupRows, groupTitle } from "./groupLayout";
 
 
 // A dashboard card holding several stream cards, moved and resized as one.
@@ -36,7 +36,8 @@ export default function StreamGroupCard({ widget, renderMember, arranging, onCha
           </span>
         )}
       </div>
-      <div className="stream-group__grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+      <div className="stream-group__grid"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, "--group-rows": groupRows(widget) }}>
         {members.map((m) => (
           <div className="stream-group__cell" key={`${m.type}:${m.target}`}>{renderMember(m)}</div>
         ))}

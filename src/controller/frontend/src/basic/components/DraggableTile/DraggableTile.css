@@ -145,14 +145,19 @@ body.dash-tile-dragging * {
   top: 0;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 6;
-  height: 16px;
-  min-width: 64px;
-  padding: 0 22px 0 10px;
-  border-radius: 0 0 8px 8px;
-  background: color-mix(in srgb, var(--card-bg-color, #1e1e1e) 70%, var(--border-color, #888));
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  z-index: 8;
+  height: 18px;
+  min-width: 72px;
+  padding: 0 14px;
+  border-radius: 0 0 9px 9px;
+  /* The one drag handle, the same place on every card: it has to stand out
+     on a dark camera frame as well as on a plain card. */
+  background: var(--accent-color, #4a8cff);
+  color: #fff;
+  font-size: 11px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
 }
+.dash-tile__grip:hover { filter: brightness(1.15); }
 .dash-tile__grip,
 .dash-tile__resize {
   opacity: 0;
@@ -208,39 +213,10 @@ body.dash-tile-dragging .mjpeg-stream-card > .mjpeg-stream-header {
   .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header { opacity: 1; }
 }
 
-/* Cards with a title row are dragged by it; the pill is for the rest. */
-.dash-tile:has(.mjpeg-stream-header, .am-card__bar, .dcard__head, .hsw-header, .module-list-title) > .dash-tile__grip {
-  display: none;
-}
+/* The pill is the handle on every card; a title row still drags too. */
 .dash-tile .mjpeg-stream-header, .dash-tile .am-card__bar, .dash-tile .dcard__head,
 .dash-tile .hsw-header, .dash-tile .module-list-title { cursor: grab; }
 body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
-
-/* Make the handle findable. A stream's header strip overlays the picture
-   and used to let the pointer through everywhere but the label text, so
-   only the camera name could be grabbed: the whole strip is the handle
-   now, with grip dots before the label and a darker shade under the
-   pointer. Other cards' title rows tint on hover. */
-.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
-  pointer-events: auto;
-  cursor: grab;
-  padding-bottom: 14px;
-}
-/* While arranging (tiles unlocked) stream headers stay up, not hover-only,
-   so every handle is in view at once. */
-.dash-tile:not(.dash-tile--locked) .mjpeg-stream-card > .mjpeg-stream-header { opacity: 1; }
-.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-label::before,
-.dash-tile:not(.dash-tile--locked) .am-card__bar .am-card__label::before {
-  content: "⠿";
-  margin-right: 6px;
-  opacity: 0.85;
-}
-.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header:hover {
-  background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.15));
-}
-.dash-tile:not(.dash-tile--locked) :is(.am-card__bar, .dcard__head, .hsw-header, .module-list-title):hover {
-  background-color: color-mix(in srgb, var(--border-color, #888) 18%, transparent);
-}
 
 /* ✕ in the top-right corner on hover, where a close button is expected.
    Cards that have one keep that corner free: their own top-right controls
@@ -279,5 +255,10 @@ body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
    header strip: step it down below the strip whenever the strip shows. */
 .dash-tile__body .mjpeg-rec-dot { transition: top 0.12s ease; }
 .dash-tile:hover .dash-tile__body .mjpeg-rec-dot,
-.dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot,
-.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-rec-dot { top: 36px; }
+.dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot { top: 32px; }
+
+/* While arranging, controls overlaid on the picture start below the grip
+   tab so it never covers a button. */
+.dash-tile:not(.dash-tile--locked) .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header { padding-top: 20px; }
+.dash-tile:not(.dash-tile--locked) .am-card__bar { top: 22px; }
+.dash-tile:not(.dash-tile--locked):hover .dash-tile__body .mjpeg-rec-dot { top: 50px; }

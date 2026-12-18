@@ -764,20 +764,6 @@ function Dashboard() {
     return { ...d, widgets, layout };
   });
   const groupSelected = () => { groupCards([...selected]); setSelected(new Set()); };
-  // Every AudioMoth: the ones on the view (kept where they are) plus any the
-  // rig has that the view doesn't show yet.
-  const allMothTargets = () => moduleList.filter((m) => m.type === "microphone")
-    .flatMap((m) => mothSerials(m, audioLevels).map((sn) => `${m.id}:${sn}`));
-  const mothCardsOnView = widgets.filter((w) => w.type === "stream" && isMothTarget(w.target));
-  const groupAllMoths = () => {
-    const present = presentIds(widgets);
-    const extra = allMothTargets().filter((t) => !present.has(`stream:${t}`))
-      .map((t) => ({ type: "stream", target: t }));
-    groupCards(mothCardsOnView.map((w) => w.id), extra, slotFor({ type: "stream" }, widgets.length));
-    setSelected(new Set());
-  };
-  const canGroupAllMoths = mothCardsOnView.length
-    + allMothTargets().filter((t) => !presentIds(widgets).has(`stream:${t}`)).length >= 2;
   const updateGroup = (id, patch) => editView((d) => ({
     ...d,
     widgets: d.widgets.map((w) => {
@@ -1209,10 +1195,6 @@ function Dashboard() {
                 : `Put the ${selected.size} selected cards in one card, moved together`}>
               {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
             </button>
-            {canGroupAllMoths && (
-              <button type="button" className="dashboard-panel-toggle" onClick={groupAllMoths}
-                title="One card with every AudioMoth spectrogram, stacked">Group AudioMoths</button>
-            )}
             <button type="button" className="dashboard-panel-toggle" onClick={resetLayout}
               title="Clear the custom positions and re-flow the tiles">Reset layout</button>
             <button type="button" className="dashboard-panel-toggle" onClick={shuffleLayout}

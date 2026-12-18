@@ -48,9 +48,15 @@ export default function DraggableTile({
   useEffect(() => {
     const el = bodyRef.current;
     if (hasFixedH || !el) return;
-    const report = () => onAutoHeightRef.current?.(el.offsetHeight);
+    // The content's own height, even while a maxHeight cap makes it scroll
+    // (so the layout can tell how much room the card would like).
+    const report = () => {
+      const inner = el.firstElementChild;
+      onAutoHeightRef.current?.(inner ? Math.max(inner.scrollHeight, inner.offsetHeight) : el.offsetHeight);
+    };
     const ro = new ResizeObserver(report);
     ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
     report();
     return () => ro.disconnect();
   }, [hasFixedH]);

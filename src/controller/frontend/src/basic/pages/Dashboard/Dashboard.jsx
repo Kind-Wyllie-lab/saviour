@@ -16,6 +16,7 @@ import { isSoundModule } from "/src/basic/dashboard/cards";
 import SoundPlayWidget from "/src/basic/components/SoundPlayWidget/SoundPlayWidget";
 import StreamGroupCard from "/src/basic/components/StreamGroupCard/StreamGroupCard";
 import { groupColumns } from "/src/basic/components/StreamGroupCard/groupLayout";
+import { autoArrange } from "./autoArrange";
 import { streamInfo, isStreamModule } from "/src/basic/utils/moduleStreams";
 
 // MJPEG stream port by module type
@@ -46,40 +47,7 @@ const PANEL_H_ESTIMATE = 210; // fallback until a widget reports its real height
 const PANEL_MAX_H_CAP = 480;
 const PANEL_MIN_H = 160;
 const TILE_GRIP_PX = 2;       // tile border: the drag grip overlays the body, shown on hover
-const GROUP_HEAD_PX = 30;     // a stream group's title row (doesn't scale with it)
 const STREAM_TILE_CHROME = 2;  // tile border: grip and stream header overlay the picture
-
-// Random non-overlapping positions for tiles of the given sizes, all inside
-// a boxW x boxH canvas with `gap` between tiles and from the edges (so a
-// shuffle never adds scrollbars). Largest first, random spots; a dead end
-// restarts the whole arrangement. null when no arrangement was found.
-function shuffleRects(sizes, boxW, boxH, gap = ARRANGE_GAP, restarts = 80, tries = 300) {
-  const order = [...sizes].sort((a, b) => b.w * b.h - a.w * a.h);
-  for (let attempt = 0; attempt < restarts; attempt++) {
-    const placed = [];
-    const clash = (r) => placed.some((p) =>
-      r.x < p.x + p.w + gap && p.x < r.x + r.w + gap &&
-      r.y < p.y + p.h + gap && p.y < r.y + r.h + gap);
-    let ok = true;
-    for (const s of order) {
-      const spanX = boxW - s.w - 2 * gap;
-      const spanY = boxH - s.h - 2 * gap;
-      if (spanX < 0 || spanY < 0) return null; // this tile alone doesn't fit
-      let spot = null;
-      for (let i = 0; i < tries && !spot; i++) {
-        const r = { id: s.id, x: gap + Math.random() * spanX, y: gap + Math.random() * spanY,
-          w: s.w, h: s.h };
-        if (!clash(r)) spot = r;
-      }
-      if (!spot) { ok = false; break; }
-      placed.push(spot);
-    }
-    if (ok) {
-      return Object.fromEntries(placed.map((p) => [p.id, { x: Math.round(p.x), y: Math.round(p.y) }]));
-    }
-  }
-  return null;
-}
 
 // Default arrangement of stream cards of mixed shapes (16:9 cameras, 4:1
 // AudioMoth plots): for each column count, every card takes the column
@@ -394,7 +362,7 @@ function Dashboard() {
     } else {
       // The unsaved "default" view is never persisted — always recompute it
       // fresh (fitted stream grid + right-hand status column) so a refresh
-      // lands on the same layout as "Reset layout".
+      // lands on the default (Auto arrange) layout.
       setDraft({
         id: null, name: "", group: groupOfViewId(activeViewId),
         ready: readyOfViewId(activeViewId)?.key ?? "", widgets: [], layout: {},
@@ -444,7 +412,17 @@ function Dashboard() {
   // from the view wins; anything unplaced falls back to the auto arrangement —
   // status widgets in a fixed-width right-hand column, streams sized by a
   // fitted grid to fill the space to their left. This is also exactly what
-  // "Reset layout" produces (it just clears the explicit placements).
+  // what a view with no placements gets (Auto arrange, autoArrange.js).
+  // Each main card's shape (width / height): an AudioMoth card
+  // ("stream:<module>:<serial>") is 4:1 until resized, a camera its measured
+  // ratio, a group from its members.
+  const shapeOf = React.useCallback((w) => (w.type === GROUP_TYPE ? groupShape(w)
+    : CARD_BY_TYPE[w.type]?.place === "main" ? CARD_BY_TYPE[w.type].shape || 1
+    : String(w.target).includes(":") ? 4
+    : isFitStream(moduleList.find((m) => m.id === w.target)) ? 5 / 2
+    : ratios[w.id] || Object.values(ratios)[0] || 16 / 9), [moduleList, ratios]);
+  const isMainWidget = (w) => w.type === "stream" || w.type === GROUP_TYPE
+    || CARD_BY_TYPE[w.type]?.place === "main";
   const effectiveLayout = useMemo(() => {
     const canvasW = canvasSize.width || 1200;
     const canvasH = canvasSize.height || 800;
@@ -466,11 +444,6 @@ function Dashboard() {
     // fallback before the canvas has been measured.
     // Each card's shape: an AudioMoth card ("stream:<module>:<serial>") is
     // 4:1 until resized, a camera its measured ratio.
-    const shapeOf = (w) => (w.type === GROUP_TYPE ? groupShape(w)
-      : CARD_BY_TYPE[w.type]?.place === "main" ? CARD_BY_TYPE[w.type].shape || 1
-      : String(w.target).includes(":") ? 4
-      : isFitStream(moduleList.find((m) => m.id === w.target)) ? 5 / 2
-      : ratios[w.id] || Object.values(ratios)[0] || 16 / 9);
     const fit = streams.length
       ? packStreams(leftW - 2, canvasH - 4, streams.map(shapeOf))
       : null;
@@ -483,6 +456,16 @@ function Dashboard() {
     const ready = !draft.id && draft.ready && READY_VIEWS.find((v) => v.key === draft.ready);
     const readyLayout = ready?.layout?.({ moduleList, audioLevels, ratioOf: (id) => ratios[id] },
       { width: canvasW, height: canvasH }, widgets) ?? {};
+    // Nothing placed by hand or by the view: the Auto arrange layout (as
+    // the button makes it, from the cards' reported content heights).
+    if (canvasSize.width && !Object.keys(draft.layout).length && !Object.keys(readyLayout).length) {
+      return autoArrange({
+        mains: streams.map((w) => ({ id: w.id, shape: shapeOf(w) })),
+        panels: panels.map((w) => ({ id: w.id, type: w.type, h: autoHeights[w.id] ?? PANEL_H_ESTIMATE })),
+        box: { w: canvasW, h: canvasH }, gap: ARRANGE_GAP, grip: TILE_GRIP_PX, chrome: STREAM_TILE_CHROME,
+        panelW: PANEL_COL_W, panelCapH: PANEL_MAX_H_CAP,
+      });
+    }
     streams.forEach((w, i) => {
       if (draft.layout[w.id]) { out[w.id] = draft.layout[w.id]; return; }
       if (readyLayout[w.id]) { out[w.id] = readyLayout[w.id]; return; }
@@ -511,7 +494,7 @@ function Dashboard() {
     });
 
     return out;
-  }, [widgets, draft.layout, draft.id, draft.ready, canvasSize.width, canvasSize.height, autoHeights, ratios, moduleList, audioLevels]);
+  }, [widgets, draft.layout, draft.id, draft.ready, canvasSize.width, canvasSize.height, autoHeights, ratios, moduleList, audioLevels, shapeOf]);
 
   // Refs so the debounced auto-save closure always sees current values
   // without re-arming on every render.
@@ -838,85 +821,38 @@ function Dashboard() {
       return { ...d, widgets: [...d.widgets, w], layout: { ...d.layout, [w.id]: slot } };
     });
   };
-  const resetLayout = () => setDraft((d) => ({ ...d, layout: {} }));
-  // Shuffle: every visible tile keeps its size and moves to a random spot,
-  // none overlapping (sizes measured from the rendered tiles).
-  const [shuffleNote, setShuffleNote] = useState(null);
-  useEffect(() => {
-    if (!shuffleNote) return undefined;
-    const t = setTimeout(() => setShuffleNote(null), 8000);
-    return () => clearTimeout(t);
-  }, [shuffleNote]);
-  // Shrinking changes tiles' heights in ways an estimate can't follow (a
-  // TTL monitor's minimum height, a group's rows), so when tiles must
-  // shrink, shuffle does it in two steps: shrink, let the page lay the
-  // tiles out, then measure them again and place them (up to 4 rounds).
-  const shuffleLayout = (round = 0) => {
+  // Auto arrange: the whole view laid out afresh for this screen (see
+  // autoArrange.js), from each card's content height as drawn now. A card
+  // that had to be shortened gets that height (it scrolls inside); the
+  // rest stay content-sized. Undo puts the old layout back.
+  const autoArrangeNow = () => {
     const canvas = canvasNode;
     if (!canvas) return;
-    const measured = [...canvas.querySelectorAll("[data-tile-id]")].map((el) => ({
-      id: el.dataset.tileId, w: el.offsetWidth, h: el.offsetHeight }));
-    if (!measured.length) return;
-    setShuffleNote(null);
-    const isStreamId = (id) => id.startsWith("stream:");
-    // Streams and stream groups shrink with their width (a group's members
-    // follow it); other cards keep their width.
-    const scales = (id) => isStreamId(id) || id.startsWith("group:");
-    const boxW = canvas.clientWidth;
-    const boxH = canvas.clientHeight;
-    // A card taller than the screen is capped to it (it scrolls inside).
-    const capH = Math.max(PANEL_MIN_H, boxH - 2 * ARRANGE_GAP);
-    for (const m of measured) if (!scales(m.id) && m.h > capH) m.h = capH;
-    // Everything must land inside the visible canvas. If it won't at the
-    // current sizes, shrink the stream tiles (aspect-locked: only the video
-    // part scales, the header strip doesn't) a step at a time until it does.
-    let spots = null;
-    let scale = 1;
-    for (; scale >= 0.3 && !spots; scale = +(scale - 0.1).toFixed(2)) {
-      const chrome = (id) => (id.startsWith("group:") ? GROUP_HEAD_PX : STREAM_TILE_CHROME);
-      const sizes = measured.map((m) => (scales(m.id) && scale < 1
-        ? { id: m.id, w: Math.floor(m.w * scale),
-            h: Math.ceil(chrome(m.id) + (m.h - chrome(m.id)) * scale) }
-        : m));
-      // A grid step of gap: snapping each card to the grid afterwards moves
-      // it by up to half a step, so two neighbours can never end up touching.
-      spots = shuffleRects(sizes, boxW, boxH, Math.max(ARRANGE_GAP, GRID));
-      if (spots) break;
+    const natural = {};
+    for (const el of canvas.querySelectorAll("[data-tile-id]")) {
+      const body = el.querySelector(".dash-tile__body");
+      const inner = body?.firstElementChild;
+      natural[el.dataset.tileId] = Math.max(inner?.scrollHeight ?? 0, inner?.offsetHeight ?? 0)
+        || body?.scrollHeight || PANEL_H_ESTIMATE;
     }
-    if (spots && scale < 1 && round < 4) {
-      setDraft((d) => {
-        const layout = { ...d.layout };
-        for (const m of measured) {
-          if (!scales(m.id)) continue;
-          const prev = d.layout[m.id] || effLayoutRef.current[m.id] || { width: DEFAULT_TILE_W };
-          const next = { ...prev, width: Math.floor((prev.width || DEFAULT_TILE_W) * scale) };
-          if (isStreamId(m.id) && prev.height) next.height = Math.floor(prev.height * scale);
-          layout[m.id] = next;
-        }
-        return { ...d, layout };
-      });
-      setTimeout(() => shuffleLayout(round + 1), 150);
-      return;
-    }
-    if (!spots) {
-      // Can't fit even at 30%: leave the layout alone, and say so.
-      setShuffleNote("Too many cards to shuffle onto this screen without overlaps. Remove or shrink some first.");
-      return;
-    }
-    const heights = Object.fromEntries(measured.map((m) => [m.id, m.h]));
+    const list = widgetsRef.current;
+    const mains = list.filter(isMainWidget);
+    const panels = list.filter((w) => !isMainWidget(w));
+    const out = autoArrange({
+      mains: mains.map((w) => ({ id: w.id, shape: shapeOf(w) })),
+      panels: panels.map((w) => ({ id: w.id, type: w.type, h: natural[w.id] ?? autoHeights[w.id] ?? PANEL_H_ESTIMATE })),
+      box: { w: canvas.clientWidth, h: canvas.clientHeight }, gap: ARRANGE_GAP, grip: TILE_GRIP_PX,
+      chrome: STREAM_TILE_CHROME, panelW: PANEL_COL_W, panelCapH: PANEL_MAX_H_CAP,
+    });
     setDraft((d) => {
-      const layout = { ...d.layout };
-      for (const [id, pos] of Object.entries(spots)) {
-        const prev = d.layout[id] || effLayoutRef.current[id] || { width: DEFAULT_TILE_W };
-        const next = { ...prev, ...pos };
-        next.x = Math.round(next.x / GRID) * GRID; // land on the snap grid
-        next.y = Math.round(next.y / GRID) * GRID;
-        if (scales(id) && scale < 1) next.width = Math.floor((prev.width || DEFAULT_TILE_W) * scale);
-        if (isStreamId(id) && scale < 1 && prev.height) next.height = Math.floor(prev.height * scale);
-        // A content-sized panel keeps its measured height on this screen, so
-        // it can't grow past the bottom from its new spot (maxHeight isn't
-        // saved; see materialisedLayout).
-        if (!scales(id) && next.height == null) next.maxHeight = Math.min(heights[id], capH) - TILE_GRIP_PX;
+      const layout = {};
+      for (const [id, t] of Object.entries(out)) {
+        const next = { x: t.x, y: t.y, width: t.width };
+        if (t.maxHeight != null) {
+          next.maxHeight = t.maxHeight;
+          // Shortened below its content: fixed at that height (saved).
+          if (t.maxHeight + 2 < Math.min(natural[id] ?? Infinity, PANEL_MAX_H_CAP)) next.height = t.maxHeight;
+        }
         layout[id] = next;
       }
       return { ...d, layout };
@@ -1237,11 +1173,11 @@ function Dashboard() {
                 : `Put the ${selected.size} selected cards in one card, moved together`}>
               {selected.size >= 2 ? `Group ${selected.size}` : "Group"}
             </button>
-            <button type="button" className="dashboard-panel-toggle" onClick={resetLayout}
-              title="Clear the custom positions and re-flow the tiles">Reset layout</button>
-            <button type="button" className="dashboard-panel-toggle" onClick={() => shuffleLayout()}
-              title="Move every tile to a random spot, keeping sizes, none overlapping">Shuffle</button>
-            <span className="dashboard-saving-hint">{shuffleNote ?? savingHint}</span>
+            <button type="button" className="dashboard-panel-toggle" onClick={autoArrangeNow}
+              title="Lay the whole view out afresh for this screen: streams as large as they go, the other cards in columns beside them (Undo puts it back)">
+              Auto arrange
+            </button>
+            <span className="dashboard-saving-hint">{savingHint}</span>
             <button type="button" className="dashboard-panel-toggle dashboard-toolbar__done"
               onClick={() => { commitHistory(); setArranging(false); setGuides(null); }}
               title="Lock the cards in place">Done</button>

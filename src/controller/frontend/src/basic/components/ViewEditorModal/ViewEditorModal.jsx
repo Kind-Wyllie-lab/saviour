@@ -3,7 +3,7 @@ import socket from "/src/socket";
 import "./ViewEditorModal.css";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import CameraLimitsChart from "/src/basic/components/ConfigCard/CameraConfigCard/CameraLimitsChart";
-import { cameraPort } from "/src/basic/utils/streamUrls";
+import { cameraPort, snapshotUrl as snapshotUrlFor } from "/src/basic/utils/streamUrls";
 import {
   capFps, cropRect, intersect, modeLabel, nativeSize, outputSize, sensorExtent, viewRect,
 } from "/src/basic/utils/cameraView";
@@ -112,7 +112,7 @@ export default function ViewEditorModal({
     : null);
 
   const snapshotUrl = useMemo(
-    () => (moduleIp ? `http://${moduleIp}:${cameraPort(moduleId)}/snapshot.jpg?ts=${Date.now()}&k=${snapshotKey}` : null),
+    () => (moduleIp ? `${snapshotUrlFor(moduleIp, { port: cameraPort(moduleId) })}&k=${snapshotKey}` : null),
     [moduleIp, moduleId, snapshotKey],
   );
 

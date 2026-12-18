@@ -1,37 +1,33 @@
-import { useEffect, useState } from "react";
-import socket from "/src/socket";
-import UpdateProgressModal from "../UpdateProgressModal/UpdateProgressModal";
+import { buildBadge } from "/src/basic/utils/buildState";
+import { useNavigate } from "react-router";
+import useSessions from "/src/hooks/useSessions";
 import "./ModuleList.css";
 
+// Status word and dot colour per module status (the dot used to stay blank
+// for anything but READY / RECORDING / WAITING / OFFLINE).
+const STATUS = {
+  READY: ["Ready", "ready"],
+  RECORDING: ["Recording", "recording"],
+  WAITING: ["Waiting", "waiting"],
+  NOT_READY: ["Not ready", "waiting"],
+  OFFLINE: ["Offline", "offline"],
+  ERROR: ["Error", "error"],
+};
+const statusOf = (m) => {
+  const raw = String(m.online === false ? "OFFLINE" : m.status || "").toUpperCase();
+  const [text, cls] = STATUS[raw] ?? [raw.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()) || "-", "offline"];
+  return { raw, text, cls };
+};
+
 function ModuleList({ modules }) {
-  const [showRebootConfirm, setShowRebootConfirm] = useState(false);
-  const [updateStatuses, setUpdateStatuses] = useState({}); // { module_id: "updating" | { success, output } }
-  const [showUpdateProgress, setShowUpdateProgress] = useState(false);
-
-  useEffect(() => {
-    const handler = (data) => {
-      setUpdateStatuses(prev => ({
-        ...prev,
-        [data.module_id]: { success: data.success, output: data.output },
-      }));
-    };
-    socket.on("module_update_result", handler);
-    return () => socket.off("module_update_result", handler);
-  }, []);
-
-  const handleUpdateAll = () => {
-    const pending = {};
-    modules.forEach(m => { pending[m.id] = "updating"; });
-    setUpdateStatuses(pending);
-    setShowUpdateProgress(true);
-    socket.emit("send_command", { module_id: "all", type: "update_saviour", params: {} });
-  };
-
-  const handleRebootAll = () => {
-    socket.emit("send_command", { module_id: "all", type: "reboot", params: {} });
-    setShowRebootConfirm(false);
-  };
-
+  const navigate = useNavigate();
+  // A module in a session that failed shows "Session fault" (as the habitat
+  // list did) until that session is cleared.
+  const { sessionList } = useSessions();
+  const faulted = new Set((sessionList ?? []).filter((x) => x.state === "error")
+    .flatMap((x) => x.modules ?? []));
+  const statusFor = (m) => (faulted.has(m.id)
+    ? { raw: "SESSION_FAULT", text: "Session fault", cls: "error" } : statusOf(m));
   // Full IP is available via tooltip; the column only needs the last octet
   // to tell same-subnet devices apart at a glance.
   const lastOctet = (ip) => {
@@ -62,17 +58,24 @@ function ModuleList({ modules }) {
 
   // Track which group labels we've already rendered
   let lastGroup = undefined;
+  const online = modules.filter((m) => m.online !== false && m.status !== "OFFLINE").length;
 
   return (
     <div className="module-list-container card">
-      <h2>Module List</h2>
+      {/* Title row: the count. Fleet actions (reboot all, updates) live on
+          the System page. */}
+      <div className="module-list-title">
+        <span className="module-list-title__name">Modules</span>
+        <span className={`module-list-title__count ${online < modules.length ? "is-warn" : ""}`}>
+          {online}/{modules.length} online
+        </span>
+      </div>
 
       <div className="module-list">
-        {/* Header row */}
+        {/* Header row. No group column: the group headings already say it. */}
         <div className="module-list-header">
           <span>Module</span>
           <span>Status</span>
-          <span>Group</span>
           <span>IP</span>
           <span>Ver</span>
         </div>
@@ -92,20 +95,21 @@ function ModuleList({ modules }) {
               {showGroupHeader && !group && sortedModules.some(m => m.group) && (
                 <div className="module-group-header module-group-header--ungrouped">No group</div>
               )}
-              <div className="module-list-item">
+              <div className="module-list-item" role="link" tabIndex={0}
+                title={`${module.name || module.id} (${module.id}): open its settings`}
+                onClick={() => navigate(`/settings#${module.id}`)}
+                onKeyDown={(e) => { if (e.key === "Enter") navigate(`/settings#${module.id}`); }}>
                 <div className="module-list-item-start">
-                  <div className={`status-icon ${module.status?.toLowerCase()}`} />
-                  <span>{module.name}</span>
+                  <div className={`status-icon ${statusFor(module).cls}`} />
+                  <span>{module.name || module.id}</span>
                 </div>
-                <span>{module.status}</span>
-                <span className="module-group-cell">
-                  {group
-                    ? <span className="module-group-badge">{group}</span>
-                    : <span className="cell--muted">-</span>
-                  }
+                <span className={`module-status module-status--${statusFor(module).cls}`}
+                  title={faulted.has(module.id) ? "In a session that failed: see Recording" : statusFor(module).raw}>
+                  {statusFor(module).text}
                 </span>
                 <span className="module-ip" title={module.ip}>{lastOctet(module.ip)}</span>
-                <span className="module-version" title={module.version}>
+                <span className={`module-version${buildBadge(module) ? ` module-version--${buildBadge(module).cls}` : ""}`}
+                  title={buildBadge(module) ? `${module.version}\n${buildBadge(module).title}` : module.version}>
                   {formatVersion(module.version)}
                 </span>
               </div>
@@ -114,41 +118,6 @@ function ModuleList({ modules }) {
         })}
       </div>
 
-      {modules.length > 0 && (
-        <div className="bulk-actions">
-          <button className="bulk-btn" type="button" onClick={handleUpdateAll}
-            disabled={modules.some(m => updateStatuses[m.id] === "updating")}>
-            {modules.some(m => updateStatuses[m.id] === "updating") ? "Updating…" : "Update All"}
-          </button>
-          <button className="bulk-btn bulk-btn--danger" type="button" onClick={() => setShowRebootConfirm(true)}>
-            Reboot All
-          </button>
-        </div>
-      )}
-
-      {showUpdateProgress && (
-        <UpdateProgressModal
-          rows={modules.map(m => ({ id: m.id, name: m.name, status: updateStatuses[m.id] }))}
-          onClose={() => setShowUpdateProgress(false)}
-        />
-      )}
-
-      {showRebootConfirm && (
-        <div className="modal-overlay" onClick={() => setShowRebootConfirm(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <p>Reboot all <strong>{modules.length}</strong> module{modules.length !== 1 ? "s" : ""}?</p>
-            <p className="modal-subtext">Any active recordings will be interrupted.</p>
-            <div className="modal-buttons">
-              <button className="reset-button" type="button" onClick={handleRebootAll}>
-                Reboot All
-              </button>
-              <button className="save-button" type="button" onClick={() => setShowRebootConfirm(false)}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

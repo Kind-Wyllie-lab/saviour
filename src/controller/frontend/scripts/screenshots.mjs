@@ -42,7 +42,8 @@ const ALL_VARIANTS = ["basic", "loom", "apa", "habitat", "acoustic_startle"];
 //                                  button reads stopText (then shoot once more)
 //   ["each", itemSel, backSel]     click each match in turn, shoot, go back
 //   ["close", selector?]           click selector, else press Escape
-//   ["eval", fnSource]             run a function in the page (mock events)
+//   ["eval", fnSource]             run a function in the page (mock events);
+//                                  as the first step, returning false skips
 const FLOWS = [
   { page: "settings", name: "quick-setup", steps: [
     ["click", "button.quick-setup-btn"],
@@ -71,7 +72,7 @@ const FLOWS = [
     ["eval", `() => {
       const sel = document.querySelector("select.settings-device-select");
       const opt = sel && [...sel.options].find(o => /dual_camera_\\w+c0$/.test(o.value));
-      if (!opt) return;
+      if (!opt) return false;
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, opt.value);
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     }`],
@@ -88,7 +89,7 @@ const FLOWS = [
     ["eval", `() => {
       const sel = document.querySelector("select.settings-device-select");
       const opt = sel && [...sel.options].find(o => /dual_camera_\\w+c1$/.test(o.value));
-      if (!opt) return;
+      if (!opt) return false;
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, opt.value);
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     }`],
@@ -183,11 +184,14 @@ async function startVite(variant, port) {
   let log = "";
   proc.stdout.on("data", (d) => { log += d; });
   proc.stderr.on("data", (d) => { log += d; });
-  const url = `http://127.0.0.1:${port}/`;
+  // localhost, not 127.0.0.1: streams then come from <label>.localhost
+  // (streamUrls.mockOrigin), past the browser's 6-per-host limit.
+  const url = `http://localhost:${port}/`;
   for (let i = 0; i < 100; i++) {
     if (proc.exitCode !== null) throw new Error(`vite exited:\n${log}`);
     try {
-      if ((await fetch(url)).ok) return { proc, url };
+      // Probe the bound address (Node may resolve localhost to ::1).
+      if ((await fetch(`http://127.0.0.1:${port}/`)).ok) return { proc, url };
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -286,7 +290,8 @@ async function shootVariant(browser, variant, opts, port) {
         await el.click({ timeout: 8000 });
         await settle();
       } else if (op === "eval") {
-        await page.evaluate(`(${a})()`);
+        const ok = await page.evaluate(`(${a})()`);
+        if (ok === false && i === 0) return; // flow not on this variant
         await settle();
       } else if (op === "shoot") {
         await shoot(a ? `${base}--${a}` : base);

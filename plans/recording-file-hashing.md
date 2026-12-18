@@ -1,6 +1,15 @@
 # SHA-256 hashes for recorded files
 
-- **Status:** Phase 0 measured (2026-12-09); Phase 1 next
+- **Status:** Phase 0 measured (2026-12-09); Phase 1 built 2026-12-14
+  (`src/modules/file_hashes.py`, `tools/verify_session.py`); checked on the
+  desk fleet the same day; Phase 2 built 2026-12-14, clean session on the
+  desk fleet 2026-12-15; fault path (file changed on the module after
+  staging) checked on the desk fleet 2026-12-16, session
+  `hashfault-ttl_888a-163518Z`: quarantined on the module, not exported,
+  `export_integrity_fault` on the session (error message, `FAULT` line); the
+  alert itself unseen (no Teams/ntfy configured on the desk controller).
+  Open: a read-back mismatch on hardware, export time with read-back on a
+  long camera segment, `ptp4l` during a read-back
 - **Created:** 2026-10-09
 - **Owner:** ascottg
 - **CLAUDE.md ref:** "Open work → v1.0 / data loss" (export has no content
@@ -98,7 +107,7 @@ Config (module `base_config.json`):
 |-----|---------|---------|
 | `export.hash_algorithm` | `"sha256"` | Kept configurable only so the sums filename/format is explicit; not expected to change. |
 | `export.verify_readback` | `true` | Re-read and hash the share copy before deleting the source. |
-| `export.verify_readback_mbps` | TBD (Phase 0) | Read-back throttle. |
+| `export.verify_readback_mbps` | `100` (Mbit/s, as `max_bitrate_mb`) | Read-back throttle. |
 | `export.verify_max_retries` | `3` | Consecutive mismatches before a fault. |
 
 ### On the share: `SHA256SUMS` per module folder
@@ -174,7 +183,19 @@ latency on a loaded `hailo_camera` at 30 fps; `ptp4l` offset during an
 export with read-back on vs off. Settles the threaded-vs-inline question and
 the read-back throttle default.
 
-**Phase 1: hash at source + `SHA256SUMS` (~½-1 day).**
+**Phase 1: hash at source + `SHA256SUMS` (~½-1 day).** Built 2026-12-14:
+a low-priority worker hashes each staged file into the ledger (and any
+unhashed file in `to_export/` at start-up); the export hashes the copy as it
+streams (no extra read), fills a missing ledger entry from it and logs a
+mismatch with the staging hash (quarantine is phase 2); `SHA256SUMS` per
+module folder, digest in the manifest, `tools/verify_session.py` (reports
+unlisted files and folders with no sums; `--strict` fails on them). Hardware
+check 2026-12-14, `hashcheck-163403Z` (hailo_camera, microphone, sound, TTL;
+2 min): 17 files in 4 module folders, `sha256sum -c` and
+`verify_session.py --strict` both clean; the three module logs read show
+every hash taken at staging, none at export, none changed. Not yet covered:
+an hour-long camera segment (worker time on a loaded camera) and a
+dual_camera Pi (two ledgers, one per camera process).
 Ledger in `stage_file_for_export`, hash-at-export fallback, `SHA256SUMS`
 on the share, digest in the manifest, `tools/verify_session.py`. Already
 delivers the provenance value (motivation 2), with no behaviour change to
@@ -183,6 +204,30 @@ the export path.
 **Phase 2: verify-before-delete (~1-2 days).**
 Hash-checked copy, read-back, quarantine, retry cap, `export_integrity_fault`
 plus the controller handler and frontend alert. Delivers motivation 1.
+Built 2026-12-14: after the copy and `fsync`, the module re-reads the
+`PENDING_` share copy (`_hash_throttled`, paced to
+`export.verify_readback_mbps`, default 100 Mbit/s, the same as the egress
+shaping) and only renames it into place and lets the local copy go on a
+match. A mismatch removes the share copy and keeps the local file in
+`to_export/` for the next pass; the `verify_max_retries`-th mismatch in a
+row (in memory, reset on a match or a restart) sends one
+`export_integrity_fault` and the module keeps retrying. A file whose hash
+differs from its staging hash goes to `<recording_folder>/quarantine/` and
+is neither exported nor deleted (fault `source_changed`). On the
+controller the fault is written on the session (error message and time
+without changing its state, so a stopped session shows it on its detail
+page and a running one raises the fault modal), as a `FAULT` line in
+`session_events.log`, and as an alert (Teams/ntfy, `notify_session_faults`).
+The module config card's Export section has the switch and the read-back
+limit. `export.verify_readback: false` restores phase 1 behaviour.
+Desk fleet 2026-12-15, `readback-124752Z` (hailo_camera, microphone,
+sound, TTL; 2 min): every export complete, 17 files in 4 module folders,
+`sha256sum -c` and `verify_session.py --strict` clean; the hailo, sound and
+TTL logs show every file read back and matched (5, 3 and 3 verified, no
+mismatch, nothing quarantined), every hash from staging. Not yet checked on
+hardware: the fault path (a corrupted share copy or a file changed on the
+module's disk, end to end to the controller), export time with read-back on
+a long camera segment, and `ptp4l` offset during a read-back.
 
 **Phase 3 (optional): controller-side digest record** (tamper-evidence,
 cheap option), if requested.

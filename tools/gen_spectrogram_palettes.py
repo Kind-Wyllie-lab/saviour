@@ -52,7 +52,7 @@ DEFINED: dict[str, tuple[str, list[tuple[float, str]]]] = {
 }
 
 BAND_PRESETS = [
-    {"id": "rat_alarm", "label": "Alarm (22 kHz)",
+    {"id": "rat_alarm", "label": "Aversive (22 kHz)",
      "lo_hz": 18000, "hi_hz": 32000, "palette": "band_orange"},
     {"id": "rat_appetitive", "label": "Appetitive (50 kHz)",
      "lo_hz": 45000, "hi_hz": 96000, "palette": "band_blue"},

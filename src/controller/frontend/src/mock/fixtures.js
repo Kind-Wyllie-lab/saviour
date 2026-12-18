@@ -68,6 +68,11 @@ function makeModules() {
       group: "cameras",
       version: "v0.6.1-mock",
       config_sync_status: "SYNCED",
+      config: {
+        module: { name: "Home", group: "cameras" },
+        camera: { width: 1280, height: 720, fps: 30, manual_exposure: false, gain: 1.0,
+                  sync_mode: "server" },
+      },
     },
     "camera-module-c3d4": {
       id: "camera-module-c3d4",
@@ -81,6 +86,11 @@ function makeModules() {
       group: "cameras",
       version: "v0.6.1-mock",
       config_sync_status: "SYNCED",
+      config: {
+        module: { name: "Arena", group: "cameras" },
+        camera: { width: 1920, height: 1080, fps: 30, manual_exposure: true, exposure_time: 8000,
+                  gain: 2.0, sync_mode: "none" },
+      },
     },
     "microphone-module-e5f6": {
       id: "microphone-module-e5f6",
@@ -106,7 +116,7 @@ function makeModules() {
                       layout: "stacked", colormap: "inferno", colormap_stops: [],
                       colour_mode: "bands",
                       call_bands: [
-                        { id: "rat_alarm", label: "Alarm (22 kHz)", lo_hz: 18000,
+                        { id: "rat_alarm", label: "Aversive (22 kHz)", lo_hz: 18000,
                           hi_hz: 32000, palette: "band_orange", enabled: true },
                         { id: "rat_appetitive", label: "Appetitive (50 kHz)", lo_hz: 45000,
                           hi_hz: 96000, palette: "band_blue", enabled: true },
@@ -135,6 +145,9 @@ function makeModules() {
       checks: {},
       group: "other",
       version: "v0.6.1-mock",
+      // Module version sync: one module the controller couldn't update.
+      build_state: "behind",
+      build_error: "No space left on device",
       config_sync_status: "SYNCED",
       config: {
         module: { name: "Ephys sync", group: "other" },

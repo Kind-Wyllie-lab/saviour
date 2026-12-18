@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import "./FullscreenVideo.css";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
@@ -14,7 +15,9 @@ function FullscreenVideo({ ip, port = 8080, onClose }) {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  return (
+  // Into <body>, so no card's stacking context (a dashboard tile, the
+  // AudioMoth meter chips above it) can draw over the fullscreen view.
+  return createPortal(
     <div className="fullscreen-overlay">
       <div className="video-panel">
         {/* Video fills the overlay */}
@@ -36,7 +39,8 @@ function FullscreenVideo({ ip, port = 8080, onClose }) {
           ✕
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

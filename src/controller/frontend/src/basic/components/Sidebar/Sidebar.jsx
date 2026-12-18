@@ -6,6 +6,8 @@ import ConnectedClients from "/src/basic/components/ConnectedClients/ConnectedCl
 import { confirmIfOtherAdmins } from "/src/clients";
 import { setShuttingDown } from "/src/powerState";
 import useModules from "/src/hooks/useModules";
+import useReleaseCheck from "/src/hooks/useReleaseCheck";
+import ReleaseUpdate from "/src/basic/components/ReleaseUpdate/ReleaseUpdate";
 
 import "./Sidebar.css";
 import UoELogo from "/src/assets/logos/uofe_logo_alpha.png";
@@ -41,6 +43,7 @@ function Sidebar({ navItems }) {
   const location = useLocation();
   const { moduleList } = useModules();
   const recording = moduleList.some((m) => m.status === "RECORDING");
+  const release = useReleaseCheck();
   // Already on a locked page (or opened by its URL) when recording starts:
   // back to the dashboard, unless there are unsaved changes to lose.
   useEffect(() => {
@@ -511,7 +514,9 @@ function Sidebar({ navItems }) {
           <button
             type="button"
             className="sidebar-version-btn"
-            title="Go to System page to deploy updates"
+            title={release.available
+              ? `${release.latest.tag} is available: open System → Update`
+              : "Go to System page to deploy updates"}
             onClick={() => {
               if ("/system" === location.pathname) return;
               if (configDirty && !window.confirm(
@@ -524,6 +529,7 @@ function Sidebar({ navItems }) {
             }}
           >
             {version}
+            {release.available && <span className="sidebar-update-badge">{release.latest.tag} available</span>}
           </button>
         )}
         {hostname && <p className="sidebar-hostname">{hostname}</p>}
@@ -626,6 +632,8 @@ function Sidebar({ navItems }) {
 
             {/* ── Home: controller first, then modules ── */}
             {updateMode === null && (<>
+              <ReleaseUpdate recording={recording} />
+              <p className="update-manual-label">Or by hand:</p>
               {ctrlPhase === "done" && (
                 <p className="update-done">
                   Controller updated. Deploy to modules to bring them onto the same version.
@@ -656,8 +664,9 @@ function Sidebar({ navItems }) {
                     {stagingCurrent ? "Packaging…" : "Deploy to modules"}
                   </span>
                   <span className="update-mode-btn-hint">
-                    Push the code this controller is running
-                    {updateInfo ? ` (${updateInfo.running_version})` : ""} to every module
+                    Modules follow the controller's build by themselves between
+                    recordings; this pushes it
+                    {updateInfo ? ` (${updateInfo.running_version})` : ""} to every module now
                   </span>
                 </button>
               </div>

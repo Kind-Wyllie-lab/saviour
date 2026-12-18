@@ -2070,6 +2070,11 @@ configure_microphone() {
 
     tee /etc/udev/rules.d/99-audiomoth.rules > /dev/null <<'EOF'
 SUBSYSTEM=="usb", ATTRS{idVendor}=="16d0", ATTRS{idProduct}=="06f3", MODE="0666"
+# Configuration / firmware update (tools/audiomoth_flash.py): the unit's HID
+# interface on standard or USB/OFF firmware, and its serial bootloader.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="0002", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="0003", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2544", ATTRS{idProduct}=="0003", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
 EOF
     run_logged udevadm control --reload-rules
     run_logged udevadm trigger

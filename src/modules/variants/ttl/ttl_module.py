@@ -161,6 +161,9 @@ class TTLModule(Module):
         # Monitoring stream state
         self.monitor_stream = MJPEGStreamServer(
             render_fn=self._render_monitor_frame,
+            # /video_feed/fit?w=&h=: the same picture drawn at a dashboard
+            # card's size, so its text isn't scaled down to nothing.
+            render_key_fn=self._render_monitor_key,
             interval=0.05,
             logger=self.logger,
             name="TTL",
@@ -2515,8 +2518,28 @@ class TTLModule(Module):
             mean = tuple(int(sum(c[i] for c in cols) / len(cols)) for i in range(3))
             buf.append((mean, len(lit) / max(1, len(pixels))))
 
-    def _render_monitor_frame(self) -> bytes | None:
-        """Render a logic-analyser style MJPEG frame for all assigned pins."""
+    FIT_KEY = "fit"
+
+    def _render_monitor_key(self, key: str, args) -> bytes | None:
+        """/video_feed/fit?w=&h= (and /snapshot/fit.jpg): the monitor drawn
+        at w x h px, traces stretched to fill the height."""
+        if key != self.FIT_KEY:
+            return None
+        def px(name, default, lo, hi):
+            try:
+                return max(lo, min(hi, int(float(args.get(name, default)))))
+            except (TypeError, ValueError):
+                return default
+        return self._render_monitor_frame(px("w", 800, 200, 2400),
+                                          px("h", 0, 0, 1400) or None)
+
+    def _render_monitor_frame(self, width: int = 800,
+                              height: int | None = None) -> bytes | None:
+        """Render a logic-analyser style MJPEG frame for all assigned pins.
+
+        width/height: the picture's size; with a height the traces stretch
+        to fill it (text grows a little with them), without one each row is
+        its natural height (the plain /video_feed)."""
         try:
             active_logic = self.config.get("ttl.active_logic", "active_low")
 
@@ -2529,19 +2552,30 @@ class TTLModule(Module):
             pin_numbers = sorted(snapshot.keys())
             n_pins = len(pin_numbers)
 
-            WIDTH    = 800
+            WIDTH    = int(width)
             PADDING  = 12
-            STATE_W  = 110   # right-side badge
-            HEADER_H = 20
-            TRACE_H  = 44
+            STATE_W  = max(60, min(140, int(WIDTH * 0.14)))   # right-side badge
             GAP_H    = 14
+            TRACE_H  = 44
+            FS       = 0.40      # header text scale
+            n_rows = n_pins + len(led_names)
+            if height and n_rows:
+                # Fill the given height: traces share what the headers and
+                # gaps leave; text grows a little on tall traces.
+                fit = (height - PADDING - n_rows * (20 + GAP_H)) / n_rows
+                TRACE_H = int(max(16, min(400, fit)))
+                FS = max(0.40, min(0.65, 0.40 + (TRACE_H - 44) / 400))
+            HEADER_H = int(round(20 * FS / 0.40))
+            if height and n_rows:
+                TRACE_H = int(max(16, (height - PADDING - n_rows * (HEADER_H + GAP_H)) / n_rows))
             ROW_H    = HEADER_H + TRACE_H + GAP_H
 
             LED_HIST_H = TRACE_H   # colour over time, as tall as a pin trace
             LED_ROW_H  = HEADER_H + LED_HIST_H + GAP_H
 
-            height = max(n_pins * ROW_H + len(led_names) * LED_ROW_H + PADDING, 120)
-            frame = np.zeros((height, WIDTH, 3), dtype=np.uint8)
+            natural = max(n_pins * ROW_H + len(led_names) * LED_ROW_H + PADDING, 120)
+            frame_h = int(height) if height else natural
+            frame = np.zeros((max(frame_h, 60), WIDTH, 3), dtype=np.uint8)
 
             if n_pins == 0 and not led_names:
                 cv2.putText(frame, "No pins assigned",
@@ -2574,15 +2608,17 @@ class TTLModule(Module):
                 if desc:
                     parts.insert(0, str(desc).encode("ascii", "replace").decode())
                 cv2.putText(frame, "  |  ".join(parts),
-                            (trace_x0, y0 + 14),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.40, (180, 180, 180), 1)
+                            (trace_x0, y0 + int(HEADER_H * 0.7)),
+                            cv2.FONT_HERSHEY_SIMPLEX, FS, (180, 180, 180), 1,
+                            cv2.LINE_AA)
 
                 # ── Waveform ──────────────────────────────────────────────
                 ty0  = y0 + HEADER_H
                 ty1  = ty0 + TRACE_H
                 ymid = (ty0 + ty1) // 2
-                yhi  = ty0 + 6
-                ylo  = ty1 - 6
+                inset = max(3, min(10, TRACE_H // 7))
+                yhi  = ty0 + inset
+                ylo  = ty1 - inset
 
                 # Background and border
                 cv2.rectangle(frame, (trace_x0, ty0), (trace_x1, ty1), (22, 22, 22), -1)
@@ -2614,10 +2650,10 @@ class TTLModule(Module):
                 badge_col = ACTIVE_COL if is_active else INACTIVE_COL
                 cv2.rectangle(frame, (bx0, ty0), (bx1, ty1), badge_col, -1)
                 badge_txt = "ACTIVE" if is_active else "IDLE"
-                (tw, th), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+                (tw, th), _ = cv2.getTextSize(badge_txt, cv2.FONT_HERSHEY_SIMPLEX, FS + 0.05, 1)
                 cv2.putText(frame, badge_txt,
                             (bx0 + (bx1 - bx0 - tw) // 2, ty0 + (TRACE_H + th) // 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1)
+                            cv2.FONT_HERSHEY_SIMPLEX, FS + 0.05, (0, 0, 0), 1, cv2.LINE_AA)
 
                 # ── Row separator ─────────────────────────────────────────
                 if idx < n_pins - 1:
@@ -2629,7 +2665,7 @@ class TTLModule(Module):
                                   width=WIDTH, padding=PADDING, state_w=STATE_W,
                                   header_h=HEADER_H, hist_h=LED_HIST_H,
                                   row_h=LED_ROW_H,
-                                  sep_first=n_pins > 0)
+                                  sep_first=n_pins > 0, fs=FS)
 
             _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             return jpeg.tobytes()
@@ -2640,7 +2676,7 @@ class TTLModule(Module):
 
     def _render_led_rows(self, frame, strips, names, snapshot, *, y_start, width,
                          padding, state_w, header_h, hist_h, row_h,
-                         sep_first) -> None:
+                         sep_first, fs: float = 0.40) -> None:
         """LED strip rows under the pin traces: a header, the strip's colour
         over the window (lit LEDs' mean; bar height = share lit) and a swatch
         of the current colour."""
@@ -2658,8 +2694,8 @@ class TTLModule(Module):
             parts = [str(getattr(st, "label", "") or name), "LED STRIP",
                      f"{n_lit}/{len(pixels)} lit"]
             text = "  |  ".join(parts).encode("ascii", "replace").decode()
-            cv2.putText(frame, text, (x0, y0 + 14),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.40, (180, 180, 180), 1)
+            cv2.putText(frame, text, (x0, y0 + int(header_h * 0.7)),
+                        cv2.FONT_HERSHEY_SIMPLEX, fs, (180, 180, 180), 1, cv2.LINE_AA)
 
             hy0 = y0 + header_h
             hy1 = hy0 + hist_h
@@ -2682,9 +2718,9 @@ class TTLModule(Module):
             cv2.rectangle(frame, (bx0, hy0), (bx1, hy1), cur or (65, 65, 65), -1)
             label = "OFF" if cur is None else "ON"
             ink = (0, 0, 0) if cur is not None and sum(cur) > 300 else (230, 230, 230)
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fs + 0.05, 1)
             cv2.putText(frame, label, (bx0 + (bx1 - bx0 - tw) // 2, (hy0 + hy1 + th) // 2),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, ink, 1)
+                        cv2.FONT_HERSHEY_SIMPLEX, fs + 0.05, ink, 1, cv2.LINE_AA)
 
     def start_streaming(self) -> bool:
         """Start the MJPEG monitoring stream and pin sampling thread."""

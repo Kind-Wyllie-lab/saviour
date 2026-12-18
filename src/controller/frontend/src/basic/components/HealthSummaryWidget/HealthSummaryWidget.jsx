@@ -149,10 +149,21 @@ export default function HealthSummaryWidget() {
 
   return (
     <div className={`health-summary-widget card ${hasIssues ? "health-summary-widget--issues" : ""}`}>
+      {/* One small title row with the verdict, so the stats get the card. */}
       <div className="hsw-header">
-        <h2>System Health</h2>
-        <Link to="/system" className="hsw-view-link">View all →</Link>
+        <span className="hsw-title">Health</span>
+        {/* No verdict without data: a guest or a fresh controller has none. */}
+        {total === 0 ? (
+          <span className="hsw-verdict hsw-verdict--none">No data yet</span>
+        ) : (
+          <span className={`hsw-verdict ${hasIssues ? "val--warn" : "val--ok"}`}>
+            {hasIssues ? "Needs a look" : "All good"}
+          </span>
+        )}
+        <Link to="/system" className="hsw-view-link">System →</Link>
       </div>
+      {/* Stats: one column when narrow, two or three as the card widens. */}
+      <div className="hsw-grid">
 
       {displayedControllerMs != null && (
         <div className="hsw-row">
@@ -177,12 +188,12 @@ export default function HealthSummaryWidget() {
         </div>
       )}
 
-      <div className="hsw-row">
+      {total > 0 && <div className="hsw-row">
         <span className="hsw-label">Modules online</span>
         <span className={`hsw-value ${online < total ? "val--warn" : "val--ok"}`}>
           {online} / {total}
         </span>
-      </div>
+      </div>}
 
       {offline.length > 0 && (
         <div className="hsw-row hsw-alert">
@@ -239,8 +250,9 @@ export default function HealthSummaryWidget() {
         </div>
       )}
 
-      {total === 0 && !controllerHealth && (
-        <p className="hsw-empty">No health data yet</p>
+      </div>
+      {total === 0 && (
+        <p className="hsw-empty">Module health appears once the modules send heartbeats (about a minute after a restart).</p>
       )}
     </div>
   );

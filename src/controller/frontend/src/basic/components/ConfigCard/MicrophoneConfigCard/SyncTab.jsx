@@ -23,6 +23,54 @@ function Pin({ label, value, onChange, disabled }) {
   );
 }
 
+// The buzzer's hardware-timed PWM (needed above 10 kHz): the module writes
+// dtoverlay=pwm-pio,gpio=<pin> into the Pi's config.txt itself when the
+// buzzer is saved as a passive piezo; it works after a reboot.
+function PwmStatus({ module, status, unsaved, toneHz, loggedIn, isRecording }) {
+  const [rebooting, setRebooting] = useState(false);
+  const reboot = () => {
+    if (!window.confirm(`Reboot ${module.name || module.id} now? It is back in about a minute.`)) return;
+    socket.emit("send_command", { module_id: module.id, type: "reboot", params: {} });
+    setRebooting(true);
+  };
+  if (unsaved) {
+    return (
+      <div className="sensor-mode-info sensor-mode-info--muted">
+        Save: the module then sets up the buzzer pin&apos;s hardware PWM (a reboot may follow).
+      </div>
+    );
+  }
+  if (status.error) {
+    return <div className="sensor-mode-info sync-tab-warn">Buzzer PWM: {status.error}</div>;
+  }
+  if (status.pwm_ready) {
+    return (
+      <div className="sensor-mode-info sensor-mode-info--muted">
+        Hardware PWM on GPIO{status.pin}: any tone up to 90 kHz.
+      </div>
+    );
+  }
+  if (status.reboot_required) {
+    return (
+      <div className="sensor-mode-info sync-tab-warn" style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+        <span>The module set up hardware PWM for GPIO{status.pin}; it works after a reboot.
+          Until then the buzzer stops at 10 kHz.</span>
+        <button type="button" onClick={reboot}
+          disabled={!loggedIn || isRecording || rebooting}
+          title={!loggedIn ? "Sign in as admin" : isRecording ? "Not while recording" : undefined}>
+          {rebooting ? "Rebooting…" : "Reboot module"}
+        </button>
+      </div>
+    );
+  }
+  return toneHz > 10000 ? (
+    <div className="sensor-mode-info sync-tab-warn">
+      No hardware PWM on this pin (older module, or the module couldn&apos;t write its boot
+      settings): tones above 10 kHz won&apos;t play.
+    </div>
+  ) : null;
+}
+
 export default function SyncTab({ module, formData, setFormData, serials, labelFor,
                                   discovered }) {
   const isRecording = module.status === "RECORDING";
@@ -35,6 +83,11 @@ export default function SyncTab({ module, formData, setFormData, serials, labelF
     blockSize: Number(module.config?.microphone?.block_size ?? 0) || null,
   };
 
+  // What the module did about the buzzer's PIO PWM line in config.txt
+  // (microphone_module._sync_buzzer_boot_config).
+  const pwmStatus = module.config?.sync_pulse_status ?? {};
+  const pwmUnsaved = (sp.drive ?? "dc") !== (savedSp.drive ?? "dc")
+    || String(sp.buzzer_pin ?? "") !== String(savedSp.buzzer_pin ?? "");
   const [run, setRun] = useState(null);   // {state: running|done|error, ...}
   const [loggedIn, setLoggedIn] = useState(() => isLoggedIn());
   useEffect(() => onAuthChange(() => setLoggedIn(isLoggedIn())), []);
@@ -171,11 +224,9 @@ export default function SyncTab({ module, formData, setFormData, serials, labelF
             onChange={(e) => setSp("tone_hz", Number(e.target.value))} />
         </div>
       )}
-      {(sp.drive ?? "dc") === "pwm" && Number(sp.tone_hz) > 10000 && (
-        <div className="sensor-mode-info sensor-mode-info--muted">
-          Above 10 kHz the buzzer pin needs dtoverlay=pwm-pio,gpio={sp.buzzer_pin ?? "N"} in
-          the Pi's /boot/firmware/config.txt (docs/AV_SYNC_TEST.md).
-        </div>
+      {(sp.drive ?? "dc") === "pwm" && (
+        <PwmStatus module={module} status={pwmStatus} unsaved={pwmUnsaved}
+          toneHz={Number(sp.tone_hz ?? 4000)} loggedIn={loggedIn} isRecording={isRecording} />
       )}
       <div className="form-field">
         <label>Pulse length (ms):</label>

@@ -41,6 +41,11 @@ QUEUE_FILE = "/var/lib/saviour/controller/export_queue.json"
 
 class ExportQueue:
     MAX_RETRIES = 3
+    # Wait before attempt 2, 3, ... A share problem lasting more than a
+    # moment (a NAS restart, a permissions slip) used to burn all three
+    # attempts within one second and leave the files on the module until
+    # someone pressed Retry Export (desk fleet 2026-12-16).
+    RETRY_DELAYS_S = (30, 120)
 
     def __init__(self, config):
         self.logger = logging.getLogger(__name__)
@@ -67,6 +72,9 @@ class ExportQueue:
         # of exports since the session last had nothing active/queued), for
         # the session page's overall bar. Not persisted.
         self._wave_done: dict = {}
+        # module_id -> (export_path, attempt, due_at): a failed export waiting
+        # out RETRY_DELAYS_S before it is queued again.
+        self._waiting: dict = {}
 
     # How long (seconds) a dispatched start_export may go unanswered before
     # we assume the module missed it and re-dispatch on the next export_ready.
@@ -254,7 +262,12 @@ class ExportQueue:
                       "staged_bytes": staged(mid)}
                      for mid, path in self._rerun.items()]
             waves = {s: {"bytes_done": b} for s, b in self._wave_done.items()}
+            waiting = [{"module_id": mid, "export_path": path,
+                        "session": session_of(path), "attempt": attempt,
+                        "retry_at": due, "staged_bytes": staged(mid)}
+                       for mid, (path, attempt, due) in self._waiting.items()]
         return {"active": active, "queued": queued, "rerun": rerun,
+                "waiting": waiting,
                 "waves": waves, "max_concurrent": self._max_concurrent}
 
     def on_export_complete(self, module_id: str) -> None:
@@ -303,11 +316,21 @@ class ExportQueue:
                 export_path, attempt, *rest = meta
                 took = f" after {time.time() - rest[0]:.0f}s" if rest else ""
                 if attempt < self.MAX_RETRIES:
+                    delays = self.RETRY_DELAYS_S or (0,)
+                    delay = delays[min(attempt - 1, len(delays) - 1)]
                     self.logger.warning(
                         f"Export failed for {module_id}{took} (attempt {attempt}/{self.MAX_RETRIES}) "
-                        f"— re-queuing. Queue depth: {len(self._queue)}"
+                        f"— retrying in {delay:.0f}s. Queue depth: {len(self._queue)}"
                     )
-                    self._queue.append((module_id, export_path, attempt + 1))
+                    if delay > 0:
+                        self._waiting[module_id] = (export_path, attempt + 1,
+                                                    time.time() + delay)
+                        timer = threading.Timer(delay, self._release_retry,
+                                                args=(module_id,))
+                        timer.daemon = True
+                        timer.start()
+                    else:
+                        self._queue.append((module_id, export_path, attempt + 1))
                     is_final = False
                 else:
                     self.logger.error(
@@ -333,6 +356,30 @@ class ExportQueue:
     # -----------------------------------------------------------------------
     # Internal
     # -----------------------------------------------------------------------
+
+    def _release_retry(self, module_id: str) -> None:
+        """A waiting retry's delay is over: queue it, unless the module is
+        already exporting or queued again (a newer export_ready), whose pass
+        sweeps the same to_export/ folder anyway."""
+        with self._lock:
+            entry = self._waiting.pop(module_id, None)
+            if entry is None:
+                return
+            export_path, attempt, _due = entry
+            if module_id in self._active or any(
+                    mid == module_id for mid, *_ in self._queue):
+                self.logger.info(
+                    f"Retry for {module_id} dropped: already exporting/queued")
+                return
+            self._queue.append((module_id, export_path, attempt))
+            self._dispatch_next()
+            self._save()
+        facade = getattr(self, "facade", None)
+        if facade is not None:
+            try:
+                facade.export_queue_changed()
+            except Exception:  # noqa: BLE001 -- display only
+                pass
 
     def _dispatch_next(self) -> None:
         """Dispatch as many queued exports as concurrency allows.
@@ -360,9 +407,14 @@ class ExportQueue:
         """
         try:
             data = {
+                # A waiting retry is saved as queued: after a controller
+                # restart it simply goes now.
                 "queue": [
                     {"module_id": mid, "export_path": path, "attempt": attempt}
                     for mid, path, attempt in self._queue
+                ] + [
+                    {"module_id": mid, "export_path": path, "attempt": attempt}
+                    for mid, (path, attempt, _due) in self._waiting.items()
                 ],
                 "active": [
                     {"module_id": mid, "export_path": path, "attempt": attempt}

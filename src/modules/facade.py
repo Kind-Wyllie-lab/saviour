@@ -29,6 +29,10 @@ class ModuleFacade:
     def get_saviour_version(self) -> str:
         return self.module.version
 
+    def get_build_info(self) -> dict:
+        """build / build_pinned / missing_packages for the heartbeat."""
+        return self.module.build_info()
+
 
     def get_module_name(self) -> str:
         return self.module.get_module_name()

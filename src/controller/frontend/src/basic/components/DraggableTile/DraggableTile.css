@@ -5,7 +5,8 @@
   border: 1px solid var(--border-color, #444);
   border-radius: 8px;
   background: var(--card-bg-color, #1e1e1e);
-  overflow: hidden;
+  /* Visible: the grip tab hangs above the top edge. The body clips. */
+  overflow: visible;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   touch-action: none;
 }
@@ -62,6 +63,8 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border-radius: 7px;
 }
 
 /* "both"-resize tiles (health summary, module list, …): a fixed-height box
@@ -113,6 +116,7 @@
   position: absolute;
   right: 0;
   bottom: 0;
+  border-bottom-right-radius: 7px;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
@@ -133,4 +137,140 @@
 body.dash-tile-dragging,
 body.dash-tile-dragging * {
   user-select: none !important;
+}
+
+/* ── Chrome on hover ──────────────────────────────────────────────────────
+   The tile's content gets the whole tile: the drag grip is a small pill
+   overlaid at the top centre, and it, the ✕ and the resize corner appear
+   only while the pointer is over the tile (always shown on touch screens,
+   which have no hover). */
+.dash-tile__grip {
+  position: absolute;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  height: 18px;
+  min-width: 72px;
+  padding: 0 14px;
+  /* A folder tab on the card's top edge, outside the card, so it covers
+     nothing on it (labels, meters, buttons stay where they are). */
+  border-radius: 9px 9px 0 0;
+  /* The one drag handle, the same place on every card: it has to stand out
+     on a dark camera frame as well as on a plain card. */
+  background: var(--accent-color, #4a8cff);
+  color: #fff;
+  font-size: 11px;
+  box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.45);
+}
+.dash-tile__grip:hover { filter: brightness(1.15); }
+.dash-tile__grip,
+.dash-tile__resize {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:hover .dash-tile__grip,
+.dash-tile:focus-within .dash-tile__grip,
+body.dash-tile-dragging .dash-tile__grip { opacity: 1; }
+.dash-tile:hover .dash-tile__resize,
+body.dash-tile-dragging .dash-tile__resize { opacity: 0.75; }
+.dash-tile__resize { z-index: 6; }
+.dash-tile__body { flex: 1; }
+/* A resized ("both") tile's height comes from its style; a flex basis would
+   win over it (the card then followed its content's aspect ratio). */
+.dash-tile__body.dash-tile__body--fixed { flex: 0 0 auto; }
+@media (hover: none) {
+  .dash-tile__grip { opacity: 1; }
+  .dash-tile__resize { opacity: 0.75; }
+}
+
+/* Stream cards on a tile: the header (label + buttons) overlays the
+   picture instead of sitting above it. The label stays, on a shade; the
+   buttons fade in on hover. */
+.dash-tile__body .mjpeg-stream-card { position: relative; }
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  padding: 3px 6px 10px;
+  background: linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+  pointer-events: none;
+}
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header > * { pointer-events: auto; }
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header .mjpeg-stream-label {
+  color: #f0f0f0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  font-size: 0.8rem;
+}
+/* The whole header (label too) shows on hover only: camera frames carry
+   their own name and timestamp, which a label at rest would sit on. */
+.dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:hover .mjpeg-stream-card > .mjpeg-stream-header,
+.dash-tile:focus-within .mjpeg-stream-card > .mjpeg-stream-header,
+body.dash-tile-dragging .mjpeg-stream-card > .mjpeg-stream-header {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dash-tile__body .mjpeg-stream-card > .mjpeg-stream-header { opacity: 1; }
+}
+
+/* The pill is the handle on every card; a title row still drags too. */
+.dash-tile .mjpeg-stream-header, .dash-tile .am-card__bar, .dash-tile .dcard__head,
+.dash-tile .hsw-header, .dash-tile .module-list-title { cursor: grab; }
+body.dash-tile-dragging .dash-tile * { cursor: grabbing !important; }
+
+/* ✕ in the top-right corner on hover, where a close button is expected.
+   Cards that have one keep that corner free: their own top-right controls
+   (⚙, ⋯, System →, the AudioMoth chip) step left of it. */
+.dash-tile > .dash-tile__remove {
+  top: 3px;
+  right: 3px;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  z-index: 7;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--card-bg-color, #1e1e1e) 75%, transparent);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.dash-tile:has(> .dash-tile__remove) .mjpeg-stream-header,
+.dash-tile:has(> .dash-tile__remove) .dcard__head,
+.dash-tile:has(> .dash-tile__remove) .hsw-header,
+.dash-tile:has(> .dash-tile__remove) .module-list-title {
+  padding-right: 22px;
+}
+.dash-tile:has(> .dash-tile__remove) .am-card__bar { right: 26px; }
+.dash-tile:hover > .dash-tile__remove { opacity: 0.8; }
+.dash-tile > .dash-tile__remove:hover { opacity: 1; }
+@media (hover: none) { .dash-tile > .dash-tile__remove { opacity: 0.8; } }
+
+/* Locked (not arranging): title rows aren't drag handles. */
+.dash-tile--locked .mjpeg-stream-header, .dash-tile--locked .am-card__bar,
+.dash-tile--locked .dcard__head, .dash-tile--locked .hsw-header,
+.dash-tile--locked .module-list-title { cursor: auto; }
+
+/* The recording dot sits in the picture's top-left corner, under the
+   header strip: step it down below the strip whenever the strip shows. */
+.dash-tile__body .mjpeg-rec-dot { transition: top 0.12s ease; }
+.dash-tile:hover .dash-tile__body .mjpeg-rec-dot,
+.dash-tile:focus-within .dash-tile__body .mjpeg-rec-dot { top: 32px; }
+
+/* While the pointer is on a card's tab, that card comes to the front, so
+   the tab isn't hidden under the card above. Only the tab: raising on any
+   hover let a card pull itself over one overlapping it, out of reach.
+   (Clicking a card brings it to the front for good: bringToFront.) */
+.dash-tile:not(.dash-tile--locked):has(> .dash-tile__grip:hover) { z-index: 9000 !important; }
+
+/* Picked for grouping (shift-click while arranging). */
+.dash-tile--selected {
+  outline: 3px solid var(--accent-color, #4a8cff);
+  outline-offset: 2px;
 }

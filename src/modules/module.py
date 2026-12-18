@@ -28,6 +28,43 @@ from typing import Any
 INSTALL_DIR = "/usr/local/src/saviour"
 # Updates are downloaded and unpacked here (disk-backed; /tmp is RAM).
 UPDATE_WORK_PARENT = "/var/tmp"
+UPDATE_WORK_PREFIX = "saviour_update_"
+# A work dir older than this is a leftover, not an update in progress (one
+# takes about a minute; a sibling process on a dual_camera Pi may be mid-way).
+UPDATE_WORK_STALE_S = 600
+
+
+def clean_stale_update_dirs(parent: str = UPDATE_WORK_PARENT,
+                            stale_s: float = UPDATE_WORK_STALE_S,
+                            now: float | None = None) -> list[str]:
+    """Remove update work dirs (`saviour_update_*`) older than `stale_s`.
+
+    Each update used to leave one (~250 MB): the restart it triggers killed
+    the process while its `finally` was still deleting the dir. Twenty
+    deploys filled a sound module's 15 GB card (2026-12-16). Returns the
+    paths removed."""
+    import shutil
+    now = time.time() if now is None else now
+    removed = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return removed
+    for name in names:
+        if not name.startswith(UPDATE_WORK_PREFIX):
+            continue
+        path = os.path.join(parent, name)
+        try:
+            if not os.path.isdir(path) or os.path.islink(path):
+                continue
+            if now - os.path.getmtime(path) < stale_s:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            removed.append(path)
+    return removed
 
 # mend.sh exit code meaning "mend ran fine, but a bootloader/kernel setting
 # (NVMe APST / PSU_MAX_CURRENT) needs a reboot to take effect".
@@ -72,7 +109,8 @@ from src.modules.health import Health
 from src.modules.network import Network
 from src.modules.ptp import PTP, PTPRole
 from src.modules.recording import Recording
-from src.shared import sd_watchdog, timestamps
+from src.modules.status_led import BLINK, OFF, ON, StatusLed
+from src.shared import build_id, sd_watchdog, timestamps
 from src.shared.dep_check import missing_dependencies
 from src.shared.service_unit import PRIMARY_UNIT, camera_index, service_unit
 from src.shared.zip_extract import extract_preserving_permissions
@@ -173,6 +211,13 @@ class Module(ABC):
         self.module_id = self.generate_module_id(self.module_type)
         self.description = "No description" # A human readable description to be overridden by child classes
         self.version = self._get_version()
+        # Which package build is installed (plans/module-version-sync.md);
+        # an update restarts the process, so read once.
+        self.build = build_id.read_installed(INSTALL_DIR)
+        try:
+            self._missing_packages = missing_dependencies(INSTALL_DIR)
+        except Exception:  # noqa: BLE001 -- a broken pyproject mustn't stop the module
+            self._missing_packages = []
 
 
         self.logger.info(f"Initializing {self.module_type} module {self.module_id}, SAVIOUR {self.version}")
@@ -207,6 +252,12 @@ class Module(ABC):
         # Export progress for the controller's session page (files / bytes).
         self.export.on_progress = lambda p: self.facade.send_status(
             {"type": "export_progress", **p})
+        self.export.on_integrity_fault = lambda f: self.facade.send_status(
+            {"type": "export_integrity_fault", **f})
+        # Front-panel light (module.status_led_pin): on while recording,
+        # blinking on a hardware fault.
+        self.status_led = StatusLed(self.config.get, self._status_led_state,
+                                    logger=self.logger)
 
         # A registry of commands that the module can respond to
         self.command_callbacks = {
@@ -400,7 +451,7 @@ class Module(ABC):
         return {"result": "started"}
 
 
-    def update_saviour(self, controller_url: str = "") -> dict:
+    def update_saviour(self, controller_url: str = "", force: bool = True) -> dict:
         """Download and apply a staged update from the controller's HTTP endpoint.
 
         The controller serves the package at GET /update/package.  After rsync
@@ -415,6 +466,9 @@ class Module(ABC):
             return {"result": "error",
                     "output": "Recording -- not updating mid-session. Update after "
                               "the session stops."}
+        if self._build_pinned() and not force:
+            return {"result": "error",
+                    "output": "Pinned (update.pinned): not updating automatically."}
         import shutil
         import threading
         import urllib.request
@@ -445,7 +499,7 @@ class Module(ABC):
                 # On disk, not /tmp: /tmp is a RAM disk half the Pi's memory
                 # (496 MB on a 1 GB Pi), and the zip plus its contents
                 # didn't fit (ENOSPC, update never applied).
-                work_dir = tempfile.mkdtemp(prefix="saviour_update_",
+                work_dir = tempfile.mkdtemp(prefix=UPDATE_WORK_PREFIX,
                                             dir=UPDATE_WORK_PARENT)
                 tmp_zip = os.path.join(work_dir, "saviour_update.zip")
                 # Retry download — the controller may be mid-restart when we
@@ -541,6 +595,11 @@ class Module(ABC):
                         f"(install with internet access): {', '.join(missing)}"
                     )
 
+                # Delete the work dir now: the restart below kills this
+                # process, and a `finally` still deleting 250 MB then left
+                # the rest behind on every update.
+                shutil.rmtree(work_dir, ignore_errors=True)
+                work_dir = None
                 self.logger.info("Update applied — restarting module service")
                 self.communication.send_status({
                     "type": "cmd_ack",
@@ -729,6 +788,18 @@ class Module(ABC):
         threading.Thread(target=_do_mend, daemon=True, name="saviour-mend").start()
         return {"result": "started", "output": "mend.sh started"}
 
+
+    def _build_pinned(self) -> bool:
+        """update.pinned: a developer trying a fix on this Pi. The controller
+        then leaves its build alone (shown everywhere as a warning)."""
+        try:
+            return bool(self.config.get("update.pinned", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def build_info(self) -> dict:
+        return {"build": self.build, "build_pinned": self._build_pinned(),
+                "missing_packages": list(self._missing_packages)}
 
     def _recording_active(self) -> bool:
         """True while a session records. `self.is_recording` alone is only
@@ -1080,6 +1151,17 @@ class Module(ABC):
             self.logger.info("Module already running")
             return False
 
+        # Earlier updates' leftover work dirs, in the background (GBs on an
+        # SD card take a while; start-up shouldn't wait for it).
+        def _clean_update_leftovers():
+            removed = clean_stale_update_dirs()
+            if removed:
+                self.logger.info(
+                    f"Removed {len(removed)} leftover update dir(s) from "
+                    f"{UPDATE_WORK_PARENT}")
+        threading.Thread(target=_clean_update_leftovers, daemon=True,
+                         name="update-leftovers").start()
+
         # Wait for proper network connectivity (DHCP-assigned IP)
         if not self._wait_for_network_ready():
             self.logger.error("Failed to get proper network connectivity")
@@ -1092,6 +1174,7 @@ class Module(ABC):
 
         self.is_running = True
         self.start_time = timestamps.iso()
+        self.status_led.start()
         self.logger.info(f"Module started at {self.start_time}")
 
         # Update start time in command handler
@@ -1219,11 +1302,30 @@ class Module(ABC):
             self.logger.error(f"Error stopping module: {e}")
             return False
 
+        self.status_led.stop()
+
         # Confirm the module is stopped
         self.is_running = False
         self.logger.info(f"Module stopped at {timestamps.iso()}")
         return True
 
+
+    @command()
+    def test_status_led(self, pin=None, seconds=3):
+        """Config card's Test button: fast-blink the status LED (the card's
+        chosen pin, saved or not). Refused while recording, when the light
+        is showing that."""
+        if getattr(self.recording, "is_recording", False):
+            return {"result": "error",
+                    "message": "Recording: the LED is showing that now"}
+        return self.status_led.test(pin, seconds)
+
+    def _status_led_state(self) -> str:
+        if getattr(self.recording, "is_recording", False):
+            return ON
+        if getattr(self, "hardware_fault", None):
+            return BLINK
+        return OFF
 
     def generate_session_id(self, module_id="unknown"):
         """Start a new session for a module"""

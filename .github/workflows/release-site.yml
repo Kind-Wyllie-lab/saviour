@@ -1,0 +1,49 @@
+# Publishes the release packages rigs update from to GitHub Pages
+# (https://kind-wyllie-lab.github.io/saviour/releases/latest.json), so a rig's
+# web UI can check for and download an update through the user's browser
+# (plans/rig-updates.md). Only tags merged into main are published (rigs only
+# ever run main); the newest 3 are kept.
+name: Release site
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # every tag and origin/main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the release site
+        run: >
+          python -m src.controller.release_site --out site --keep 3
+          --ref origin/main --repo-url "${{ github.server_url }}/${{ github.repository }}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}releases/latest.json
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

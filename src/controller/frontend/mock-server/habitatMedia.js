@@ -290,10 +290,15 @@ function specColumn(world, box, t, occ, moving, out) {
 // A scrolling image: new columns are drawn at the right edge and the rest
 // shifted left, so each frame only computes the time since the last one.
 class Spectrogram {
-  constructor(world, column) {
+  // `column` ("B": all its boxes, stacked with gaps) or `only` (a list of
+  // boxes stacked with no gap and no labels: a microphone module's tile
+  // stream, /video_feed/_stack on a real module, cut up by the page).
+  constructor(world, column, only = null) {
     this.world = world;
-    this.boxes = world.layout.boxes.filter((b) => b.id[0] === column).map((b) => b.id);
-    this.h = this.boxes.length * (BAND_H + BAND_GAP) - BAND_GAP;
+    this.boxes = only ?? world.layout.boxes.filter((b) => b.id[0] === column).map((b) => b.id);
+    this.gap = only ? 0 : BAND_GAP;
+    this.labelled = !only;
+    this.h = this.boxes.length * (BAND_H + this.gap) - this.gap;
     this.img = image(SPEC_W, this.h);
     rect(this.img, 0, 0, SPEC_W, this.h, [10, 10, 14]);
     this.col = new Float32Array(BAND_H);
@@ -317,13 +322,13 @@ class Spectrogram {
         const x = SPEC_W - n + k;
         this.boxes.forEach((b, bi) => {
           specColumn(this.world, b, this.tLast, occ, moving[b], this.col);
-          const y0 = bi * (BAND_H + BAND_GAP);
+          const y0 = bi * (BAND_H + this.gap);
           for (let y = 0; y < BAND_H; y++) set(this.img, x, y0 + y, ramp(this.col[y]));
         });
       }
     }
     const out = { w: this.img.w, h: this.img.h, px: Buffer.from(this.img.px) };
-    this.boxes.forEach((b, bi) => text(out, 5, bi * (BAND_H + BAND_GAP) + 4, b, [240, 240, 240], 1, [0, 0, 0]));
+    if (this.labelled) this.boxes.forEach((b, bi) => text(out, 5, bi * (BAND_H + BAND_GAP) + 4, b, [240, 240, 240], 1, [0, 0, 0]));
     return out;
   }
 }
@@ -340,7 +345,12 @@ export function createHabitatMedia(params) {
   const now = () => Date.now() / 1000;
 
   // A fresh spectrogram per connection (each keeps its own scrolling buffer).
-  function renderer(label) {
+  function renderer(label, mic) {
+    const wanted = mic ? label.split(",") : [];
+    if (wanted.length && wanted.every((b) => boxes.has(b))) {
+      const spec = new Spectrogram(world, null, wanted);
+      return { fps: SPEC_FPS, frame: (t) => spec.frame((world.advance(t), t)) };
+    }
     if (boxes.has(label)) return { fps: CAM_FPS, frame: (t) => cameraFrame(world.advance(t), label, t) };
     if (columns.has(label)) {
       const spec = new Spectrogram(world, label);
@@ -352,7 +362,7 @@ export function createHabitatMedia(params) {
   // Handles a /mock-media request for a simulated label; false otherwise.
   return function handle(req, res, url) {
     const label = url.searchParams.get("label") || "";
-    const r = renderer(label);
+    const r = renderer(label, url.searchParams.get("mic") === "1");
     if (!r) return false;
     if (!url.pathname.startsWith("/stream")) {
       // A still: for a spectrogram, fill its window first.

@@ -59,6 +59,19 @@ function ExportConfigSection({ exportConfig, handleChange, moduleId }) {
           checked={cfg.delete_on_export ?? true}
           onChange={e => onChange("delete_on_export", e)} />
       </div>
+      <div className="form-field" title="Read each file back from the share and compare its SHA-256 before the module deletes its own copy">
+        <label>Check share copy before deleting:</label>
+        <input type="checkbox"
+          checked={cfg.verify_readback ?? true}
+          onChange={e => onChange("verify_readback", e)} />
+      </div>
+      <div className="form-field">
+        <label>Read-back limit (Mbps):</label>
+        <input type="number" min="1" step="1"
+          value={cfg.verify_readback_mbps ?? ""}
+          disabled={cfg.verify_readback === false}
+          onChange={e => onChange("verify_readback_mbps", e)} />
+      </div>
       <div className="form-field">
         <label>Max export bitrate (Mbps):</label>
         <input type="number" min="1" step="1"

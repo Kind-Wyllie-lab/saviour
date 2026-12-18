@@ -41,7 +41,8 @@ class Config:
     # camera.crop_rect are candidates to move here.
     _SIDECAR_SECTIONS = ("audiomoth_labels", "motor_learned_output",
                          "audiomoth_sync_offsets_ms", "audiomoth_settings",
-                         "sound_hardware", "led_strip_status")
+                         "sound_hardware", "led_strip_status",
+                         "sync_pulse_status")
     _SIDECAR_FILENAME = "runtime_state.json"
 
     # Configuration that should be loaded from environment variables

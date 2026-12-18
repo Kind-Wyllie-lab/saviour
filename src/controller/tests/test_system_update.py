@@ -166,6 +166,23 @@ class TestStageZip:
         assert meta["version"] == "v9.9-1-gdead"
         assert json.loads(mp.read_text())["size_bytes"] == os.path.getsize(zp)
 
+    def test_stamps_the_build_into_the_package_and_meta(self, tmp_path):
+        import hashlib
+
+        from src.shared import build_id
+        src = tmp_path / "src"
+        (src / "src").mkdir(parents=True)
+        (src / "src" / "a.py").write_text("x\n")
+        (src / build_id.BUILD_FILE).write_text('{"build": "old"}')  # not re-shipped
+        zp = tmp_path / "pkg.zip"
+        meta = su.stage_zip(version="v1", src_root=str(src), zip_path=str(zp),
+                            meta_path=str(tmp_path / "m.json"))
+        assert meta["build"] == build_id.compute(str(src))
+        assert meta["package_sha256"] == hashlib.sha256(zp.read_bytes()).hexdigest()
+        z = zipfile.ZipFile(zp)
+        assert z.namelist().count(build_id.BUILD_FILE) == 1
+        assert json.loads(z.read(build_id.BUILD_FILE))["build"] == meta["build"]
+
     def test_skips_every_virtualenv_not_only_env(self, tmp_path):
         # env-nwb / env-val on the controller tripled the package (327 MB
         # unpacked) and were installed on every module.
@@ -183,7 +200,7 @@ class TestStageZip:
         su.stage_zip(src_root=str(src), zip_path=str(zp),
                      meta_path=str(tmp_path / "m.json"))
         names = set(zipfile.ZipFile(zp).namelist())
-        assert names == {"src/a.py", "env-notes/n.txt"}
+        assert names == {"src/a.py", "env-notes/n.txt", ".saviour_build"}
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
     def test_skips_fifos_instead_of_blocking_on_them(self, tmp_path):
@@ -350,3 +367,53 @@ class TestReclaimTree:
     def test_missing_path_is_fine(self, tmp_path):
         with patch.object(su.os, "geteuid", return_value=0):
             assert su._reclaim_tree(str(tmp_path / "nope"), "pi") == 0
+
+
+def _release_zip(version: str, top: str = "saviour-v0.13/") -> bytes:
+    import io
+    import zipfile as zf
+    buf = io.BytesIO()
+    with zf.ZipFile(buf, "w") as z:
+        z.writestr(f"{top}src/__version__.py", f'__version__ = "{version}"\n')
+        z.writestr(f"{top}README", "hi")
+    return buf.getvalue()
+
+
+def test_package_version_reads_the_version_file():
+    from src.controller import system_update as su
+    assert su.package_version(_release_zip("v0.13")) == "v0.13"
+    assert su.package_version(_release_zip("v0.13", top="")) == "v0.13"
+    assert su.package_version(b"not a zip") is None
+
+
+def test_check_release_package():
+    import hashlib
+
+    from src.controller import system_update as su
+    data = _release_zip("v0.13")
+    sha = hashlib.sha256(data).hexdigest()
+    assert su.check_release_package(data, sha, "v0.13") is None
+    assert su.check_release_package(data, sha.upper(), "v0.13") is None
+    assert "SHA-256" in su.check_release_package(data[:-1] + b"x", sha, "v0.13")
+    assert "not v0.14" in su.check_release_package(data, sha, "v0.14")
+    other = _release_zip("v0.12-3-gabc")
+    assert "v0.12-3-gabc" in su.check_release_package(
+        other, hashlib.sha256(other).hexdigest(), "v0.13")
+
+
+
+class TestVersionFromFilename:
+    """Hand-uploaded packages: the version their filename names."""
+
+    def test_our_names_and_githubs(self):
+        from src.controller.system_update import version_from_filename as v
+        assert v("saviour-v0.13.zip") == "v0.13"
+        assert v("saviour-0.13.zip") == "v0.13"          # GitHub source zip
+        assert v("saviour-v0.13.1.zip") == "v0.13.1"
+        assert v("/tmp/x/saviour-0.14-rc1.zip") == "v0.14-rc1"
+
+    def test_no_version_in_name(self):
+        from src.controller.system_update import version_from_filename as v
+        assert v("saviour-main.zip") is None
+        assert v("backup.zip") is None
+        assert v("") is None

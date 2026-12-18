@@ -66,6 +66,11 @@ export default defineConfig(({ mode }) => {
         // as the old single-hardcoded-import approach. A broken/unmaintained
         // variant can't break a build that doesn't select it.
         'virtual:active-app': path.resolve(__dirname, `src/${variant}/App.jsx`),
+        // The variant's own dashboard cards and ready-made views, if it has
+        // any (src/<variant>/dashboardCards.jsx); else an empty list.
+        'virtual:variant-cards': fs.existsSync(path.resolve(__dirname, `src/${variant}/dashboardCards.jsx`))
+          ? path.resolve(__dirname, `src/${variant}/dashboardCards.jsx`)
+          : path.resolve(__dirname, 'src/basic/dashboard/noVariantCards.js'),
         // Data shared with the Python side (e.g. spectrogram_palettes.json),
         // so the frontend and the renderers can't drift apart.
         '@saviour-shared': path.resolve(__dirname, '../../shared'),

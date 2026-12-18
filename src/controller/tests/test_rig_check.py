@@ -323,3 +323,18 @@ def test_dual_camera_pi_counts_as_two_cameras():
     }
     item = evaluate(expected, modules)["items"][0]
     assert item["count"] == 2 and item["status"] == "ok"
+
+
+def test_a_module_on_another_build_is_faulty():
+    from src.controller import rig_check as rc
+    expected = rc.validate_profile([{"types": ["camera"], "min": 1}])
+    mods = {"cam": {"type": "camera", "name": "Top", "online": True,
+                    "status": "READY", "build_state": "behind",
+                    "build_error": "No space left on device"}}
+    item = rc.evaluate(expected, mods)["items"][0]
+    assert item["status"] == "faulty"
+    assert "No space left on device" in item["faulty"][0]["reason"]
+    mods["cam"]["build_state"] = "updating"
+    assert rc.evaluate(expected, mods)["items"][0]["status"] == "ok"
+    mods["cam"]["build_state"] = "current"
+    assert rc.evaluate(expected, mods)["items"][0]["status"] == "ok"

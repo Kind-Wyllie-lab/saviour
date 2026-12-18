@@ -7,6 +7,7 @@ soundfile writer, so the real recording threads run against in-memory
 stand-ins.
 """
 
+import itertools
 import sys
 import threading
 import time
@@ -856,3 +857,218 @@ def test_new_unit_on_the_bus_gets_its_external_mic(tmp_path):
     fake.calls.clear()
     m._check_audiomoths()                      # same units: no query at all
     assert fake.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Sample rate set at start-up (rack Pi 2026-12-16: units left at 384 kHz,
+# only one per USB 2 bus got bandwidth for the live monitor)
+# --------------------------------------------------------------------------- #
+
+class _Mic:
+    def __init__(self, serial, khz):
+        self.name = f"{khz}kHz AudioMoth USB Microphone"
+        self.id = f"alsa_input.usb-openacousticdevices.info_{khz}kHz_AudioMoth_USB_Microphone_{serial}-02.analog-stereo"
+
+
+def _rate_module(tmp_path, sequence):
+    """`sequence`: the mic lists successive scans return."""
+    m, _ = _make(tmp_path)
+    m.config.get.side_effect = lambda k, d=None: 192000 if k == "audiomoth.sample_rate" else d
+    scans = iter(sequence)
+    last = {"mics": []}
+
+    def find():
+        try:
+            last["mics"] = next(scans)
+        except StopIteration:
+            pass
+        m.mics = last["mics"]
+        m.audiomoths = {mm.re.split(r"-|_", x.id)[-3]: x.id for x in m.mics}
+    m._find_audiomoths = find
+    m.configure_audiomoth = MagicMock()
+    return m
+
+
+def test_rate_parsed_from_the_usb_name(tmp_path):
+    m = _rate_module(tmp_path, [[_Mic("AAAA", 384), _Mic("BBBB", 192)]])
+    m._find_audiomoths()
+    assert m._audiomoth_rates() == {"AAAA": 384000, "BBBB": 192000}
+
+
+def test_units_at_another_rate_are_configured_before_streaming(tmp_path):
+    m = _rate_module(tmp_path, [
+        [_Mic("AAAA", 384), _Mic("BBBB", 384)],
+        [_Mic("AAAA", 192)],                         # re-enumerating
+        [_Mic("AAAA", 192), _Mic("BBBB", 192)],
+    ])
+    with patch.object(mm.time, "sleep"):
+        m._match_sample_rate()
+    m.configure_audiomoth.assert_called_once()
+    assert m._audiomoth_rates() == {"AAAA": 192000, "BBBB": 192000}
+
+
+def test_units_already_at_the_rate_are_left_alone(tmp_path):
+    m = _rate_module(tmp_path, [[_Mic("AAAA", 192), _Mic("BBBB", 192)]])
+    m._match_sample_rate()
+    m.configure_audiomoth.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# Per-AudioMoth monitor tiles (/video_feed/<serial>), monitoring.off, dB range
+# --------------------------------------------------------------------------- #
+
+def _tile_module(tmp_path, cfg=None):
+    m, _ = _make(tmp_path)
+    cfg = {"audiomoth.sample_rate": 192000, **(cfg or {})}
+    m.config.get.side_effect = lambda k, d=None: cfg.get(k, d)
+    m.monitor_data_lock = threading.Lock()
+    m.peak_hold_data = {}
+    m._input_tag = lambda serial: ""
+    m._monitor_palette = mm.AudiomothModule._monitor_palette.__get__(m)
+    m._draw_band_key = lambda *a, **k: None
+    spec = [np.full(2049, -60.0, dtype=np.float32) for _ in range(20)]
+    m.monitor_data = {"AAAA": {"level_db": -40.0, "peak_db": -30.0,
+                               "spec_buffer": spec,
+                               "freqs": np.linspace(0, 96000, 2049),
+                               "timestamp": time.time()}}
+    return m
+
+
+def _jpeg_size(b):
+    import cv2
+    img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
+    return img.shape[1], img.shape[0]
+
+
+def test_tile_is_the_requested_size(tmp_path):
+    m = _tile_module(tmp_path)
+    assert _jpeg_size(m._render_tile("AAAA", {"w": "400", "h": "150"})) == (400, 150)
+
+
+def test_tile_size_is_clamped_and_bad_values_fall_back(tmp_path):
+    m = _tile_module(tmp_path)
+    assert _jpeg_size(m._render_tile("AAAA", {"w": "5", "h": "x"})) == (160, 200)
+
+
+def test_tile_for_an_unmonitored_unit_says_so(tmp_path):
+    m = _tile_module(tmp_path, {"monitoring.off": ["BBBB"]})
+    assert _jpeg_size(m._render_tile("BBBB", {})) == (640, 200)
+
+
+def test_monitor_off_lists_serials():
+    m = mm.AudiomothModule.__new__(mm.AudiomothModule)
+    m.config = MagicMock()
+    m.config.get.side_effect = lambda k, d=None: {"monitoring.off": ["A", 7]}.get(k, d)
+    assert m._monitor_off() == {"A", "7"}
+    m.config.get.side_effect = lambda k, d=None: {"monitoring.off": "junk"}.get(k, d)
+    assert m._monitor_off() == set()
+
+
+def test_db_range_fixed_auto_and_too_narrow():
+    m = mm.AudiomothModule.__new__(mm.AudiomothModule)
+    cfg = {}
+    m.config = MagicMock()
+    m.config.get.side_effect = lambda k, d=None: cfg.get(k, d)
+    spec = np.linspace(-90, -30, 1000)
+    assert m._spectrogram_db_range(spec) == (-80.0, 0.0)
+    cfg.update({"monitoring.db_floor": -70, "monitoring.db_ceiling": -65})
+    assert m._spectrogram_db_range(spec) == (-70.0, -60.0)
+    cfg["monitoring.db_auto"] = True
+    lo, hi = m._spectrogram_db_range(spec)
+    assert abs(lo - (np.percentile(spec, 10) - 3)) < 1e-6 and hi == lo + 50
+
+
+def test_off_units_get_no_monitor_thread(tmp_path):
+    m = _tile_module(tmp_path, {"monitoring.off": ["BBBB"],
+                                "monitoring.levels_hz": 0})
+    m.is_streaming = False
+    m.monitor_stream = MagicMock()
+    m.monitor_stream.start.return_value = True
+    m.network = MagicMock()
+    m.communication = None
+    started = []
+    m._monitor_audiomoth = lambda serial, mic_id: started.append(serial)
+    assert m.start_streaming()
+    for t in m.monitor_threads:
+        t.join(1)
+    assert started == ["AAAA"]
+
+
+def test_stack_renders_the_named_units_in_order(tmp_path):
+    m = _tile_module(tmp_path)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ,AAAA", "w": "300", "h": "100"})
+    assert _jpeg_size(jpeg) == (300, 300)
+    assert m._render_tile("_stack", {"serials": ""}) is None
+    many = ",".join(["AAAA"] * 20)
+    assert _jpeg_size(m._render_tile("_stack", {"serials": many, "h": "60"}))[1] == 60 * 8
+
+
+def test_stack_takes_a_height_per_unit(tmp_path):
+    m = _tile_module(tmp_path)
+    # hs: one height per serial; bad / missing entries fall back to h, out of
+    # range ones are clamped to 60-900.
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ,AAAA", "w": "300",
+                                     "h": "100", "hs": "200,x"})
+    assert _jpeg_size(jpeg) == (300, 200 + 100 + 100)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300", "hs": "5,5000"})
+    assert _jpeg_size(jpeg) == (300, 60 + 1400)
+
+
+def test_stack_takes_a_width_per_unit_padded_to_the_widest(tmp_path):
+    m = _tile_module(tmp_path)
+    jpeg = m._render_tile("_stack", {"serials": "AAAA,ZZZZ", "w": "300",
+                                     "ws": "500,240", "hs": "100,80"})
+    assert _jpeg_size(jpeg) == (500, 180)
+
+
+# ---------------------------------------------------------------------------
+# Live spectrogram time axis
+# ---------------------------------------------------------------------------
+
+def test_time_ticks_put_now_at_the_right_edge():
+    from src.modules.variants.microphone.microphone_module import AudiomothModule as M
+    ticks = M._time_ticks(3.0, 500)
+    assert ticks[0] == (0.0, 500)                      # 0 s at the right edge
+    assert [t for t, _ in ticks] == [0.0, 1.0, 2.0, 3.0]
+    assert ticks[-1][1] == 0                           # -3 s at the left edge
+    assert [M._tick_label(t) for t, _ in ticks] == ["0", "-1", "-2", "-3"]
+
+
+def test_time_ticks_space_out_and_stay_inside_the_window():
+    from src.modules.variants.microphone.microphone_module import AudiomothModule as M
+    for span, w in [(3.0, 150), (3.0, 1200), (10.0, 900), (60.0, 200), (0.4, 300)]:
+        ticks = M._time_ticks(span, w)
+        xs = [x for _, x in ticks]
+        assert ticks[0][0] == 0.0 and all(0 <= x <= w for x in xs)
+        assert all(t <= span + 1e-9 for t, _ in ticks)
+        assert len(ticks) >= 2 or span < 0.25
+        gaps = [a - b for a, b in itertools.pairwise(xs)]
+        assert all(g >= 40 for g in gaps)
+    assert M._time_ticks(0, 500) == [] and M._time_ticks(3.0, 0) == []
+
+
+def _axis_strip(cell, px0, py1, w=400):
+    """The bottom few rows of the plot, where tick marks are drawn."""
+    return cell[py1 - 4:py1, px0 + 2:px0 + w]
+
+
+def test_spectrogram_draws_the_time_axis_on_a_normal_card(tmp_path):
+    cell, _, px0 = _render_spectrogram(tmp_path, {"colormap": "grayscale"}, lines_hz=())
+    py1 = 30 + (300 - 45)
+    strip = _axis_strip(cell, px0, py1)
+    # Tick marks are light grey on the (dark, quiet) spectrogram.
+    assert (strip.max(axis=2) > 150).any()
+
+
+def test_small_spectrogram_skips_the_time_axis(tmp_path):
+    m, _ = _make(tmp_path)
+    cfg = {"monitoring.freq_lo_hz": 0, "monitoring.freq_hi_hz": 96000,
+           "monitoring.colormap": "grayscale"}
+    m.config.get.side_effect = lambda key, default=None: cfg.get(key, default)
+    m.peak_hold_data = {}
+    frame = np.full(960, -80.0, dtype=np.float32)
+    data = {"spec_buffer": [frame] * 50, "timestamp": time.time(),
+            "level_db": -30.0, "peak_db": -20.0}
+    cell = m._render_cell(640, 50, "AAAA", data, "spectrogram", "band", 192000, bare=True)
+    py1 = 4 + (50 - 8)
+    assert not (_axis_strip(cell, 40, py1).max(axis=2) > 150).any()

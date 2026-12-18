@@ -1,6 +1,34 @@
 # Module version sync: the controller's build is the fleet's build
 
-Status: proposed 2026-12-14, nothing built.
+Status: built 2026-12-16 (steps 1-4 except `protocol_version`). Step 5 on
+the desk fleet: after the deploy that brought it in and after a
+controller-only deploy (`SYNC_ONLY=1`), all four modules converged by
+themselves, two at a time (~3 min). An update deferred by a recording
+seen on hardware 2026-12-16 (the recording TTL updated only after its stop).
+
+**Built as:** `src/shared/build_id.py` (build = hash of `src/` minus the
+frontend, `scripts/`, `tools/`, `hailo_models/` and the top-level install
+scripts; local clutter and frontend-only changes don't count), stamped by
+`stage_zip` into the package as `.saviour_build` and into `update_meta.json`
+(`build`, `package_sha256`). Modules report `build`, `build_pinned`
+(`update.pinned`) and `missing_packages` in every heartbeat. The controller's
+`module_build_sync.py` (pure; on `Modules`) keeps each module's
+`build_state` (`current` / `updating` / `behind` / `pinned` /
+`needs_packages` / `unknown`), serialised with every module. `web.py`'s
+sync thread restages at startup when the controller's own build differs
+from the staged one (an uploaded package not yet installed is left alone
+for an hour), then every 20 s sends `update_saviour` with `force: false`
+to modules that are behind, online and not recording, at most 2 at once,
+retries 2 min apart ×3 then hourly, an update that brings no new build in
+6 min counts as failed. `updates.sync_modules` (controller) turns it off.
+Rig check: behind / pinned / needs_packages = faulty with the reason;
+`/api/v1/state` `modules.behind`; `POST /api/v1/sessions` refuses with
+`409 modules_behind` unless `allow_mixed_builds`; session metadata carries
+`software_build` and each module's `build` / `build_state`; System page
+badge (OLD BUILD / UPDATING / PINNED / NEEDS PACKAGES) and the module list
+version coloured. The web UI's own session start relies on the rig check's
+confirmation (only for modules in the rig profile). Not built:
+`protocol_version`; a web-UI start gate beyond the rig check.
 
 ## Why
 

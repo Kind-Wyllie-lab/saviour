@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router";
 import FullscreenVideo from "../FullscreenVideo/FullscreenVideo";
 import SnapshotButton from "../SnapshotButton/SnapshotButton";
+import AudioMothTiles from "/src/basic/components/AudioMothTiles/AudioMothTiles";
 import StreamImage from "/src/basic/components/StreamImage/StreamImage";
 import { videoFeedUrl } from "/src/basic/utils/streamUrls";
 import "./MJPEGStreamCard.css";
@@ -33,7 +34,10 @@ const MAX_RECONNECTS = 10;
  * into view — a backgrounded or off-screen card tears its connection down
  * instead of decoding frames and leaking sockets forever.
  */
-function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspectRatio, syncStatus, className = "", settingsId }) {
+function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspectRatio, syncStatus, className = "", settingsId, module }) {
+  // A microphone module's monitor is one tile per AudioMoth (AudioMothTiles),
+  // laid out here; every other stream is a single picture.
+  const micTiles = module?.type === "microphone";
   const [fullscreen, setFullscreen] = useState(false);
   const [streamKey, setStreamKey] = useState(Date.now());
   // Actual aspect ratio of the stream, discovered from the first loaded
@@ -241,7 +245,21 @@ function MJPEGStreamCard({ ip, port = 8080, label, isRecording = false, onAspect
               for the identical bare URL instead of opening a genuinely new
               multipart connection, leaving the frame frozen even after a
               "successful" reconnect. */}
-          {active && (
+          {active && micTiles && (
+            <AudioMothTiles
+              key={streamKey}
+              module={module}
+              port={port}
+              layoutKey={`card.${module.id}`}
+              height={120}
+              onLoad={() => {
+                clearTimeout(stallTimer.current);
+                reconnectCount.current = 0;
+                setRestarting(false);
+              }}
+            />
+          )}
+          {active && !micTiles && (
             <StreamImage
               key={streamKey}
               ref={imgRef}

@@ -1,0 +1,11 @@
+.fit-card { display: flex; flex-direction: column; position: relative; padding: 0; }
+/* Unsized (content-sized tile, narrow-screen grid): 5:2 until resized. */
+.fit-card .fit-card__pic { position: relative; width: 100%; aspect-ratio: 5 / 2; min-height: 60px; cursor: zoom-in; }
+.dash-tile__body--fixed > .fit-card { height: 100%; }
+.dash-tile__body--fixed .fit-card .fit-card__pic { aspect-ratio: auto; flex: 1; }
+.fit-card__pic img, .fit-full__pic img { width: 100%; height: 100%; display: block; object-fit: fill; }
+.fit-full { display: flex; }
+.fit-full__pic { flex: 1; margin: 20px; min-height: 0; }
+/* The TTL picture puts its first line's label top-left; the dot sits in the
+   empty end of that label row instead. */
+.fit-card .mjpeg-rec-dot { left: auto; right: 8px; }

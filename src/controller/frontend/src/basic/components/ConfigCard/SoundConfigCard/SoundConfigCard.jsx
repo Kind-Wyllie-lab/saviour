@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import StatusLedField from "/src/basic/components/ConfigCard/StatusLedField";
 import socket from "/src/socket";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
 import { useConfigForm } from "../useConfigForm";
@@ -256,6 +257,8 @@ function SoundConfigCard({ id, module, clipboard, onCopy }) {
               <input type="text" value={formData?.module?.group ?? ""}
                 onChange={(e) => handleChange(["module", "group"], e)} />
             </div>
+            <StatusLedField value={formData?.module?.status_led_pin} moduleId={module.id}
+              onChange={v => handleChange(["module", "status_led_pin"], { target: { type: "text", value: v } })} />
           </>
         )}
 

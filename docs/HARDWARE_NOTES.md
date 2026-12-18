@@ -10,6 +10,66 @@ Full hardware findings, moved verbatim from `CLAUDE.md` on 2026-10-06
 - **External microphone input** (hardware ≥ AudioMoth 1.2.1 / USB Microphone 1.0.0, firmware ≥ 1.3.2): `AudioMoth-USB-Microphone microphone` lists each unit's inputs, `(…)` round the active one (`int (ext)` = external available and in use). It takes no serial on the query form (`microphone <serial>` → "Could not parse arguments"); `microphone int|ext <serial>` switches. Found 2026-11-11 with an EM258: the firmware switches to the external mic by itself when one is plugged in, and switching either way does **not** re-enumerate the USB device (same PipeWire device, nothing in `dmesg`). Buzz-to-audio timing on the EM258 matched the internal mic within ~0.2 ms (`docs/AV_SYNC_TEST.md` → External microphones), so one sync calibration serves both inputs. **A switch sent soon after an `update`/`config`, with a `microphone` query in between, is silently dropped** (firmware 1.3.2: "Sent MICROPHONE command", but the unit stays put and the *next* switch lands it one behind); a switch takes ~0.7 s to show in the query. The module waits 1 s after an update before any `microphone` command and confirms each switch by polling, resending once.
 - **Monitoring and recording use separate soundcard recorders** on the same physical device. PipeWire supports multiple simultaneous readers, so this is intentional and works correctly.
 
+### Flashing AudioMoth firmware from the Pi (2026-12-15)
+
+`tools/audiomoth_flash.py` (`list`, `download`, `flash --all|--device`)
+does the AudioMoth Flash App's non-destructive flash from the module Pi:
+HID message 0x0A puts a unit on USB Microphone or standard firmware into its
+serial bootloader (`2544:0003`, "EFM32 USB CDC serial port device"), XMODEM-CRC
+upload, bootloader `c` CRC checked against the release's Flash CRC
+(CRC-16/XMODEM of the 240 KB area, 0xFF-padded: 1.3.4 = `1CB3`). First run on
+the rack Pi (`microphone_8803`): three units 1.3.2 → 1.3.4, bootloader 1.02,
+421 blocks each, CRC matched. Two things seen:
+
+- **The bootloader greets the port as it opens** and the tty echoes that
+  back before pyserial turns echo off, so the unit answers `?` to each echoed
+  character for a moment; the tool waits for the line to go quiet first.
+- **After the reset the unit stayed off USB** (disconnect, no re-enumeration)
+  until the Pi was rebooted, which power-cycles the USB ports. A missing unit
+  after a matched CRC is not a failed flash.
+
+USB Microphone firmware shows as the configuration device `10c4:0002`
+("AudioMoth") while the unit's switch is at **USB/OFF**, and as a microphone
+(`16d0:06f3`) at **DEFAULT** or **CUSTOM**; the module only sees the latter.
+`/dev/hidraw*` is root-only unless `saviour-config`'s udev rules (2026-12-15)
+are in place.
+
+### USB bandwidth: AudioMoths per Pi 5 USB 2 bus (2026-12-16)
+
+A Pi 5 has two USB 2 buses (`usb 1-*`, `usb 3-*`), two ports each. An
+AudioMoth is a full-speed device; at **384 kHz** the first unit on a bus
+takes the bandwidth and the second gets `Not enough bandwidth for
+altsetting 1` in the kernel log and streams nothing (rack Pi, 4 units: the
+live monitor drew 2 of 4, one per bus). Units keep the last rate they were
+set to, and the module used to open the monitor at that rate until the first
+recording reconfigured them; it now sets `audiomoth.sample_rate` at start-up
+when any unit differs. **Four units per Pi means 192 kHz or below**;
+384 kHz allows one per bus (two per Pi). Not yet confirmed: four at 192 kHz
+streaming together for an hour.
+
+### 19-inch microphone rack unit (2026-12-15)
+
+Four microphone module Pis in one 1U rack unit, 16 front-panel 3.5 mm line
+inputs (4 AudioMoths per Pi, external input), a red recording LED per Pi.
+Per Pi, BCM numbering:
+
+| Part | GPIO | Header pin | Ground | Config |
+|---|---|---|---|---|
+| Piezo for the sync self-test | GPIO17 | 11 | 9 | `sync_pulse`: `buzzer_pin: 17`, `drive: "pwm"`, `tone_hz: 4000` (audible; chosen for the rack boxes 2026-12-16, 5/5 on all four AudioMoths, sd ≤1.2 ms), `led_pin: null`; the module writes `dtoverlay=pwm-pio,gpio=17` into `/boot/firmware/config.txt` itself (reboot from the Sync tab) |
+| Red recording LED (330 ohm) | GPIO21 | 40 | 39 | `module.status_led_pin: 21` |
+
+One piezo calibrates all four AudioMoths on its Pi (the self-test switches
+each to its internal mic), so mount it close to and roughly equidistant
+from the four boards, or set `mic_distance_m`. **The 3.5 mm extension
+from each AudioMoth to the panel counts as a plugged-in mic**: the firmware
+switches to its external input whether or not a mic is at the panel, so an
+empty panel socket records an open cable (hum and noise, no room sound;
+2026-12-16, transients appeared once a mic was plugged in at the front).
+Set an unused channel to the internal input, or ignore its files. The sync
+self-test still switches each unit to its internal mic. GPIO21 is I2S data out: fine
+on a microphone Pi, not on a sound module with a DAC HAT. Not yet checked:
+4 AudioMoths on a 1 GB Pi 5 for an hour (memory, dropped blocks).
+
 ## Controller clock (PTP grandmaster)
 
 - The controller runs `phc2sys` to discipline the system clock from its PTP hardware clock. This means `systemd-timesyncd` / NTP is active and `timedatectl set-time` will fail with *"Automatic time synchronization is enabled"*. Any code that sets the system time must disable NTP first (`timedatectl set-ntp false`), set the time, then re-enable it (`timedatectl set-ntp true`) — ideally in a try/finally.

@@ -17,6 +17,7 @@ def _make_queue(max_concurrent: int = 2) -> tuple:
     cfg = MagicMock()
     cfg.get.return_value = max_concurrent
     q = ExportQueue(cfg)
+    q.RETRY_DELAYS_S = (0,)   # immediate retries; delays have their own test
     facade = MagicMock()
     q.facade = facade
     return q, facade
@@ -201,6 +202,7 @@ class TestPersistence:
         cfg = MagicMock()
         cfg.get.return_value = max_concurrent
         q = ExportQueue(cfg)
+        q.RETRY_DELAYS_S = (0,)
         facade = MagicMock()
         q.facade = facade
         tmp = tempfile.NamedTemporaryFile(suffix=".json", delete=False)
@@ -413,3 +415,56 @@ class TestOverallProgress:
         q, _f = _make_queue()
         q.note_staged("cam_a", None)
         assert q._staged == {}
+
+
+class TestRetryDelay:
+    """A failed export waits RETRY_DELAYS_S before its next attempt instead
+    of retrying within the same second (desk fleet 2026-12-16)."""
+
+    def _failing(self):
+        import threading as _th
+        q, facade = _make_queue()
+        q.RETRY_DELAYS_S = (30, 120)
+        q._save = lambda: None
+        timers = []
+
+        class _T:
+            def __init__(self, delay, fn, args=()):
+                self.delay, self.fn, self.args = delay, fn, args
+                self.daemon = False
+                timers.append(self)
+
+            def start(self):
+                pass
+
+        return q, facade, timers, _th, _T
+
+    def test_waits_then_retries(self):
+        from unittest.mock import patch
+        q, facade, timers, _th, _T = self._failing()
+        with patch("src.controller.export_queue.threading.Timer", _T):
+            q.enqueue("mod_a", "s/20261216/mod_a")
+            facade.send_command.reset_mock()
+            assert q.on_export_failed("mod_a") is False
+            assert timers[0].delay == 30
+            facade.send_command.assert_not_called()          # not straight away
+            assert q.snapshot()["waiting"][0]["attempt"] == 2
+            timers[0].fn(*timers[0].args)                    # 30 s later
+            facade.send_command.assert_called_once_with(
+                "mod_a", "start_export", {"export_path": "s/20261216/mod_a"})
+            assert q.on_export_failed("mod_a") is False
+            assert timers[1].delay == 120
+            timers[1].fn(*timers[1].args)
+            assert q.on_export_failed("mod_a") is True       # third attempt: give up
+
+    def test_retry_dropped_when_the_module_is_exporting_again(self):
+        from unittest.mock import patch
+        q, facade, timers, _th, _T = self._failing()
+        with patch("src.controller.export_queue.threading.Timer", _T):
+            q.enqueue("mod_a", "s/20261216/mod_a")
+            q.on_export_failed("mod_a")
+            q.enqueue("mod_a", "s/20261216/mod_a")           # a new export_ready
+            facade.send_command.reset_mock()
+            timers[0].fn(*timers[0].args)
+            facade.send_command.assert_not_called()
+            assert q.snapshot()["waiting"] == []

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import StatusLedField from "/src/basic/components/ConfigCard/StatusLedField";
 import socket from "../../../../socket";
 import { confirmIfOtherAdmins } from "/src/clients";
 import useIsLoggedIn from "/src/hooks/useIsLoggedIn";
@@ -260,6 +261,8 @@ function TTLConfigCard({ id, module, clipboard, onCopy }) {
                       value={formData?.module?.group ?? ""}
                       onChange={e => handleChange(["module", "group"], e)} />
                   </div>
+                  <StatusLedField value={formData?.module?.status_led_pin} moduleId={module.id}
+                    onChange={v => handleChange(["module", "status_led_pin"], { target: { type: "text", value: v } })} />
                 </>
               )}
 

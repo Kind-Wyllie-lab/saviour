@@ -37,7 +37,8 @@ import { evaluateRig, rigDefaults } from "./rigMock";
 import { makeTTLLineRoutes, ttlLinesPayload } from "./ttlLinesMock";
 
 const RESPONSE_DELAY_MS = 120;   // fake a little network latency
-const HEALTH_TICK_MS = 3000;     // jitter health so charts move
+const HEALTH_TICK_MS = 3000;
+const LEVELS_TICK_MS = 400;       // audio_levels for microphone fixtures (AudioMothTiles)     // jitter health so charts move
 const EXPORT_TICK_MS = 1000;     // a module's export_progress period
 const EXPORT_BYTES_PER_TICK = 12_000_000;
 const APA_TICK_MS = 200;         // the module's arduino_state period
@@ -96,6 +97,11 @@ function clone(v) {
     : JSON.parse(JSON.stringify(v));
 }
 
+const MOCK_SHARE = {
+  share_ip: "10.0.0.1", share_path: "controller_share",
+  share_username: "saviour", share_password: "********",
+};
+
 class MockSocket {
   constructor() {
     this._handlers = new Map();       // event -> Set<fn>
@@ -110,6 +116,7 @@ class MockSocket {
 
     this._healthTimer = setInterval(() => this._tickHealth(), HEALTH_TICK_MS);
     this._exportTimer = setInterval(() => this._tickExports(), EXPORT_TICK_MS);
+    this._levelsTimer = setInterval(() => this._tickAudioLevels(), LEVELS_TICK_MS);
     this._apaTimer = setInterval(() => this._tickApa(), APA_TICK_MS);
 
     // Expose for console poking: __mockSocket.reset(), .state, .fire(...)
@@ -305,6 +312,27 @@ class MockSocket {
       this._fire("sessions_update", clone(state.sessions));
     }
     this._fire("export_queue", this._exportSnapshot());
+  }
+
+  // Microphone fixtures with named AudioMoths send audio_levels, as a real
+  // module does at monitoring.levels_hz (habitat mics come from gateMapMock).
+  _tickAudioLevels() {
+    for (const m of Object.values(state.modules)) {
+      const labels = m.type === "microphone" ? m.config?.audiomoth_labels : null;
+      if (!labels || m.status === "OFFLINE") continue;
+      const levels = Object.entries(labels).map(([serial, label], i) => {
+        const level = -52 + i * 6 + Math.random() * 8 + (Math.random() < 0.05 ? 25 : 0);
+        return { serial, label, level_db: +level.toFixed(1),
+          peak_db: +Math.min(0, level + 6 + Math.random() * 4).toFixed(1),
+          clip_pct: 0, clipping: false };
+      });
+      this._fire("audio_levels", { module_id: m.id, levels });
+    }
+  }
+
+  _fireViews() {
+    this._fire("dashboard_views", { views: Object.values(clone(state.dashViews ?? {})),
+      default_id: state.dashDefault || "" });
   }
 
   _tickHealth() {
@@ -504,8 +532,99 @@ const ROUTER = {
   ...ephysRoutes,
   ...makeTTLLineRoutes(() => state.modules),
   // bootstrap reads
+  // The share preset (Settings → Export) and where exports really go
+  // (session detail); same shape on the controller, password masked here.
+  get_controller_samba_info() { this._fire("controller_samba_info_response", { ...MOCK_SHARE }); },
+  get_export_destination() { this._fire("export_destination_response", { ...MOCK_SHARE }); },
+  // session_events.log: a few lines made up from the session's own record.
+  get_session_log({ session_name } = {}) {
+    const s = state.sessions?.[session_name];
+    if (!s) { this._fire("session_log_response", { session_name: session_name ?? "", lines: [] }); return; }
+    const at = (t) => new Date(t ?? Date.now()).toISOString().replace("T", " ").slice(0, 19);
+    const mods = Array.isArray(s.modules) && s.modules.length ? s.modules : Object.keys(state.modules);
+    const lines = [
+      `${at(s.start_time)} SESSION created ${session_name}`,
+      `${at(s.start_time)} START recording on ${mods.length} module(s): ${mods.join(", ")}`,
+    ];
+    if (s.end_time) {
+      lines.push(`${at(s.end_time)} STOP recording`);
+      for (const m of mods) lines.push(`${at(s.end_time)} EXPORT ${m} done`);
+    }
+    if (s.error_message) lines.push(`${at(s.end_time ?? s.start_time)} FAULT ${s.error_message}`);
+    this._fire("session_log_response", { session_name, lines, total: lines.length, truncated: false });
+  },
+  // One config section onto every module of a type (null = all), as the
+  // controller's apply_section_to_type does; the Loom stage pushes these.
+  apply_section_to_type({ module_type, section, data } = {}) {
+    if (!section || !data) return;
+    for (const m of Object.values(state.modules)) {
+      if (module_type && !(m.type ?? "").includes(module_type)) continue;
+      m.config = { ...(m.config ?? {}), [section]: { ...(m.config?.[section] ?? {}), ...data } };
+    }
+    this._fire("modules_update", clone(state.modules));
+  },
+  // acoustic_startle's sound picker (the module's own sound folder).
+  list_sound_files() {
+    this._fire("list_sound_files", { sound_files: ["white_noise_50ms.wav", "tone_8khz_20ms.wav"],
+      selected_file: "white_noise_50ms.wav" });
+  },
+  // One module's config: the controller answers by pushing the module list
+  // with that module's config on it, which is where the mock keeps it.
+  get_module_config() { this._fire("modules_update", clone(state.modules)); },
+  // Uploaded/built sounds (src/controller/sound_library.py): none in the mock.
+  get_sound_library() { this._fire("sound_library", { items: [] }); },
+  // New-session pre-flight: rough per-type rates, against the mock share.
+  estimate_data_rate({ target } = {}) {
+    const RATE = { microphone: 46, sound: 0.1, ttl: 0.1, rfid: 0.1 }; // MB/min; cameras 60
+    const mods = Object.entries(state.modules)
+      .filter(([, m]) => m.status !== "OFFLINE")
+      .filter(([id, m]) => !target || target === "all" || id === target || m.type === target);
+    const total = mods.reduce((a, [, m]) => a + (RATE[m.type] ?? (m.type?.includes("camera") ? 60 : 1)), 0);
+    const free = (state.storageOverview?.nas?.free_gb ?? 2000) * 1e9;
+    this._fire("data_rate_estimate", {
+      total_mb_per_min: Math.round(total), total_gb_per_hour: +(total * 60 / 1024).toFixed(1),
+      share_runway_hours: total ? +(free / 1e6 / total / 60).toFixed(1) : null,
+      min_local_buffer_min: null, min_local_buffer_module: null,
+    });
+  },
+  estimate_habitat_volume({ plans = [], expected_minutes = 0 } = {}) {
+    const rows = plans.map((p, i) => {
+      const duty = p.strategy === "windows" ? 0.25 : p.strategy === "continuous" ? 1 : 0.1;
+      const n = p.modules?.length || 1;
+      return { plan_id: p.plan_id ?? i, label: p.label ?? `Plan ${i + 1}`, duty_fraction: duty,
+        projected_bytes: Math.round(duty * n * expected_minutes * 60e6) };
+    });
+    const total = rows.reduce((a, r) => a + r.projected_bytes, 0);
+    const free = (state.storageOverview?.nas?.free_gb ?? 2000) * 1e9;
+    this._fire("habitat_volume_estimate", { success: true, plans: rows,
+      projected_bytes_total: total, share_free_bytes: free, fits: total <= free });
+  },
   get_system_state() { this._fire("system_state", clone(state.systemState)); },
   get_modules() { this._fire("modules_update", clone(state.modules)); },
+  // Dashboard saved views (backend: src/controller/dashboard_views.py), kept
+  // in memory so the view builder works in dev:mock.
+  // localStorage "mock_dashboard_views" (a JSON list) seeds them, so a
+  // test can start with a view (e.g. one with cards for absent modules).
+  get_dashboard_views() {
+    if (!state.dashViews) {
+      try {
+        const seed = JSON.parse(localStorage.getItem("mock_dashboard_views") || "null");
+        if (Array.isArray(seed)) state.dashViews = Object.fromEntries(seed.map((v) => [v.id, v]));
+      } catch { /* ignore */ }
+    }
+    this._fireViews();
+  },
+  save_dashboard_view(view) {
+    state.dashViews ??= {};
+    const id = view.id || String(view.name || "view").toLowerCase().replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") + "-" + Object.keys(state.dashViews).length;
+    const saved = { ...clone(view), id };
+    state.dashViews[id] = saved;
+    this._fire("dashboard_view_saved", { view: clone(saved) });
+    this._fireViews();
+  },
+  delete_dashboard_view({ id }) { delete (state.dashViews ??= {})[id]; this._fireViews(); },
+  set_default_dashboard_view({ id }) { state.dashDefault = id; this._fireViews(); },
   get_module_health() { this._fire("module_health_update", { module_health: clone(state.health) }); },
   get_rig_check() { this._fireRigCheck(); },
   // Quick setup's last run (src/controller/quick_setup.py), kept in memory.
@@ -637,10 +756,37 @@ const ROUTER = {
   },
   get_update_info() {
     this._fire("update_info", {
-      running_version: "v0.6.1-mock", latest_version: "v0.6.1-mock",
-      update_available: false, staged_version: null,
+      running_version: state.runningVersion ?? "v0.11", staged: null,
       git: { available: true, branch: "staging", remote: "git@github.com:mock/saviour.git" },
+      // No release check in the mock unless a test points it somewhere
+      // (localStorage mock_release_url): the real site isn't for the mock.
+      release_url: localStorage.getItem("mock_release_url") || null,
+      auto_check: true,
     });
+  },
+  // Release update: chunks counted, then staged; install "restarts".
+  upload_update_start(payload) {
+    state.upload = { total: payload?.total_chunks ?? 0, got: 0, tag: payload?.tag };
+  },
+  upload_update_chunk() {
+    const u = state.upload;
+    if (!u) return;
+    u.got += 1;
+    this._fire("upload_update_progress", { received: u.got, total: u.total });
+    if (u.got >= u.total) {
+      this._fire("upload_update_complete", {
+        version: u.tag || "v0.13", filename: "saviour-mock.zip", source: "release-site",
+      });
+    }
+  },
+  deploy_update_to_controller() {
+    this._fire("deploy_update_status", { stage: "backup", ok: true });
+    setTimeout(() => this._fire("deploy_update_status", { stage: "building_frontend" }), 800);
+    setTimeout(() => {
+      state.runningVersion = state.upload?.tag || "v0.13";
+      this._fire("disconnect");
+      setTimeout(() => this._fire("connect"), 1500);
+    }, 2500);
   },
   // APA grid state and shock mode (controller-side in the real system; no
   // auto decisions or recording-start arming here: use Arm by hand).
@@ -762,6 +908,55 @@ const ROUTER = {
       this._fire("ttl_lines", ttlLinesPayload(state.modules));
     }
     this._fire("module_status", { module_id: id, type: "config_saved" });
+  },
+  // Session lifecycle, as web.py: created pending on every online module,
+  // started by force_start_session once they're ready, stopped, cancelled.
+  create_session({ session_name, duration_minutes = null, protocol = null } = {}) {
+    const ids = Object.values(state.modules).filter((m) => m.status !== "OFFLINE" && m.online !== false)
+      .map((m) => m.id);
+    const busy = ids.filter((id) => state.modules[id].status === "RECORDING");
+    if (busy.length) {
+      this._fire("session_error", { error: `Already recording: ${busy.join(", ")}` });
+      return;
+    }
+    const d = new Date();
+    const stamp = d.toISOString().slice(11, 19).replace(/:/g, "") + "Z";
+    const name = `${String(session_name || "session").replace(/[^a-zA-Z0-9 \-_]/g, "").trim().replace(/ /g, "_")}-${stamp}`;
+    state.sessions[name] = {
+      session_name: name, target: "all", state: "pending", modules: ids,
+      start_time: null, end_time: null, error_message: "", error_time: null, scheduled: false,
+      duration_minutes, protocol, timed_stop_at: null, module_stop_states: {}, module_export_states: {},
+      total_exports_complete: 0, total_exports_failed: 0, pending_exports: 0, stopped_epoch: null,
+    };
+    this._fire("sessions_update", clone(state.sessions));
+    this._fire("create_session_result", { success: true, session_name: name });
+  },
+  force_start_session({ session_name } = {}) {
+    const s = state.sessions[session_name];
+    if (!s || s.state !== "pending") return;
+    for (const id of s.modules) if (state.modules[id]) state.modules[id].status = "RECORDING";
+    s.state = "active";
+    s.start_time = new Date().toISOString();
+    s.timed_stop_at = s.duration_minutes ? Date.now() / 1000 + s.duration_minutes * 60 : null;
+    s.module_stop_states = Object.fromEntries(s.modules.map((id) => [id, "recording"]));
+    state.systemState.recording = true;
+    this._fire("modules_update", clone(state.modules));
+    this._fire("sessions_update", clone(state.sessions));
+  },
+  stop_session({ session_name } = {}) {
+    const s = state.sessions[session_name];
+    if (!s) return;
+    for (const id of s.modules) if (state.modules[id]?.status === "RECORDING") state.modules[id].status = "READY";
+    s.state = "stopped";
+    s.end_time = new Date().toISOString();
+    s.stopped_epoch = Date.now() / 1000;
+    state.systemState.recording = Object.values(state.sessions).some((x) => x.state === "active");
+    this._fire("modules_update", clone(state.modules));
+    this._fire("sessions_update", clone(state.sessions));
+  },
+  delete_session({ session_name } = {}) {
+    delete state.sessions[session_name];
+    this._fire("sessions_update", clone(state.sessions));
   },
   start_recording() {
     for (const m of Object.values(state.modules)) if (m.ready && m.type !== "ttl") m.status = "RECORDING";

@@ -7,6 +7,7 @@ nav:
   - Home: index.md
   - Getting Started: getting_started.md
   - Setting Up Many Devices: imaging.md
+  - Updating Your Rig: updating.md
   - FAQs: faqs.md
   - Security Model & Limitations: security.md
   - Using SAVIOUR with ephys: open_ephys.md

@@ -12,7 +12,8 @@ Wiring and usage: docs/AV_SYNC_TEST.md. Config (microphone module):
     sync_pulse.tone_hz      tone for "pwm" drive
 
 "pwm" uses the pin's PIO PWM channel when there is one (Pi 5,
-`dtoverlay=pwm-pio,gpio=<pin>` in /boot/firmware/config.txt): hardware-timed,
+`dtoverlay=pwm-pio,gpio=<pin>` in /boot/firmware/config.txt, which the
+microphone module writes itself, then a reboot): hardware-timed,
 any frequency, so the buzz can be ultrasonic (25 kHz: silent to people,
 ~50 dB over the noise on an AudioMoth from a PS1240). Without the overlay it
 falls back to gpiozero's software PWM, which can't go above 10 kHz.

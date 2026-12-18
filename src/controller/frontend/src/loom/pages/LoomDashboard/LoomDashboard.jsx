@@ -1,3 +1,4 @@
+import AudioMothTiles from "/src/basic/components/AudioMothTiles/AudioMothTiles";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import "./LoomDashboard.css";
 
@@ -249,14 +250,10 @@ function LoomDashboard() {
             <div className="loom-tile-wrap loom-tile-mic">
               <TileSelector modules={mics} selectedIndex={safeMicIdx} onSelect={setMicIdx} />
               {mic ? (
-                <StreamTile
-                  key={mic.id}
-                  ip={mic.ip}
-                  port={MIC_PORT}
-                  label={mic.name}
-                  isRecording={mic.status === "RECORDING"}
-                  syncStatus={mic.config_sync_status}
-                />
+                <div className="loom-mic-tiles">
+                  <AudioMothTiles key={mic.id} module={mic} port={MIC_PORT}
+                    layoutKey="loom" height={110} />
+                </div>
               ) : (
                 <TilePlaceholder label="No microphone connected" />
               )}

@@ -187,3 +187,6 @@
   min-width: 0;
 }
 
+
+/* Microphone: one tile per AudioMoth (AudioMothTiles) */
+.loom-mic-tiles { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; }

@@ -76,7 +76,7 @@ export default function CallBandsEditor({ bands, onChange, nyquistHz, plotLoHz, 
       {list.length === 0 ? (
         <div className="call-bands__hint">
           No bands yet, so the spectrogram is all grey. Add a band to draw a frequency
-          range (e.g. rat alarm or appetitive calls) in its own colours.
+          range (e.g. rat aversive or appetitive calls) in its own colours.
         </div>
       ) : (
         <>

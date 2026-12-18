@@ -138,6 +138,7 @@ class Health:
             frame_clock=self.facade.get_frame_clock(),
             hardware_fault=self.facade.get_hardware_fault(),
             version=self.facade.get_saviour_version(),
+            **self.facade.get_build_info(),
             supervised_threads=REGISTRY.snapshot(),
             rfid_db=self.facade.get_rfid_db_status(),
             lighting=self.facade.get_lighting_status(),

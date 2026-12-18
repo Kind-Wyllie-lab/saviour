@@ -1,4 +1,5 @@
 import { useMemo, useEffect, useState } from "react";
+import { buildBadge } from "/src/basic/utils/buildState";
 import useHealth from "/src/hooks/useHealth";
 import useModules from "/src/hooks/useModules";
 import socket from "/src/socket";
@@ -551,6 +552,14 @@ export default function System() {
             </span>
           )}
           {isOnline && restartingBadge(row.supervised_threads)}
+          {isOnline && (() => {
+            const b = buildBadge(modules[row.id]);
+            return b && (
+              <span className={`val--${b.cls}`} style={{ marginLeft: 6, fontWeight: 600 }} title={b.title}>
+                {b.label}
+              </span>
+            );
+          })()}
           {isOnline && row.hardware_fault && (
             <span className="val--danger" style={{ marginLeft: 6, fontWeight: 600 }}
               title={row.hardware_fault}>

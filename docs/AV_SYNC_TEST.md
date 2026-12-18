@@ -43,14 +43,13 @@ A bare piezo (PS1240) driven at **25 kHz** is silent to people and louder on
 an AudioMoth than its 4 kHz resonance (desk rig, buzzer a few cm away, band
 level over the noise: 22 dB at 4 kHz, ~50 dB at 16-25 kHz, 26 dB at 30 kHz,
 38 dB at 50 kHz). gpiozero's software PWM stops at 10 kHz, so give the
-buzzer pin a hardware-timed PIO PWM channel (Pi 5, any GPIO 0-27), then set
-the tone:
+buzzer pin a hardware-timed PIO PWM channel (Pi 5, any GPIO 0-27). The
+module does this itself (2026-12-16): saving the buzzer as a passive piezo
+(`drive: "pwm"`) writes `dtoverlay=pwm-pio,gpio=<pin>` into a managed block
+in `/boot/firmware/config.txt`, and the Sync tab offers a reboot until the
+channel exists. Then set the tone:
 
 ```bash
-# on the microphone Pi, once
-echo "dtoverlay=pwm-pio,gpio=17" | sudo tee -a /boot/firmware/config.txt
-sudo reboot
-# then
 curl -X PATCH "http://10.0.0.1:5000/api/v1/modules/microphone_4703/config?wait=15" \
   -H "Authorization: Bearer $PW" -H "Content-Type: application/json" \
   -d '{"sync_pulse": {"drive": "pwm", "tone_hz": 25000}}'

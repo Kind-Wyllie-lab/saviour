@@ -11,6 +11,7 @@ import { docs, resolveDocLink, resolveDocImage, extractOutline } from "/src/docs
 const TABS = [
   { id: "index", label: "Home" },
   { id: "getting_started", label: "Getting Started" },
+  { id: "updating", label: "Updating Your Rig" },
   { id: "faqs", label: "FAQs" },
   { id: "open_ephys", label: "Using with Ephys" },
   { id: "how_it_works", label: "How it Works" },

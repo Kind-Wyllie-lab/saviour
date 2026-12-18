@@ -1,4 +1,4 @@
-# Event triggers: modules advertise triggers, rules map them to actions (v0.13)
+# Event triggers: modules advertise triggers, rules map them to actions (v0.14)
 
 Status: proposed 2026-12-11, nothing built. This is phase 3 of
 `plans/session-protocol.md` ("event rules"), worked out for the two real

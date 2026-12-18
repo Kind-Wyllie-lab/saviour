@@ -10,7 +10,7 @@
 // lengths), read-only runtime state for protocol checks; led_strip_status:
 // the TTL module's open LED strips, likewise.
 export const HIDDEN_CONFIG_SECTIONS = ["communication", "network", "logging", "sound_hardware",
-  "led_strip_status"];
+  "led_strip_status", "sync_pulse_status"];
 
 /**
  * Compare the section keys (top-level object-valued keys, excluding private "_" keys)

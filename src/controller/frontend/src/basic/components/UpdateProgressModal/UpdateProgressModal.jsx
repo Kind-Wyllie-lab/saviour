@@ -75,6 +75,13 @@ export default function UpdateProgressModal({ rows, onClose, packageSize }) {
     return () => clearInterval(t);
   }, [inFlight]);
 
+  // Escape closes it like the overlay click (the update carries on).
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const done = rows.filter(r => r.status?.success).length;
   const failed = rows.filter(r => r.status && typeof r.status === "object" && !r.status.success).length;
   const modules = rows.filter(r => r.id !== "controller").length;

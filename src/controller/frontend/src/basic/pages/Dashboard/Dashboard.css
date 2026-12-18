@@ -7,62 +7,6 @@
   overflow: hidden;
 }
 
-/* ── Tab that reveals the hidden view toolbar ──────────────────────────── */
-
-/* Top-right corner of the canvas, clear of the tiles' usual top-left start. */
-.dashboard-toolbar-tab {
-  position: absolute;
-  top: 0;
-  right: 16px;
-  z-index: 20;
-  max-width: min(60%, 360px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.78em;
-  padding: 2px 14px 3px;
-  border: 1px solid var(--border-color);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  background-color: var(--card-bg-color);
-  color: var(--text-color);
-  opacity: 0.75;
-  cursor: pointer;
-  transition: opacity 0.15s, border-color 0.15s;
-}
-.dashboard-toolbar-tab:hover,
-.dashboard-toolbar-tab:focus-visible {
-  opacity: 1;
-  border-color: var(--accent-color, #4a9eff);
-}
-.dashboard-toolbar-tab__saving { opacity: 0.6; }
-
-/* Hide, last in the open bar's row: a tab the full height of the bar (pulled
-   through its top and bottom padding), open at the top and rounded at the
-   bottom like .dashboard-toolbar-tab. */
-.dashboard-toolbar-hide {
-  align-self: stretch;
-  margin: -6px 0;
-  display: flex;
-  align-items: center;
-  font-size: 0.78em;
-  padding: 2px 14px 3px;
-  border: 1px solid var(--border-color);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  background-color: var(--card-bg-color);
-  color: var(--text-color);
-  opacity: 0.75;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: opacity 0.15s, border-color 0.15s;
-}
-.dashboard-toolbar-hide:hover,
-.dashboard-toolbar-hide:focus-visible {
-  opacity: 1;
-  border-color: var(--accent-color, #4a9eff);
-}
-
 /* ── Main body: one full-width canvas of tiles ──────────────────────────── */
 
 .dashboard-main {
@@ -94,11 +38,9 @@
   flex-wrap: wrap;
 }
 
-/* Push the widget/group controls to the right of the toolbar row; full row
-   height so the Hide tab can hang from the bar's top edge. */
+/* Editing controls on the right of the arrange bar. */
 .dashboard-toolbar-right {
   margin-left: auto;
-  align-self: stretch;
 }
 
 .dashboard-group-filter {
@@ -133,11 +75,22 @@
   white-space: nowrap;
 }
 
+/* Floats at the top of the canvas, never taking the cards' room. */
 .dashboard-view-error {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-basis: 100%;
+  max-width: calc(100% - 64px);
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--danger-color, #e5534b);
+  border-radius: 8px;
+  background: var(--card-bg-color);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
   font-size: 0.82em;
   color: var(--danger-color, #e5534b);
 }
@@ -267,4 +220,182 @@
 
 .dashboard-compact-panel .card {
   min-width: 0;
+}
+
+/* At rest: the view menu and Arrange, hanging from the top edge. */
+.dashboard-toolbar-tabs {
+  position: absolute;
+  top: 0;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.dashboard-add-widget:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* While a tile is moved or resized: the 20 px snap grid, and a line per
+   edge it snapped to. */
+.dashboard-arrange-canvas--snapping {
+  background-size: 20px 20px;
+}
+.dashboard-snap-guide {
+  position: absolute;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--accent-color, #4a9eff);
+  opacity: 0.8;
+}
+.dashboard-snap-guide--v { top: 0; bottom: 0; width: 1px; min-height: 100%; }
+.dashboard-snap-guide--h { left: 0; right: 0; height: 1px; min-width: 100%; }
+
+/* Cards sit in this layer so "Fit to screen" can scale them all at once. */
+.dashboard-fit {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+/* Room above the top row for the cards' grip tabs while arranging. */
+.dashboard-arrange-canvas--arranging .dashboard-fit { top: 20px; }
+
+/* Arrange / Undo / Redo / Done, beside "+ Add card" in the hanging tabs. */
+.dashboard-tab-btn {
+  font-size: 0.75em;
+  padding: 2px 10px 3px;
+  border: 1px solid var(--border-color);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  opacity: 0.85;
+  cursor: pointer;
+  line-height: 1.3;
+}
+.dashboard-tab-btn:hover:not(:disabled) { opacity: 1; border-color: var(--accent-color, #4a9eff); }
+.dashboard-tab-btn:disabled { opacity: 0.4; cursor: default; }
+.dashboard-tab-btn--on {
+  background: var(--accent-color, #4a9eff);
+  border-color: var(--accent-color, #4a9eff);
+  color: #fff;
+  opacity: 1;
+  font-weight: 600;
+}
+.dashboard-toolbar .dashboard-tab-btn { border-top: 1px solid var(--border-color); border-radius: 20px; }
+/* While arranging, the canvas shows its grid, so the mode is obvious. */
+.dashboard-arrange-canvas:not(.dashboard-arrange-canvas--arranging) { background-image: none; }
+
+/* Cards for modules not on the rig. */
+.dashboard-main { position: relative; }
+/* Floats over the bottom of the canvas: never pushes the cards about. */
+.dashboard-stale-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: calc(100% - 64px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning-color, #e8a020) 55%, var(--border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning-color, #e8a020) 10%, var(--card-bg-color));
+  font-size: 0.85em;
+}
+.dashboard-stale-ids { opacity: 0.65; }
+.dashboard-stale-banner button {
+  padding: 2px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  cursor: pointer;
+  font-size: 0.95em;
+}
+.dashboard-widget-missing { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.dashboard-retarget { margin-top: 4px; max-width: 90%; font-size: 0.85em; }
+
+/* Wall display (?kiosk=1): no sidebar, toolbar or tabs; a small exit
+   button shows on hover in the corner. */
+body.saviour-kiosk .sidebar,
+body.saviour-kiosk .sidebar-reopen { display: none !important; }
+.dashboard-kiosk-exit {
+  position: fixed;
+  top: 6px;
+  right: 8px;
+  z-index: 50;
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card-bg-color);
+  color: var(--text-color);
+  font-size: 0.75em;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  cursor: pointer;
+}
+.dashboard-kiosk-exit:hover, .dashboard-kiosk-exit:focus-visible { opacity: 0.9; }
+
+/* View menu: the current view's name; opens a list of views plus the
+   display options (fit to screen, wall display link). */
+.dashboard-view-menu { position: relative; }
+.dashboard-view-menu__btn {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dashboard-view-menu__list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 220px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 6px 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg-color);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+}
+.dashboard-view-menu__head {
+  padding: 6px 14px 2px;
+  font-size: 0.7em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.5;
+}
+.dashboard-view-menu__item {
+  text-align: left;
+  padding: 5px 14px 5px 30px;
+  border: none;
+  background: none;
+  color: var(--text-color);
+  font-size: 0.85em;
+  cursor: pointer;
+  position: relative;
+}
+.dashboard-view-menu__item:hover { background: color-mix(in srgb, var(--accent-color, #4a9eff) 18%, transparent); }
+.dashboard-view-menu__item[aria-checked="true"]::before {
+  content: "✓";
+  position: absolute;
+  left: 12px;
+  color: var(--accent-color, #4a9eff);
+}
+.dashboard-view-menu__sep { height: 1px; margin: 6px 0; background: var(--border-color); }
+
+/* Arrange bar */
+.dashboard-toolbar__title { font-size: 0.85em; opacity: 0.85; margin-right: 4px; }
+.dashboard-toolbar__done {
+  background: var(--accent-color, #4a9eff);
+  border-color: var(--accent-color, #4a9eff);
+  color: #fff;
+  font-weight: 600;
 }

@@ -1,4 +1,5 @@
 import ExposureHistogram from "/src/basic/components/ExposureHistogram/ExposureHistogram";
+import StatusLedField from "/src/basic/components/ConfigCard/StatusLedField";
 import { useCallback, useEffect, useRef, useState } from "react";
 import socket from "/src/socket";
 import useModules from "/src/hooks/useModules";
@@ -590,6 +591,8 @@ function CameraConfigCard({ id, module, clipboard, onCopy, syncServerModule }) {
                 value={formData?.module?.group ?? ""}
                 onChange={e => handleChange(["module", "group"], e)} />
             </div>
+            <StatusLedField value={formData?.module?.status_led_pin} moduleId={module.id}
+              onChange={v => handleChange(["module", "status_led_pin"], { target: { type: "text", value: v } })} />
           </>
         )}
 

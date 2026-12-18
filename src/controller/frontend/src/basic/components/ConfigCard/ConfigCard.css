@@ -1066,3 +1066,25 @@ min-width: 300px;
   user-select: none;
 }
 .camera-view-chart[open] > summary { margin-bottom: 4px; }
+
+/* Microphone Monitor tab: per-AudioMoth rows, ranges, folded sections */
+.mic-monitor-moth {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+  cursor: pointer;
+}
+.mic-monitor-moth__name { font-weight: 600; }
+.mic-monitor-moth__meta { color: var(--text-muted, #999); font-size: 0.8rem; }
+.mic-monitor-range { display: inline-flex; align-items: center; gap: 0.4rem; }
+.mic-monitor-range input { width: 5.5rem; }
+.mic-monitor-fold > summary { cursor: pointer; list-style: revert; }
+.mic-monitor-fold__summary {
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text-muted, #999);
+  margin-left: 0.5rem;
+}
+.mic-monitor-fold[open] > summary { margin-bottom: 0.5rem; }

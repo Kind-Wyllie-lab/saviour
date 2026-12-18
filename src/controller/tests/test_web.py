@@ -3386,14 +3386,18 @@ class TestSessionProvenance:
         web.facade = MagicMock()
         web.facade.get_modules_by_target.return_value = {
             "ttl_1": {"type": "ttl", "name": "TTL", "group": "g", "ip": "10.0.0.5",
-                      "version": "v0.11-1-gabc", "status": "READY"},
+                      "version": "v0.11-1-gabc", "status": "READY",
+                      "build": "8f6ab93e4c026a9a", "build_state": "current"},
             "cam_2": {"type": "camera", "name": "Cam", "group": "g", "ip": "10.0.0.6",
                       "version": "v0.11-2-gdef"}}
+        web.facade.build_sync.reference = "8f6ab93e4c026a9a"
         p = web._session_provenance("g")
         assert p["software_version"]
+        assert p["software_build"] == "8f6ab93e4c026a9a"
         assert [m["id"] for m in p["modules"]] == ["cam_2", "ttl_1"]
         assert p["modules"][1] == {"id": "ttl_1", "type": "ttl", "name": "TTL", "group": "g",
-                                   "ip": "10.0.0.5", "version": "v0.11-1-gabc"}
+                                   "ip": "10.0.0.5", "version": "v0.11-1-gabc",
+                                   "build": "8f6ab93e4c026a9a", "build_state": "current"}
 
     def test_module_lookup_failure_still_writes(self):
         from src.controller.web import Web
@@ -3402,3 +3406,61 @@ class TestSessionProvenance:
         web.facade = MagicMock()
         web.facade.get_modules_by_target.side_effect = RuntimeError("boom")
         assert web._session_provenance("all")["modules"] == []
+
+
+def test_socketio_accepts_a_large_polling_batch():
+    """Before the websocket is up a page's opening requests share one polling
+    POST; engineio's default cap (16) dropped the lot on a busy page."""
+    from engineio.payload import Payload
+
+    from src.controller import web
+
+    assert Payload.max_decode_packets == web.SOCKETIO_MAX_DECODE_PACKETS >= 64
+
+
+class TestReleasePackageUpload:
+    """A release the browser downloaded from the release site is staged only
+    if it is exactly what was published (plans/rig-updates.md)."""
+
+    @staticmethod
+    def _zip(version):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(f"saviour-{version}/src/__version__.py",
+                       f'__version__ = "{version}"\n')
+        return buf.getvalue()
+
+    def _upload(self, tmp_path, data, sha, tag):
+        from src.controller import system_update as su
+        store = str(tmp_path / "updates")
+        os.makedirs(store)
+        with patch.object(su, "UPDATE_STORE", store), \
+                patch.object(su, "UPDATE_ZIP", os.path.join(store, "z.zip")), \
+                patch.object(su, "UPDATE_META", os.path.join(store, "m.json")):
+            web, _facade = _make_web_with_facade()
+            client = _connected_client(web)
+            _login(web, client, str(tmp_path))
+            client.emit("upload_update_start", {
+                "filename": f"saviour-{tag}.zip", "total_chunks": 1,
+                "total_bytes": len(data), "expected_sha256": sha, "tag": tag})
+            client.emit("upload_update_chunk", {"index": 0, "data": data})
+            events = {e["name"]: e["args"][0] for e in client.get_received()}
+        return events, store
+
+    def test_published_package_is_staged_as_its_tag(self, tmp_path):
+        import hashlib
+        data = self._zip("v0.13")
+        events, store = self._upload(tmp_path, data,
+                                     hashlib.sha256(data).hexdigest(), "v0.13")
+        meta = events["upload_update_complete"]
+        assert meta["version"] == "v0.13" and meta["source"] == "release-site"
+        assert os.path.exists(os.path.join(store, "z.zip"))
+
+    def test_corrupt_download_is_refused(self, tmp_path):
+        data = self._zip("v0.13")
+        events, store = self._upload(tmp_path, data, "0" * 64, "v0.13")
+        assert "SHA-256" in events["upload_update_error"]["error"]
+        assert "upload_update_complete" not in events
+        assert not os.path.exists(os.path.join(store, "z.zip"))

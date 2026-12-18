@@ -273,6 +273,8 @@ def create_api_blueprint(web) -> Blueprint:
                 "total": summary.get("total_modules", 0),
                 "online": summary.get("online_modules", 0),
                 "offline": summary.get("offline_modules", 0),
+                # Not on the controller's build (plans/module-version-sync.md).
+                "behind": len(web.facade.modules_on_other_builds()),
             },
             "ptp": {
                 "worst_offset_ns": worst,
@@ -894,6 +896,18 @@ def create_api_blueprint(web) -> Blueprint:
         nas_error = web._check_nas_free_space()
         if nas_error:
             return _error("share_unavailable", nas_error, 503)
+
+        # Every module on the controller's build, unless the caller accepts
+        # a mixed rig (plans/module-version-sync.md).
+        if not data.get("allow_mixed_builds"):
+            ids = list((web.facade.get_modules_by_target(target) or {}).keys())
+            mixed = web.facade.modules_on_other_builds(ids)
+            if mixed:
+                return _error(
+                    "modules_behind",
+                    "Not on the controller's build (being updated, failed to "
+                    f"update or pinned): {', '.join(mixed)}. Wait for them, or "
+                    "pass allow_mixed_builds: true.", 409)
 
         result = web.facade.create_session(
             name, target,

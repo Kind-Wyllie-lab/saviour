@@ -824,3 +824,16 @@ body.sidebar-resizing {
    recording): greyed, with the reason on a second line. */
 .nav-link.disabled { opacity: 0.45; cursor: not-allowed; }
 .nav-link-lock { display: block; font-family: var(--font-body, inherit); font-size: 0.6em; opacity: 0.9; }
+
+.sidebar-update-badge {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.78em;
+    font-family: inherit;
+    color: #fff;
+    background: var(--primary-color, #3b82f6);
+    border-radius: 6px;
+    padding: 1px 6px;
+}
+.sidebar-version-btn:has(.sidebar-update-badge) { opacity: 1; }
+.update-manual-label { margin: 0 0 4px; font-size: 0.85em; opacity: 0.65; }

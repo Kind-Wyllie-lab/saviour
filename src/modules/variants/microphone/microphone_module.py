@@ -32,9 +32,10 @@ AUDIOMOTH_CMD = "/usr/local/bin/AudioMoth-USB-Microphone"
 
 # Import SAVIOUR dependencies
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+from modules import boot_config
 from modules.mjpeg_stream import MJPEGStreamServer
 from modules.module import Module, check, command
-from modules.sync_pulser import SyncPulser
+from modules.sync_pulser import SyncPulser, find_pio_pwm
 from src.shared import spectrogram_palette as palette
 
 
@@ -78,6 +79,7 @@ class AudiomothModule(Module):
         # Monitoring stream state
         self.monitor_stream = MJPEGStreamServer(
             render_fn=self._next_monitor_frame,
+            render_key_fn=self._render_tile,
             interval=0.1,
             logger=self.logger,
             name="Audiomoth",
@@ -473,6 +475,49 @@ class AudiomothModule(Module):
         labels = self.config.get("audiomoth_labels", {})
         return (labels.get(serial) or serial) if isinstance(labels, dict) else serial
 
+    def _audiomoth_rates(self) -> dict[str, int]:
+        """serial -> sample rate (Hz) from each AudioMoth's USB name
+        ("384kHz AudioMoth USB Microphone")."""
+        rates = {}
+        for mic in getattr(self, "mics", None) or []:
+            if "AudioMoth" not in mic.name.split(" "):
+                continue
+            m = re.match(r"(\d+)kHz", mic.name)
+            if m:
+                rates[re.split(r"-|_", mic.id)[-3]] = int(m.group(1)) * 1000
+        return rates
+
+    def _match_sample_rate(self, settle_s: float = 15.0) -> None:
+        """Set the AudioMoths to audiomoth.sample_rate at start-up when any
+        runs at another rate. A unit keeps the last rate it was set to, so
+        the live monitor would otherwise open it at that rate until the
+        first recording; at 384 kHz only one AudioMoth per Pi 5 USB 2 bus
+        gets bandwidth ("Not enough bandwidth for altsetting 1", rack Pi
+        2026-12-16), and the others stream nothing."""
+        want = int(self.config.get("audiomoth.sample_rate", 192000))
+        self._find_audiomoths()
+        rates = self._audiomoth_rates()
+        wrong = {s: r for s, r in rates.items() if r != want}
+        if not wrong:
+            return
+        self.logger.info(
+            f"AudioMoths not at {want} Hz ({', '.join(f'{s} {r}' for s, r in wrong.items())}); "
+            f"configuring before streaming")
+        n = len(self.audiomoths)
+        self.configure_audiomoth()
+        # The new rate re-enumerates each unit under a new name.
+        end = time.monotonic() + settle_s
+        while True:
+            self._find_audiomoths()
+            rates = self._audiomoth_rates()
+            if len(rates) >= n and all(r == want for r in rates.values()):
+                return
+            if time.monotonic() >= end:
+                self.logger.warning(
+                    f"AudioMoths after configuring: {rates or 'none'} (wanted {want} Hz)")
+                return
+            time.sleep(1)
+
     def _find_audiomoths(self):
         self.audiomoths = {}  # clear stale entries before each scan
         self.mics = soundcard.all_microphones()
@@ -846,6 +891,71 @@ class AudiomothModule(Module):
             "pulse_ms": float(get("sync_pulse.pulse_ms", 50)),
             "mic_distance_m": float(get("sync_pulse.mic_distance_m", 0.0)),
         }
+
+    # The buzzer's PIO PWM overlay (25 kHz needs it; software PWM stops at
+    # 10 kHz): written into config.txt by the module itself, like the TTL
+    # module's LED strip lines, and a flag on /run (gone after a reboot)
+    # while a written line hasn't taken effect.
+    BOOT_CONFIG_TXT = boot_config.BOOT_CONFIG_TXT
+    BUZZER_BLOCK = (
+        "# >>> saviour: sync buzzer PWM (written by the microphone module; set the buzzer on its Sync tab)",
+        "# <<< saviour: sync buzzer PWM")
+    BUZZER_REBOOT_FLAG = "/run/saviour/buzzer-reboot-required"
+
+    def _buzzer_pin(self) -> int | None:
+        pin = self.config.get("sync_pulse.buzzer_pin", None)
+        if isinstance(pin, bool):
+            return None
+        try:
+            pin = int(pin)
+        except (TypeError, ValueError):
+            return None
+        return pin if 2 <= pin <= 27 else None
+
+    def _sync_buzzer_boot_config(self) -> dict:
+        """Put `dtoverlay=pwm-pio,gpio=<buzzer_pin>` in config.txt's managed
+        block while the buzzer is driven by PWM (removed otherwise), and
+        report it as the `sync_pulse_status` runtime section for the Sync
+        tab. A matching hand-written line elsewhere is left to do the job.
+        Only as root on a Pi; never fatal."""
+        pin = self._buzzer_pin()
+        drive = self.config.get("sync_pulse.drive", "dc")
+        line = f"dtoverlay=pwm-pio,gpio={pin}" if pin is not None and drive == "pwm" else None
+        pwm_ready = pin is not None and find_pio_pwm(pin) is not None
+        error = None
+        path = self.BOOT_CONFIG_TXT
+        if os.path.exists(path) and os.geteuid() == 0:
+            try:
+                with open(path) as f:
+                    text = f.read()
+                begin, end = self.BUZZER_BLOCK
+                outside = {ln.strip() for ln in boot_config.without_block(text, begin, end)}
+                want = [line] if line and line not in outside else []
+                if boot_config.sync_block(path, begin, end, want):
+                    self.logger.info(f"Sync buzzer: wrote {path} "
+                                     f"({'; '.join(want) or 'removed the PWM line'})"
+                                     f"{'; reboot to apply' if want else ''}")
+                    if want and not pwm_ready:
+                        os.makedirs(os.path.dirname(self.BUZZER_REBOOT_FLAG), exist_ok=True)
+                        with open(self.BUZZER_REBOOT_FLAG, "w") as f:
+                            f.write(line + "\n")
+            except Exception as e:  # noqa: BLE001 -- the buzzer mustn't stop the module
+                error = f"could not update {path}: {e}"
+                self.logger.error(f"Sync buzzer: {error}")
+        status = {
+            "pin": pin,
+            "drive": drive,
+            "boot_line": line,
+            "pwm_ready": pwm_ready,
+            "reboot_required": bool(line) and not pwm_ready
+                and os.path.exists(self.BUZZER_REBOOT_FLAG),
+            "error": error,
+        }
+        try:
+            self.config.set("sync_pulse_status", status, persist=False)
+        except Exception as e:  # noqa: BLE001 -- reporting must not stop the module
+            self.logger.debug(f"Could not store sync_pulse_status: {e}")
+        return status
 
     def _sync_offset_ms(self, serial: str) -> float | None:
         """This AudioMoth's calibrated anchor offset, or None if uncalibrated.
@@ -1392,13 +1502,73 @@ class AudiomothModule(Module):
             colour = palette.band_key_colour(band)
             cv2.rectangle(cell, (px0, y_top), (px0 + 2, max(y_top, y_bot - 1)),
                           colour, -1)
-            if band.label and y_bot - y_top >= 14:
-                cv2.putText(cell, band.label, (px0 + 6, y_top + 11),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.33, colour, 1)
+            if band.label and y_bot - y_top >= 16:
+                cv2.putText(cell, band.label, (px0 + 6, y_top + 13),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.42, colour, 1,
+                            cv2.LINE_AA)
+
+    # Time axis under the live spectrogram: the newest column is "0" at the
+    # right edge, older ones to the left in seconds. Steps are the smallest
+    # from this list that keeps labels >= TIME_TICK_MIN_PX apart (on a
+    # narrow plot, the largest step that fits in the window).
+    TIME_TICK_STEPS = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0)
+    TIME_TICK_MIN_PX = 110
+    TIME_AXIS_MIN_PLOT_H = 50   # smaller plots skip the axis (it would hide calls)
+
+    @classmethod
+    def _time_ticks(cls, span_s: float, plot_w: int) -> list[tuple[float, int]]:
+        """[(seconds_ago, x offset from the plot's left edge)] for a plot
+        plot_w px wide showing the last span_s seconds; 0 s at the right."""
+        if span_s <= 0 or plot_w <= 0:
+            return []
+        px_per_s = plot_w / span_s
+        step = next((st for st in cls.TIME_TICK_STEPS
+                     if st <= span_s and st * px_per_s >= cls.TIME_TICK_MIN_PX), None)
+        if step is None:  # narrow plot: the largest step the window holds
+            step = max((st for st in cls.TIME_TICK_STEPS if st <= span_s), default=None)
+        if step is None:
+            return [(0.0, plot_w)]
+        ticks = []
+        k = 0
+        while k * step <= span_s + 1e-9:
+            t = k * step
+            ticks.append((t, int(round(plot_w - t * px_per_s))))
+            k += 1
+        return ticks
+
+    @staticmethod
+    def _tick_label(t: float) -> str:
+        if t == 0:
+            return "0"
+        return f"-{t:g}"
+
+    def _draw_time_axis(self, cell: np.ndarray, px0: int, px1: int, py1: int,
+                        span_s: float) -> None:
+        """Ticks along the bottom edge inside the plot, labels just above
+        them (outlined so they read on any colour); unit on the oldest."""
+        ticks = self._time_ticks(span_s, px1 - px0)
+        font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.3
+        last = len(ticks) - 1
+        for i, (t, dx) in enumerate(ticks):
+            x = px0 + dx
+            cv2.line(cell, (x, py1 - 4), (x, py1), (170, 170, 170), 1)
+            txt = self._tick_label(t) + (" s" if i == last and t > 0 else "")
+            (tw, _), _ = cv2.getTextSize(txt, font, scale, 1)
+            # Right of the tick, except at the right edge (0 s) where it
+            # sits left of it; never past the plot's left edge.
+            tx = x - tw - 2 if dx >= (px1 - px0) - tw - 4 else x + 2
+            tx = max(px0 + 2, tx)
+            ty = py1 - 5
+            cv2.putText(cell, txt, (tx, ty), font, scale, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(cell, txt, (tx, ty), font, scale, (190, 190, 190), 1, cv2.LINE_AA)
 
     def _render_cell(self, cell_w: int, cell_h: int, serial: str, data: dict,
-                     mode: str, freq_range: str, sample_rate: int) -> np.ndarray:
+                     mode: str, freq_range: str, sample_rate: int,
+                     bare: bool = False) -> np.ndarray:
         """Render one AudioMoth panel onto a (cell_h, cell_w, 3) uint8 array.
+
+        bare: the plot alone, no header text or side meter (per-AudioMoth
+        tiles, /video_feed/<serial>: the page draws label and meter).
 
         mode:       'spectrogram' | 'spectrogram_compact' | 'spectrum' | 'peaks'
         freq_range: 'band' (configured lo–hi) | 'full' (0–Nyquist)  (ignored for peaks)
@@ -1408,10 +1578,10 @@ class AudiomothModule(Module):
         # wide strip beneath it — so the plot keeps almost the full cell height.
         # 'spectrogram_compact' drops the meter entirely for space-constrained
         # dashboard tiles where only the vocalisation content matters.
-        DRAW_SIDE_METER = mode in ('spectrogram', 'spectrum')
+        DRAW_SIDE_METER = mode in ('spectrogram', 'spectrum') and not bare
         METER_W      = 12
         METER_GUTTER = 40 if DRAW_SIDE_METER else 0  # bar + ticks + dB labels
-        PLOT_H = cell_h - 45   # header 30 + breathing room
+        PLOT_H = cell_h - (8 if bare else 45)   # header 30 + breathing room
         PADDING  = 12
         LABEL_W  = 28
         DB_MIN, DB_MAX = -80, 0
@@ -1420,7 +1590,7 @@ class AudiomothModule(Module):
         px0 = PADDING + LABEL_W
         px1 = cell_w - PADDING - METER_GUTTER
         pw  = px1 - px0
-        py0 = 30
+        py0 = 4 if bare else 30
         py1 = py0 + PLOT_H
 
         nyquist     = sample_rate / 2
@@ -1439,10 +1609,11 @@ class AudiomothModule(Module):
             display_name = f"{display_name} {tag}"
         header_colour = (80, 80, 80) if is_stale else (200, 200, 200)
         hdr = f"{display_name}  RMS {level_db:.1f} dBFS  Peak {peak_db:.1f} dBFS"
-        cv2.putText(cell, hdr, (PADDING, 22),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, header_colour, 1)
+        if not bare:
+            cv2.putText(cell, hdr, (PADDING, 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, header_colour, 1)
         # Clipping indicator -- a coarse "your gain is too high" flag for setup.
-        if data.get('clipping') and not is_stale:
+        if data.get('clipping') and not is_stale and not bare:
             (tw, _), _ = cv2.getTextSize(hdr, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             cv2.putText(cell, f"  CLIP {data.get('clip_pct', 0.0):.1f}%",
                         (PADDING + tw, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
@@ -1498,8 +1669,8 @@ class AudiomothModule(Module):
             px0 = PADDING + LABEL_W
             px1 = cell_w - PADDING
             pw  = px1 - px0
-            py0 = 32
-            py1 = cell_h - 20
+            py0 = 4 if bare else 32
+            py1 = cell_h - (4 if bare else 20)
             ph  = py1 - py0
             mid_y = (py0 + py1) // 2
 
@@ -1541,8 +1712,8 @@ class AudiomothModule(Module):
             px0 = PADDING + LABEL_W
             px1 = cell_w - PADDING
             pw  = px1 - px0
-            py0 = 32
-            py1 = cell_h - 20
+            py0 = 4 if bare else 32
+            py1 = cell_h - (4 if bare else 20)
             ph  = py1 - py0
 
             cv2.rectangle(cell, (px0, py0), (px1, py1), (20, 20, 20), -1)
@@ -1670,7 +1841,8 @@ class AudiomothModule(Module):
                 spec_mat = spec_mat[bin_lo:bin_hi, :]
                 spec_img = cv2.resize(spec_mat, (pw, PLOT_H), interpolation=cv2.INTER_LINEAR)
                 spec_img = np.flipud(spec_img)
-                spec_norm    = np.clip((spec_img - DB_MIN) / (DB_MAX - DB_MIN) * 255,
+                db_lo, db_hi = self._spectrogram_db_range(spec_mat)
+                spec_norm    = np.clip((spec_img - db_lo) / (db_hi - db_lo) * 255,
                                        0, 255).astype(np.uint8)
                 base, bands = self._monitor_palette()
                 row_hz = palette.linear_row_hz(PLOT_H, plot_lo_hz, plot_hi_hz)
@@ -1678,6 +1850,11 @@ class AudiomothModule(Module):
                     spec_norm, base, bands, row_hz)
                 self._draw_band_key(cell, bands, px0, py0, PLOT_H,
                                     plot_lo_hz, plot_hi_hz)
+                if PLOT_H >= self.TIME_AXIS_MIN_PLOT_H:
+                    # One column per FFT block (no overlap): what's on screen.
+                    fft_size = int(self.config.get("monitoring._fft_size", 4096))
+                    span_s = len(spec_buf) * fft_size / float(sample_rate or 1)
+                    self._draw_time_axis(cell, px0, px1, py1, span_s)
 
             cv2.rectangle(cell, (px0, py0), (px1, py1), (60, 60, 60), 1)
 
@@ -1736,6 +1913,106 @@ class AudiomothModule(Module):
 
         return cell
 
+
+    def _spectrogram_db_range(self, spec_db: np.ndarray) -> tuple[float, float]:
+        """dBFS mapped to the darkest and brightest colour.
+        monitoring.db_auto: the floor follows the room (10th percentile of
+        what's on screen, so background noise sits just above black) and the
+        top is 50 dB above it; otherwise monitoring.db_floor/db_ceiling
+        (-80/0 dBFS, the old fixed scale)."""
+        if self.config.get("monitoring.db_auto", False) and spec_db.size:
+            lo = float(np.percentile(spec_db, 10)) - 3.0
+            return lo, lo + 50.0
+        try:
+            lo = float(self.config.get("monitoring.db_floor", -80))
+            hi = float(self.config.get("monitoring.db_ceiling", 0))
+        except (TypeError, ValueError):
+            return -80.0, 0.0
+        if hi - lo < 10:
+            hi = lo + 10
+        return lo, hi
+
+    _TILE_MODES = ('spectrogram', 'spectrum', 'waveform', 'history')
+
+    STACK_KEY = "_stack"
+    MAX_STACK = 8
+
+    def _render_tile(self, key: str, args) -> bytes | None:
+        """Per-AudioMoth plots for the page to lay out (it draws the label
+        and meter, from audio_levels). /video_feed/<serial>: that unit's
+        plot alone. /video_feed/_stack?serials=A,B,..: those units' plots
+        stacked top to bottom in that order, each h px tall, so a page shows
+        every tile from one connection (browsers open at most 6 per host).
+        args (query string): w, h in px; hs / ws = a height / width per
+        serial (comma lists, for cards of different sizes, so each is drawn
+        1:1 on screen; missing or bad entries use h / w; narrower plots are
+        padded on the right to the widest);
+        mode (else monitoring.plot_mode, spectrogram where that isn't a
+        single-plot mode)."""
+        def px(name, default, lo, hi):
+            try:
+                return max(lo, min(hi, int(args.get(name, default))))
+            except (TypeError, ValueError):
+                return default
+        w = px("w", 640, 160, 1600)
+        h = px("h", 200, 60, 900)
+        mode = args.get("mode") or self.config.get("monitoring.plot_mode", "spectrogram")
+        if mode not in self._TILE_MODES:
+            mode = "spectrogram"
+        if key == self.STACK_KEY:
+            serials = [x for x in str(args.get("serials", "")).split(",") if x]
+            serials = serials[:self.MAX_STACK]
+            if not serials:
+                return None
+        else:
+            serials = [key]
+        def per_serial(name, default, lo, hi):
+            out = [default] * len(serials)
+            for i, raw in enumerate(str(args.get(name, "")).split(",")[:len(serials)]):
+                try:
+                    out[i] = max(lo, min(hi, int(raw)))
+                except (TypeError, ValueError):
+                    pass
+            return out
+        # Up to a full screen (a card's fullscreen view).
+        heights = per_serial("hs", h, 60, 1400)
+        widths = per_serial("ws", w, 160, 2400)
+        try:
+            cells = [self._tile_array(sn, ww, hh, mode)
+                     for sn, ww, hh in zip(serials, widths, heights)]
+            full = max(widths)
+            cells = [c if c.shape[1] == full else
+                     np.pad(c, ((0, 0), (0, full - c.shape[1]), (0, 0)))
+                     for c in cells]
+        except Exception as e:
+            self.logger.error(f"Tile render error ({key}): {e}")
+            return None
+        _, jpeg = cv2.imencode('.jpg', np.vstack(cells),
+                               [cv2.IMWRITE_JPEG_QUALITY, 80])
+        return jpeg.tobytes()
+
+    def _tile_array(self, serial: str, w: int, h: int, mode: str) -> np.ndarray:
+        with self.monitor_data_lock:
+            data = self.monitor_data.get(serial)
+            data = dict(data) if data else None
+        if data is None:
+            cell = np.zeros((h, w, 3), dtype=np.uint8)
+            msg = ("Not monitored" if serial in self._monitor_off()
+                   else "Waiting for data...")
+            cv2.putText(cell, msg, (12, h // 2), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5, (120, 120, 120), 1)
+            return cell
+        return self._render_cell(
+            w, h, serial, data, mode,
+            self.config.get("monitoring.freq_range", "band"),
+            self.config.get("audiomoth.sample_rate", 192000), bare=True)
+
+    def _monitor_off(self) -> set[str]:
+        """AudioMoths the live monitor leaves alone (monitoring.off: a list of
+        serials): no monitor recorder, no tile data, no levels. Recording is
+        unaffected. For an input with nothing plugged in (rack panel)."""
+        off = self.config.get("monitoring.off") or []
+        return {str(x) for x in off} if isinstance(off, (list, tuple)) else set()
 
     # -----------------------------------------------------------------------
     # Frame composer
@@ -1972,7 +2249,11 @@ class AudiomothModule(Module):
 
             # One monitor thread per audiomoth
             self.monitor_threads = []
+            off = self._monitor_off()
             for serial, mic_id in self.audiomoths.items():
+                if serial in off:
+                    self.logger.info(f"Monitor off for audiomoth {serial} (monitoring.off)")
+                    continue
                 t = threading.Thread(
                     target=self._monitor_audiomoth,
                     args=(serial, mic_id),
@@ -2044,6 +2325,12 @@ class AudiomothModule(Module):
                 self.start_streaming()
             elif not want and self.is_streaming:
                 self.stop_streaming()
+        elif "monitoring.off" in updated_keys and self.is_streaming:
+            # Which AudioMoths have a monitor recorder: reopen them.
+            self.stop_streaming()
+            self.start_streaming()
+        if any(k.startswith("sync_pulse.") for k in updated_keys):
+            self._sync_buzzer_boot_config()
         # Release the sync rig's GPIO lines when its config changes (rebuilt
         # lazily on the next sync command); not mid-pulse-train.
         if (any(k.startswith("sync_pulse.") for k in updated_keys)
@@ -2084,7 +2371,9 @@ class AudiomothModule(Module):
         try:
             if not super().start():
                 return False
-            self._apply_inputs()  # before streaming opens the devices
+            self._sync_buzzer_boot_config()
+            self._match_sample_rate()  # before streaming opens the devices
+            self._apply_inputs()
             self._input_watch_stop.clear()
             threading.Thread(target=self._input_watch, daemon=True,
                              name="audiomoth-inputs").start()

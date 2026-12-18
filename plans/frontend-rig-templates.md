@@ -1,7 +1,7 @@
 # Rig templates: one frontend build, variants as data
 
 Status: proposed 2026-12-11, nothing built. Pairs with
-`plans/event-triggers.md` (v0.13); best done after it.
+`plans/event-triggers.md` (v0.14); best done after it.
 
 Part of the new rig kit (`plans/new-rig-kit.md`).
 

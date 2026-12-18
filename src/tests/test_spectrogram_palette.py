@@ -9,7 +9,7 @@ import pytest
 
 from src.shared import spectrogram_palette as sp
 
-ALARM = {"label": "Alarm (22 kHz)", "lo_hz": 18000, "hi_hz": 32000,
+ALARM = {"label": "Aversive (22 kHz)", "lo_hz": 18000, "hi_hz": 32000,
          "palette": "band_orange"}
 APPETITIVE = {"label": "Appetitive (50 kHz)", "lo_hz": 45000, "hi_hz": 96000,
               "palette": "band_blue"}

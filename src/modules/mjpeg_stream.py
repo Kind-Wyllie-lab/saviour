@@ -13,7 +13,7 @@ layer.
 import threading
 import time
 
-from flask import Flask, Response
+from flask import Flask, Response, request
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 
@@ -44,6 +44,11 @@ class MJPEGStreamServer:
 
     Only one mode should be used per instance.
 
+    Keyed pull mode (pass render_key_fn as well): /video_feed/<key> and
+    /snapshot/<key>.jpg call render_key_fn(key, query_args) the same way,
+    for one stream per source on a single port (a microphone module's
+    AudioMoths, laid out by the page).
+
     Viewers are capped at max_clients: a new viewer over the cap evicts the
     oldest, which is most likely a forgotten tab or a connection whose peer
     went away without closing it. Refusing the new viewer instead would lock
@@ -60,8 +65,9 @@ class MJPEGStreamServer:
 
     def __init__(self, render_fn=None, interval: float = 0.1, logger=None,
                  name: str = "monitor", poll_interval: float = 0.5,
-                 max_clients: int = 8):
+                 max_clients: int = 8, render_key_fn=None):
         self.render_fn = render_fn
+        self.render_key_fn = render_key_fn
         self.interval = interval
         # Push mode: longest a viewer waits for a frame before re-checking
         # should_stop / eviction (frames normally wake it much sooner).
@@ -155,6 +161,13 @@ class MJPEGStreamServer:
         return self.get_latest_frame()
 
     def _register_routes(self):
+        def _jpeg_response(jpeg, headers):
+            # An explicit image Response, never text: the bytes can depend on
+            # the URL, and a bare tuple doesn't say they can't be read as HTML.
+            return Response(jpeg, status=200, mimetype="image/jpeg",
+                            headers={k: v for k, v in headers.items()
+                                     if k != "Content-Type"})
+
         @self.app.route('/')
         def index():
             return f"{self.name} Monitoring Server"
@@ -165,6 +178,33 @@ class MJPEGStreamServer:
                 self._generate_frames(),
                 mimetype='multipart/x-mixed-replace; boundary=frame'
             )
+
+        @self.app.route('/video_feed/<key>')
+        def video_feed_key(key):
+            if self.render_key_fn is None:
+                return ("Not found", 404)
+            args = request.args.to_dict()
+            return Response(
+                self._generate_frames_key(key, args),
+                mimetype='multipart/x-mixed-replace; boundary=frame'
+            )
+
+        @self.app.route('/snapshot/<key>.jpg', methods=['GET'])
+        def snapshot_key(key):
+            headers = {"Content-Type": "image/jpeg",
+                       "Access-Control-Allow-Origin": "*",
+                       "Cache-Control": "no-store"}
+            if self.render_key_fn is None:
+                return ("Not found", 404, headers)
+            try:
+                jpeg = self.render_key_fn(key, request.args.to_dict())
+            except Exception as e:
+                if self.logger:
+                    self.logger.error(f"{self.name} snapshot {key} failed: {e}")
+                jpeg = None
+            if jpeg is None:
+                return ("No frame available", 503, headers)
+            return _jpeg_response(jpeg, headers)
 
         @self.app.route('/snapshot.jpg', methods=['GET'])
         def snapshot():
@@ -184,7 +224,7 @@ class MJPEGStreamServer:
             jpeg = self._snapshot_bytes()
             if jpeg is None:
                 return ("No frame available", 503, headers)
-            return (jpeg, 200, headers)
+            return _jpeg_response(jpeg, headers)
 
     @staticmethod
     def _mjpeg_chunk(frame: bytes) -> bytes:
@@ -204,6 +244,18 @@ class MJPEGStreamServer:
     def _generate_frames_pull(self):
         while not self.should_stop:
             frame = self.render_fn()
+            if frame is not None:
+                yield self._mjpeg_chunk(frame)
+            time.sleep(self.interval)
+
+    def _generate_frames_key(self, key: str, args: dict):
+        while not self.should_stop:
+            try:
+                frame = self.render_key_fn(key, args)
+            except Exception as e:
+                if self.logger:
+                    self.logger.error(f"{self.name} stream {key} render failed: {e}")
+                frame = None
             if frame is not None:
                 yield self._mjpeg_chunk(frame)
             time.sleep(self.interval)

@@ -2,7 +2,10 @@
   "module": {
     "_heartbeat_interval": 30,
     "name": "",
-    "group": ""
+    "group": "",
+    "status_led_pin": null,
+    "status_led_active_low": false,
+    "_status_led_note": "Front-panel light on a GPIO (BCM 2-27; null = none): on while recording, slow blink on a hardware fault (no camera / AudioMoth), off otherwise. Wire GPIO -> 330 ohm -> LED -> GND; active_low when wired to 3V3 instead. Refused if sync_pulse or ttl already uses the pin."
   },
   "network": {
     "_zeroconf_port": 5353,
@@ -41,11 +44,18 @@
   "export": {
     "auto_export": true,
     "delete_on_export": true,
+    "verify_readback": true,
+    "verify_readback_mbps": 100,
+    "verify_max_retries": 3,
     "_manifest_enabled": false,
     "share_ip": "10.0.0.1",
     "share_path": "controller_share",
     "share_username": "saviour_module",
     "max_bitrate_mb": 100,
     "max_burst_kb": 30
+  },
+  "update": {
+    "pinned": false,
+    "_doc": "pinned = the controller won't bring this module onto its build (a developer trying a fix here); shown as a warning everywhere"
   }
 }

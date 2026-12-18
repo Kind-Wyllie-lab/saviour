@@ -44,17 +44,26 @@
         "enabled": true,
         "_port": 8081,
         "_fft_size": 4096,
-        "freq_lo_hz": 20000,
-        "freq_hi_hz": 70000,
+        "freq_lo_hz": 18000,
+        "freq_hi_hz": 96000,
         "time_window_s": 3.0,
         "peak_hold_s": 2.0,
-        "levels_hz": 2.0,
+        "levels_hz": 5.0,
+        "off": [],
+        "db_auto": false,
+        "db_floor": -80,
+        "db_ceiling": 0,
         "plot_mode": "spectrogram",
         "freq_range": "band",
         "layout": "stacked",
         "colormap": "inferno",
         "colormap_stops": [],
-        "call_bands": [],
+        "call_bands": [
+            {"id": "rat_alarm", "label": "Aversive (22 kHz)", "lo_hz": 18000,
+             "hi_hz": 32000, "palette": "band_orange", "enabled": true},
+            {"id": "rat_appetitive", "label": "Appetitive (50 kHz)", "lo_hz": 45000,
+             "hi_hz": 96000, "palette": "band_blue", "enabled": true}
+        ],
         "_palette_note": "colour_mode: 'palette' (colormap over the whole spectrogram) or 'bands' (call_bands, grey elsewhere); unset = bands if any are on. colormap: a built-in palette name (src/shared/spectrogram_palettes.json). colormap_stops: [[pos 0-1, '#rrggbb'], ...] for a custom palette, written by the controller; overrides colormap when set. call_bands: [{label, lo_hz, hi_hz, palette, enabled}] -- each band drawn in its own palette, everything outside the bands grey. See plans/spectrogram-palettes-and-call-bands.md."
     },
     "recording": {
@@ -69,6 +78,7 @@
         "mic_distance_m": 0.0,
         "_note": "A/V sync test rig on this Pi's GPIO (BCM numbering): a piezo buzzer and/or an LED fired together by the sync_selftest / sync_pulses commands. drive 'dc' = active buzzer (pin high), 'pwm' = passive piezo driven at tone_hz (hardware-timed when the pin has a pwm-pio overlay channel, which allows ultrasonic tones such as 25000; software PWM otherwise, max 10000). mic_distance_m removes the sound's flight time. Pins null = rig not fitted. See docs/AV_SYNC_TEST.md."
     },
+    "sync_pulse_status": {},
     "audiomoth_labels": {},
     "audiomoth_settings": {},
     "_audiomoth_settings_note": "Per-AudioMoth overrides, serial -> {gain: 0-4, input: internal|external}. input picks the microphone (no input = the external one when the unit has one; the module puts units back on it if the firmware switches on plug-in, never mid-recording). An AudioMoth with no entry (or no gain) uses audiomoth.gain, which the UI no longer shows (it's only the starting gain for a never-set AudioMoth). update_gain sets each connected AudioMoth by serial; configure_audiomoth applies overrides after the module-wide config. Sample rate and filter are still module-wide (plans/per-audiomoth-settings.md).",

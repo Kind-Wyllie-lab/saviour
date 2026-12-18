@@ -1,0 +1,72 @@
+/* Shared look of the small dashboard cards (session timer, sync, exports):
+   one slim title row, then content; sized by the card's own width. */
+.dcard {
+  padding: 8px 12px;
+  container: dcard / inline-size;
+  font-size: 0.88em;
+}
+.dcard__head {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 0.9em;
+}
+.dcard__title {
+  font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.75;
+}
+.dcard__sub { opacity: 0.6; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dcard__link {
+  margin-left: auto; color: var(--accent-color); text-decoration: none; opacity: 0.7; white-space: nowrap;
+}
+.dcard__link:hover { opacity: 1; }
+.dcard__empty { opacity: 0.55; margin: 4px 0; }
+.dcard .is-ok { color: #43a047; }
+.dcard .is-warn { color: var(--warning-color, #e8a020); }
+.dcard .is-bad { color: var(--error-color, #e5534b); }
+.dcard .is-muted { opacity: 0.55; }
+
+/* ── Session timer ───────────────────────────────────────────────────── */
+.dcard-session__time {
+  font-variant-numeric: tabular-nums; font-weight: 700; line-height: 1;
+  /* Grows with the card: readable from across the room on a wide card. */
+  font-size: clamp(1.8rem, 17cqw, 9rem);
+  letter-spacing: -0.02em; margin: 2px 0 6px;
+}
+.dcard-session__time.is-idle { font-size: clamp(1.4rem, 9cqw, 4rem); opacity: 0.5; }
+.dcard-session__meta { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.dcard-session__dots { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; }
+.dcard-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; background: #888; }
+.dcard-dot.is-rec { background: #43a047; }
+.dcard-dot.is-off { background: #666; }
+.dcard-dot.is-bad { background: var(--error-color, #e5534b); }
+.dcard-dot.is-wait { background: var(--warning-color, #e8a020); }
+
+/* ── Sync (PTP offsets) ──────────────────────────────────────────────── */
+.dcard-sync__rows { display: grid; grid-template-columns: minmax(0, auto) 1fr auto; gap: 3px 8px; align-items: center; }
+.dcard-sync__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+.dcard-sync__track { position: relative; height: 8px; border-radius: 4px;
+  background: color-mix(in srgb, var(--border-color) 45%, transparent); }
+.dcard-sync__bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: #43a047; }
+.dcard-sync__bar.is-warn { background: var(--warning-color, #e8a020); }
+.dcard-sync__bar.is-bad { background: var(--error-color, #e5534b); }
+.dcard-sync__mark { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--text-color); opacity: 0.35; }
+.dcard-sync__val { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.dcard-sync__scale { display: flex; justify-content: space-between; font-size: 0.75em; opacity: 0.5; margin-top: 4px; }
+
+/* ── Exports ─────────────────────────────────────────────────────────── */
+.dcard-exp__item { margin: 4px 0 8px; }
+.dcard-exp__line { display: flex; gap: 8px; align-items: baseline; }
+.dcard-exp__name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dcard-exp__nums { margin-left: auto; opacity: 0.7; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dcard-exp__track { height: 6px; border-radius: 3px; margin-top: 3px;
+  background: color-mix(in srgb, var(--border-color) 45%, transparent); overflow: hidden; }
+.dcard-exp__fill { height: 100%; background: var(--accent-color, #4a9eff); transition: width 0.4s ease; }
+.dcard-exp__file { font-size: 0.8em; opacity: 0.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.dcard-exp__queued { opacity: 0.75; }
+
+/* Recording card: start, check and stop a session from the dashboard. */
+.dcard-rec__open { margin-left: auto; font-size: 0.85em; opacity: 0.6; color: inherit; }
+.dcard-rec__open:hover { opacity: 1; color: var(--accent-color, #4a9eff); }
+.dcard-rec__form { margin: 2px 0 8px; }
+.dcard-rec__minutes { width: 5em; }
+.dcard-rec__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.dcard-rec__hint { font-size: 0.82em; opacity: 0.75; min-width: 0; }
+.dcard-rec__dots { margin: 6px 0 2px; }
+.dcard-rec__error { margin-top: 6px; font-size: 0.85em; color: var(--error-color, #e5534b); }

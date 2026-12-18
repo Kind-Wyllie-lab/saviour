@@ -657,7 +657,7 @@
  "band_presets": [
   {
    "id": "rat_alarm",
-   "label": "Alarm (22 kHz)",
+   "label": "Aversive (22 kHz)",
    "lo_hz": 18000,
    "hi_hz": 32000,
    "palette": "band_orange"

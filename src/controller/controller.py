@@ -413,6 +413,9 @@ class Controller(ABC):
                 case 'export_progress':
                     self.facade.export_progress(module_id, status_data)
 
+                case 'export_integrity_fault':
+                    self.facade.export_integrity_fault(module_id, status_data)
+
                 case 'export_complete':
                     export_path = status_data.get('export_path', '')
                     self.logger.info(f"{module_id} completed export of {export_path}")

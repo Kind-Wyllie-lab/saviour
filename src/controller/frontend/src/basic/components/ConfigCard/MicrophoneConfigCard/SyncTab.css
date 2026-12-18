@@ -86,3 +86,9 @@
   font-size: 0.85em;
   color: #cc3333;
 }
+
+/* Buzzer PWM status (PwmStatus): needs a reboot / not available */
+.sync-tab-warn {
+  color: var(--warning-color, #e0a030);
+  margin: 4px 0 8px;
+}

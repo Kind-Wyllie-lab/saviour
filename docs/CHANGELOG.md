@@ -11,7 +11,203 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-17
+
+- **Rig checks on the desk fleet.** (1) Export hash fault path: a TTL data file changed on the module after staging was quarantined, not exported, and the `export_integrity_fault` reached the session (error message, `FAULT` in `session_events.log`); the other files exported with read-back verified. (2) Module version sync during a recording: a build change while the TTL recorded updated the three idle modules within 2 min and the TTL only after its stop; that update restarted it with its failed export's files still waiting, none lost. (3) Sound re-arm: the sound service restarted 61 s into a 2-s tone protocol; the controller re-armed it after PTP settled (~25 s), the module kept the session t0, skipped the outage's 18 cues and played the rest on the grid (median 0.00 ms, worst 2.9 ms).
+- **Fix: export retries waited no time at all.** The export queue's three attempts ran within the same second, so a share problem of more than a moment left a session's files on the module until someone pressed Retry Export. Attempts 2 and 3 now wait 30 s and 2 min (`ExportQueue.RETRY_DELAYS_S`); a waiting retry shows in the queue snapshot (`waiting`), is dropped if the module is exporting again meanwhile, and goes straight away after a controller restart.
+- **Fix: every commit counted as a new module build.** `src/__version__.py` (rewritten by the pre-commit hook) is left out of the build hash, so a docs-only commit no longer restarts every module.
+- **UI walk-through leftovers.** System → Network hosts table fits 1440 px again (IP and MAC share an Address column; the last-hour sparkline sits under the ping figures). The view editor's snapshot goes through `streamUrls.snapshotUrl`, so `dev:mock` shows a frame. Mock gaps filled (`get_controller_samba_info`, `get_export_destination`, `get_session_log`, `get_module_config`, `get_sound_library`, `estimate_data_rate`, `estimate_habitat_volume`, `apply_section_to_type`, `list_sound_files`) and the mock Home/Arena cameras carry a config, so Quick setup previews no longer sit on "Loading…". The screenshot harness opens `localhost` (streams then come from `<label>.localhost`, so all 16 habitat cameras draw, not the browser's 6-per-host) and skips the dual-camera flows on variants without one; all 5 variants now run with no console errors or unhandled mock events.
+- **Frontend dependencies:** `npm audit fix` (cross-spawn, ws, react-router, semver; lock file only), 0 known vulnerabilities.
+- **Docs: Updating Your Rig** (`docs/readthedocs/updating.md`, also on the in-app Guide page and linked from the Releases box as "How updates work"): the update button, what happens during an update, updating without internet (GitHub's "Source code (zip)" through Zip upload), the one-off by-hand update from v0.12 or older, module version badges, and Revert. FAQ entry added.
+- **Fix: a hand-uploaded GitHub zip got the wrong version.** GitHub names tag v0.13's source zip `saviour-0.13.zip` (no `v`), which the filename match missed, and it read our own `saviour-v0.13.zip` as `v0.13.zip`. Both now give `v0.13` (`system_update.version_from_filename`).
+- **Fix: modules didn't follow a revert made within an hour of an update.** The staged package (the version being left) still read as "uploaded, waiting to be installed", so module version sync paused. Revert now drops the staged package's record, so the restarted controller stages the reverted code and the modules follow it back.
+- **Module snapshots return an explicit image response.** `/snapshot.jpg` and `/snapshot/<key>.jpg` built a bare `(bytes, 200, headers)` tuple; CodeQL read the per-key route as reflected XSS (the bytes depend on the URL). Both now return a Flask `Response` with `mimetype="image/jpeg"`, same headers and bytes as before.
+- **A new dashboard card no longer lands on top of another, and an overlapped card stays reachable.** "+ Add card" puts the card in the first free spot (rows from the top left, on the snap grid, clear of every card as drawn); on a full view it goes under everything and the canvas scrolls to it. While arranging, a card now comes to the front only while the pointer is on its drag tab (it used to on any hover, so a card overlapping another could pull itself back over the one on top, out of reach); clicking a card still brings it to the front.
+- **Time axis on the live AudioMoth spectrogram.** Ticks along the bottom edge inside the plot: "0" (now) at the right edge, seconds ago to the left, the oldest label carrying the unit. The span is what the buffer actually holds (one column per FFT block, so less than `monitoring.time_window_s` just after a start); steps are 0.25-60 s, the smallest keeping labels at least 110 px apart (on a narrow card, the largest step inside the window). Outlined labels read on any colour; plots under 50 px tall skip the axis. Drawn by the microphone module, so it is on the dashboard cards, the settings preview and fullscreen alike.
+- **Base styling for form controls and shared UI classes.** `src/index.css` now themes every select, text/number input and textarea (background, text, border, radius, padding, accent focus ring) at zero specificity (`:where()`), so a component's own rules still win and a new card's controls no longer come out as the browser's white defaults; dark mode sets `color-scheme: dark`, so checkboxes, radio buttons and dropdown lists follow the theme. Shared classes for new elements: `.ui-label`, `.ui-fields` (label/value grid), `.ui-btn` (`--primary`, `--go`, `--danger`, `--small`); the Recording card uses them. A before/after screenshot comparison of all 339 pages found only fixes: white controls on the lighting compartments table, the RFID database password, the ntfy token, AudioMoth names/microphone/gain, the compose form's Layout and Headstage, the Gates search box. CLAUDE.md asks new elements to use these.
+- **Fullscreen AudioMoth and TTL pictures keep readable text.** These are drawn by the module at the size asked for, with text at a fixed pixel size, so fullscreen (asking for the whole screen) made the text small. Requests are now capped at about 1280 x 800 (same shape, `drawnSize` in `streamUrls.js`) and the browser scales the picture up, so the text grows with it.
+- **Dashboard: Auto arrange.** One button in the arrange bar replaces Reset layout and Shuffle (the random placement, and the Shuffle fix below, are gone). It lays the whole view out for this screen (`basic/pages/Dashboard/autoArrange.js`, pure): streams and groups packed as large as they go, the other cards in columns beside them in a set order (Recording, Health, Modules, Protocol, Sync, Exports, then sound and the rest). The column count is scored (the pictures' share of the screen plus how well the cards fit), so a second or third column opens when that costs the pictures less than squeezing cards would; a column that still doesn't fit has its cards shortened in proportion (they scroll; short cards never grow). Width the streams leave goes to the cards, room under the streams takes cards from the end of the list, and on a portrait or narrow screen the cards go in columns under the streams. The button works in two steps: it lays the streams out from estimates, measures each stream and group as drawn (its shape, and a group's fixed header), then lays them out again from that (the estimate for a camera + TTL group came out short and the next group overlapped it); spare height in a column goes to whatever can stretch there (an AudioMoth group or card), so no gap is left under it. It applies once (Undo puts the old layout back); a view with no placements, such as the Default layout, gets the same arrangement, from the cards' reported content heights (tiles now report their content's height even while capped).
+- **Dashboard: Shuffle with stream groups.** Shuffle did nothing on a view with large stream groups: it only shrank single stream tiles to make room, and gave up silently when the rest didn't fit. Groups now shrink too, a card taller than the screen is capped to it (it scrolls), and when tiles must shrink they are shrunk first and measured as drawn before being placed (a TTL monitor's minimum height or a group's rows made the old estimates overlap). Cards keep a grid step apart so snapping can't make them touch, and if nothing fits even at 30% the bar says so.
+- **Dashboard: Recording card.** The Session timer card becomes a Recording card, first in the Default layout's column, in three states. Idle: the session name (the experiment's, set on the Recording page), length (until stopped or timed) and protocol, then "New session" on every online module; the length, protocol and external sync choices are the Recording page form's own remembered values, and the same rig and other-admin confirmations apply. Pending: a dot per module from the readiness check (rerun every 20 s), then "Start recording" once all are ready, or Cancel. Recording: elapsed time, time left, a dot per module, any fault message and Stop (confirmed). Guests see the status only. Target choice, schedules and metadata stay on the Recording page, linked from the card.
+- **Dashboard: no fleet actions on the Modules card.** Its "Update all modules" / "Reboot all modules" menu is gone (every variant): reboot all is on the System page, and module builds follow the controller's on their own.
+- **Dashboard: two buttons at rest, everything else in Arrange.** The top edge of the dashboard now holds just the view menu (the view's name; opens the list of views plus Fit to screen and Copy wall display link) and Arrange. Arrange opens one bar with all the editing: save, rename, duplicate, set default, delete and new view, undo / redo, Add card, Group, Reset layout, Shuffle and Done. The separate "+ Add card" tab (greyed out for guests) and the fold-out view toolbar are gone. (Its first deploy also dropped the dashboard body's sizing rules, so every view showed empty until the follow-up fix.)
+- **Dashboard: where to grab a tile.** One handle in the same place on every card: in Arrange mode a blue tab with grip dots appears above the top middle of the card under the pointer (always shown on touch screens). It hangs outside the card, so it covers nothing on it (labels, meters, Save frame). It used to be pale and hidden on any card with a title row, which left camera tiles draggable only by the camera name; title rows still drag too.
+- **Dashboard: stream groups.** Streams can be put in one card and moved and resized together. While arranging, shift-click two or more stream cards and click "Group". The group takes the cards' place (columns from how they were laid out; cards it would cover move down), and its header offers the column count, Rename and Ungroup (members come back as separate cards on the group's grid). Members are as wide as their column, each at its own picture shape (a camera's measured ratio, not a fixed 16:9), so a camera and a TTL monitor stay the same width; dragging a group's corner sets its width and the height follows its members. A group with AudioMoths can also be given a height (the plots' shape, as on their own cards): rows with a camera keep its shape, rows of spectrograms share the rest. Saved with the view as a `stream-group` widget (`members`, `cols`, `title`; `group_cards` in `src/shared/dashboard_cards.json`, validated by `dashboard_views.py`).
+
+## 2026-12-16
+
+- **Module version sync (built, v0.13; `plans/module-version-sync.md`).** The controller's build is now the rig's build, and the controller makes it so. A *build* is a hash of the code modules run (`src/shared/build_id.py`: not the version string, which is a commit behind; frontend-only changes and local clutter don't count), stamped into every staged package. Modules report the build they installed in each heartbeat, with `update.pinned` and any missing Python packages. Every 20 s the controller updates modules on another build that are online and not recording, two at a time, retrying 2 min apart three times and then hourly (`module_build_sync.py`; off with `updates.sync_modules: false`); after its own update or restart it restages first, so a module that was offline during a deploy, failed an update (`ttl_888a` sat on v0.9 for two months) or was re-imaged catches up by itself. A module on another build is *faulty* on the rig check (banner, session-start confirmation, daily alert) with the reason (e.g. "No space left on device"), badged OLD BUILD / UPDATING / PINNED / NEEDS PACKAGES on the System page; `/api/v1/state` counts `modules.behind`; `POST /api/v1/sessions` refuses with `409 modules_behind` unless `allow_mixed_builds`; session metadata records `software_build` and each module's build. The one-button update's own module follow-up (earlier today) is replaced by this.
+- **Module version sync on the desk fleet:** after the deploy that brought it in, the controller restaged its build and updated all four modules itself, two at a time (hailo + microphone, then sound + TTL), all on build `5e86e7` within 9 min. The first two waited 6 min because the old module code refused the new `force` argument; `force` now goes only to module code that reports a build. `tools/deploy_staging.sh` waits for `modules.behind` 0 and takes `SYNC_ONLY=1` (modules left to the sync). A controller-only deploy then left all four modules on the older build, and the controller brought them onto its new one (`9b7d42`) in ~3 min with no push.
+- **Update progress modal closes on Escape** (the screenshot harness's update-progress flow had been failing on it since 12-11). The mock no longer fetches the real release site.
+- **TTL card**: the recording dot moved to the top-right, off the first line's label.
+- **Rig updates from the web UI (built, v0.13; `plans/rig-updates.md`).** Each release tag merged into `main` is published to GitHub Pages by `.github/workflows/release-site.yml` (`src/controller/release_site.py`: the tag's tree with `__version__.py` set to the tag, cut into 40 MB parts, `releases/latest.json` with size and SHA-256; newest 3 kept). The web UI checks it **from the browser** (the rig needs no internet): a Releases box at the top of System → Update with **Check for updates** and an automatic check once a day (`updates.auto_check`), a badge under the sidebar version when a newer release is out; a development build is never offered an older or equal release. **Update rig to vX** (one confirmation) downloads the parts in the browser, uploads them through the existing chunked upload with the published hash and tag, and the controller refuses anything that isn't exactly that release; it then backs up, installs, restarts, and once the modules are back rolls the same build out to every module itself (refused while a session is active). The ZIP upload and git pull stay as the by-hand paths. Checked in the mock against a locally built site (download → upload → install → reconnect, no console errors); not yet run for real, since the site first publishes with the v0.13 release.
+- **Point at… offers the same kind only**: a missing camera/TTL card lists streams, a missing AudioMoth card lists AudioMoths (a camera card offered an AudioMoth on the rig). Arrange, Undo/Redo, the stale-card banner, Remove and the wall-display link checked on the desk rig.
+- **Fix: page-load requests silently dropped (web UI).** Before its websocket is up, a page batches its opening Socket.IO requests into one long-polling POST; engineio rejects a POST of more than 16 packets ("Too many packets in payload", 48 in the controller journal, 36 in the last hour of testing) and every request in it is lost. Seen as the dashboard opening on "Default layout" without the saved views on about half of page loads; any other first-load request in the batch could go missing the same way. `web.py` raises `Payload.max_decode_packets` to 256; the dashboard also asks for its views again on every (re)connect.
+- **Dashboard card registry; the habitat dashboard is built in the builder.**
+  - Card types live in `src/shared/dashboard_cards.json` (labels too); `dashboard_views.py` validates saved views against it, so a new card needs no Python change. The frontend registry (`basic/dashboard/registry.js`) merges the shared cards (`basic/dashboard/cards.jsx`: health, modules, protocol, session, sync, exports) with the build's variant's own (`virtual:variant-cards` → `src/<variant>/dashboardCards.jsx`, empty if absent); an entry gives its component, whether it's on the Default layout / offered in "+ Add card", and `place: "column"|"main"` (main cards pack with the streams at their `shape`). A variant can also supply ready-made views (`widgets(ctx)`, optional `layout(ctx, canvas)`), listed under Ready-made in the switcher; `isDefault` makes one the landing view.
+  - Habitat: `live-map` (the 16-box map with gates and AudioMoth meters; Placement opens as a side drawer, map still in view) and `lighting` cards; the habitat home page is now the builder, landing on **Habitat overview** (map + health, lighting, modules: the old fixed page), with **Monitor (every box)** laying each box's camera and AudioMoth out on the A1 grid (letters across, numbers down). The old `HabitatDashboard` page and `HabitatModuleStatusList` are gone; the Monitor page stays for now.
+  - The Modules card marks a module in a failed session "Session fault" (red), as the habitat list did.
+  - A resized card can now be as short as 48 px (was 120), so an AudioMoth card can be a thin strip.
+- **Dashboard: ready-made group views replace the Group filter.** The view switcher lists *Ready-made* (Default layout, then **Group <name>** per module group: that group's cameras/TTL/sound, AudioMoths whose module or label names the group, the status cards, the module list limited to the group) above *Saved views*; save one as your own to customise. The per-view Group dropdown is gone (saved views' old `group` is ignored: a view is its card list). `?view=group B01` opens one on a wall display.
+- **Fix: resized AudioMoth / TTL / status cards kept their content's aspect ratio** (the height a resize set lost to the body's `flex: 1` from the hover-chrome change); a resized card's body now takes a fixed basis, so width and height move independently.
+- **Fullscreen camera covers the whole page**: `FullscreenVideo` renders into `<body>` (portal), so dashboard cards above the camera's tile (the AudioMoth meter chips) no longer show through it.
+- **Camera stream picture shows the zoom-in cursor** (click opens fullscreen), like the AudioMoth and TTL cards; was a plain pointer.
+- **Dashboard builder: Arrange mode, stale cards, wall display.**
+  - Views are locked until **Arrange** (no grip, resize corner or ✕; title rows don't drag), so a stray drag mid-experiment can't move an auto-saving view. While arranging the grid shows, with **↶ / ↷** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag = one step, history per Arrange session) and **Done**. Reset layout / Shuffle work only while arranging; adding a card starts arranging.
+  - Cards whose module isn't on the rig (a re-imaged Pi comes back with a new id) are listed in a floating banner: **Remove them**, or while arranging each card offers **Point at…** another module (or AudioMoth) of its kind, keeping its place and size.
+  - **Wall display link** (toolbar) copies `/?view=<id>&kiosk=1&fit=1`: one view, no sidebar or toolbar, scaled to fit the screen (up to 2x), an exit button in the corner on hover. `view=` takes an id or name; `cycle=<s>` steps through the saved views. **Fit to screen** is also a per-browser toggle.
+  - dev:mock seeds saved views from localStorage `mock_dashboard_views`.
+- **Dashboard card ✕ top-right** (on hover), where a close button is expected; cards that have one keep that corner free (their ⚙, ⋯, System → and the AudioMoth chip step left).
+- **TTL dashboard card drawn at its own size.** The TTL module serves
+  `/video_feed/fit?w=&h=` (and `/snapshot/fit.jpg`): the logic-analyser view
+  drawn at the card's size, traces stretched to fill the height, text and
+  badges growing a little on tall traces (was a fixed 800 px picture scaled
+  down to unreadable). `FitStreamCard` asks for its box's size (debounced,
+  reconnects on > 6 % change), resizes freely (5:2 until sized), header on
+  hover, click for fullscreen at screen size.
+- **Module updates no longer leave ~250 MB behind each time.** The update
+  started the service restart and then deleted its `/var/tmp/saviour_update_*`
+  work dir in a `finally`; the restart killed the process mid-delete, so
+  every update left one. Twenty deploys filled `sound_96d1`'s 15 GB card
+  (0 bytes free, 4.8 GB of leftovers; found by the dashboard Health card);
+  the 58 GB modules held 14-20 each (~5 GB). The work dir is now removed
+  before the restart, and every module sweeps `saviour_update_*` dirs older
+  than 10 min at start (background thread, `clean_stale_update_dirs`). The
+  sound module's leftovers were cleared by hand so it could take the fix.
+- **Dashboard fixes from the desk rig:** the Default layout packs stream
+  cards by their real shape (4:1 AudioMoth plots under each other instead of
+  in 16:9 slots, `packStreams`); camera headers (label too) show only on
+  hover, since the frame's own overlay names the camera and a label at rest
+  sat on it; the Health card says "No data yet" rather than "All good"
+  before the first heartbeats.
+- **Play sound and Protocol cards tighter:** the sound card puts each label beside its control once the card is 300 px wide (~20 % shorter); the idle protocol card is one line.
+- **Dashboard cards give their area to content.** The drag grip, ✕ and
+  resize corner show only on hover (always on touch screens); cards with a
+  title row (cameras, AudioMoths, Health, Modules, the new cards) are dragged
+  by it and the grip pill shows only on the rest; ✕ sits bottom-left. Camera
+  headers overlay the picture (label on a shade, buttons on hover); the
+  AudioMoth bar is a chip over the plot's top-right. The click that ends a
+  drag no longer opens what it ended on.
+- **Health card:** one small title row with a verdict (All good / Needs a
+  look) and a System link; stats flow into 2-3 columns as the card widens.
+- **Modules card:** "Modules 3/4 online" title row; Update all / Reboot all
+  moved behind ⋯ (Reboot still confirms); no Group column (the group
+  headings say it); statuses in words with a coloured dot for every state
+  (Not ready had none); a row opens that module's settings.
+- **New cards** (`DashboardCards/`, view widget types `session`, `sync`,
+  `exports`): **Session timer** (elapsed time in digits that grow with the
+  card, name, time left, module dots; idle shows the last session),
+  **Sync** (each module's PTP offset as a log-scale bar, worst first, marks
+  at 1 and 10 µs), **Exports** (what is copying to the share now, bytes,
+  files and current file; what waits).
+- **AudioMoth cards: text 1:1, slim header, fullscreen.** Each card's plot is
+  rendered at its own on-screen size (`ws=`/`hs=` per serial on
+  `/video_feed/_stack`, narrower plots padded to the widest; up to
+  2400×1400), so band labels and axis text are no longer scaled down; band
+  labels are larger (0.42, anti-aliased). Label, meter, dB and buttons sit
+  in one 22 px row. Clicking the plot opens it fullscreen (Esc closes),
+  rendered at screen size on the same shared connection.
+- **Dashboard cards snap.** Moving or resizing a card snaps its edges to
+  other cards' edges (aligned, or the standard 12 px gap apart; nearest
+  within 8 px wins) and otherwise to a 20 px grid; guide lines show what it
+  snapped to, Alt places freely, Shuffle lands on the grid
+  (`DraggableTile/snap.js`). Aspect-locked camera cards snap their width by
+  the right edge or the bottom, whichever is nearer.
+- **AudioMoth cards take any shape.** They resize freely (no locked aspect);
+  each card reports its plot size and the shared stream asks the module for
+  that AudioMoth's plot at that shape (`/video_feed/_stack?...&hs=`, a
+  height per serial), so nothing is stretched. Unsized cards are 4:1.
+- **Dashboards show microphones only as per-AudioMoth cards:** the Default layout, the narrow-screen grid and the add menu no longer offer a whole-module microphone card (saved views that already hold one still show it).
+- **One dashboard card per AudioMoth.** A saved view's add menu lists each
+  AudioMoth of every microphone module ("A1 · rack mic (AudioMoth)"), a
+  stream widget with target `<module>:<serial>`, placed and sized like a
+  camera card (`AudioMothStreamCard`). Cards of the same module share one
+  connection (`basic/utils/audiomothStreams.js`, a hidden `/video_feed/_stack`
+  per module). The whole-module card stays.
+- **"+ Add card" always in sight** beside the folded view tab (was "+ Add
+  widget", only with the toolbar open on a saved view). On the Default layout,
+  adding a card saves it as a named view first, with the card on it. The mock
+  socket now keeps saved views in memory.
+- **22 kHz call band renamed "Aversive (22 kHz)"** (was "Alarm"), pairing with "Appetitive (50 kHz)"; its id stays `rat_alarm` so saved bands still match.
+- **Status LED Test button** no longer runs off the card while it says "Blinking" (the pin list shrinks instead).
+- **Microphone module sets up the sync buzzer's hardware PWM itself.** With
+  the buzzer saved as a passive piezo, it writes `dtoverlay=pwm-pio,gpio=<pin>`
+  into a managed block in `/boot/firmware/config.txt` (removed again for an
+  active buzzer or no pin; a matching hand-written line is left alone) and
+  reports `sync_pulse_status` (pin, line, PWM ready, reboot needed); the Sync
+  tab shows it with a Reboot button. No manual edit needed for 25 kHz. Shared
+  writer `src/modules/boot_config.py`.
+- **Microphone monitor defaults to the rat call bands:** alarm (18–32 kHz,
+  orange) and appetitive (45–96 kHz, blue) coloured and labelled, over an
+  18–96 kHz view (was 20–70 kHz, one palette).
+- **Microphone live monitor as tiles, one per AudioMoth.** The module
+  serves every AudioMoth's plot (no header or meter) stacked in one stream,
+  `/video_feed/_stack?serials=..&w=&h=` (also `/video_feed/<serial>` for one),
+  and pages cut it into tiles (`AudioMothTiles`): one connection per module
+  however many tiles (browsers allow 6 per host). Label, level meter and CLIP
+  come from `audio_levels` (default now 5/s), so stacked/grid is each view's
+  own choice (remembered per browser), not module config. Used on the config
+  card, dashboard stream cards, Quick setup, Loom and the habitat microphone
+  strip; modules without tiles fall back to the combined picture.
+- **Monitor tab redesigned:** per-AudioMoth monitor on/off (`monitoring.off`:
+  no monitor recorder, e.g. an empty rack panel socket; recording unaffected),
+  plot type buttons, frequency presets (Rat USVs / Ultrasonic / Audible /
+  Full / Custom), spectrogram brightness (`db_auto`, or `db_floor`/
+  `db_ceiling`, was fixed at -80..0 dBFS), colours and Advanced folded away.
+  Layout and peak hold left the tab.
+- **Microphone module sets the AudioMoths' sample rate at start-up**, not
+  only at the first recording, when any unit runs at another rate (read
+  from its USB name). Units left at 384 kHz made the live monitor show 2 of
+  4 on the rack Pi: at 384 kHz only one AudioMoth per Pi 5 USB 2 bus gets
+  bandwidth (`docs/HARDWARE_NOTES.md`).
+- **Status LED Test button** on every module config card (beside the pin
+  choice): `test_status_led` blinks the chosen pin fast for 3 s, saved or
+  not; refused while recording or on a pin sync_pulse/ttl uses.
+
+## 2026-12-15
+
+- **Flash AudioMoth firmware from the module Pi** (`tools/audiomoth_flash.py`):
+  lists units and their firmware, downloads the latest USB Microphone
+  release (SHA-256 and Flash CRC from GitHub), and flashes over the unit's
+  own bootloader without replacing it, checking the CRC the bootloader
+  reports. Used on the rack Pi to take three units from 1.3.2 to 1.3.4; a
+  flashed unit needed a power cycle (Pi reboot) to come back on USB.
+  `saviour-config` now also writes udev rules for the AudioMoth's HID and
+  bootloader devices so the tool runs without root.
+
+- **Status LED on any module** (`module.status_led_pin`, BCM 2-27, null =
+  none; `module.status_led_active_low`): on while the module records, slow
+  blink while it reports a hardware fault (no camera, no AudioMoth, no sound
+  card), off otherwise. `src/modules/status_led.py` polls the module's
+  state every 0.5 s, so segment rotation, self-stops and recovery all show;
+  a pin already used by `sync_pulse` or `ttl` is refused (logged once), a
+  GPIO error never stops the module. Picked on every module config card's
+  Basic tab (GPIO with its header pin). For the microphone rack unit's
+  front-panel lights (GPIO21); not yet on hardware.
+
 ## 2026-12-14
+
+- **Export checks the share copy before deleting the local one** (v0.13
+  target 1, phase 2). After copying a file the module reads it back from
+  the share (paced to `export.verify_readback_mbps`, default 100 Mbit/s)
+  and compares SHA-256; only a match lets the file into place and the
+  local copy go. A mismatch removes the share copy and keeps the local file
+  for the next export; after `export.verify_max_retries` (3) in a row the
+  controller gets an `export_integrity_fault`. A file that changed on the
+  module's disk since staging is moved to `<recording_folder>/quarantine/`,
+  not exported, and also faulted. The controller records the fault on the
+  session (detail page, `session_events.log`) and alerts. Switch and limit
+  on the module config card's Export section; `export.verify_readback:
+  false` turns it off. Not yet checked on hardware.
+
+- **SHA-256 for every recorded file** (v0.13 target 1, phase 1). Modules
+  hash each file as it's staged for export (one low-priority thread; ledger
+  in `<recording_folder>/hashes/`), hash the copy again as it streams to
+  the share, and write a standard `SHA256SUMS` in each module folder, so
+  `sha256sum -c SHA256SUMS` checks a folder anywhere. A file that changed
+  on the module's disk after staging is logged as an error (phase 2 will
+  hold it back). `tools/verify_session.py <session>` checks every folder
+  and also lists files with no hash. No change to what export deletes.
 
 - **Connect emits reach the new browser on python-socketio ≥ 5.18.** A
   broadcast from inside the Socket.IO connect handler no longer reaches the

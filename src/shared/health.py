@@ -94,6 +94,14 @@ class ModuleHealthSnapshot:
     # (or a camera scene is unusually busy / a mic is on FLAC).
     rec_bytes_per_s: float | None = None
     version:         str | None   = None
+    # Module version sync (plans/module-version-sync.md): the build of the
+    # package this module installed (src/shared/build_id.py; "" = none
+    # stamped), whether it is pinned (update.pinned: no automatic updates)
+    # and Python packages the installed code needs but that aren't
+    # installed (modules have no internet to fetch them).
+    build:           str | None   = None
+    build_pinned:    bool         = False
+    missing_packages: list | None = None
     # Supervised long-lived threads on the module (src/shared/supervised.py):
     # {name: {state, restarts, restarts_last_hour, last_crash, last_error}}.
     # The controller alerts on any that are crash-looping.

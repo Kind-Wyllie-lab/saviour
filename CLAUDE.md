@@ -233,7 +233,7 @@ Currently **v0.13** (latest tag, 2026-12-18), targeting **v1.0 = "safe to run un
 
 ## Open work (index; detail in `plans/backlog.md` unless a plan is named)
 
-**v0.13** tagged 2026-12-18 (recording file hashing phases 1-2, module version sync, one-button rig updates from GitHub Pages, v0.12 leftovers, dashboard builder work); dual-client framesync p95 and the first button-update test (v0.13.1) carried to v0.14 → closing note in `plans/v0.13-targets.md`.
+**v0.13** tagged 2026-12-18 (recording file hashing phases 1-2, module version sync, one-button rig updates from GitHub Pages, v0.12 leftovers, dashboard builder work); dual-client framesync p95 carried to v0.14 → closing note in `plans/v0.13-targets.md`. One-button update and Revert passed on the desk rig with v0.13.2 (2026-12-19).
 
 **v1.0 / data loss**
 - Recording liveness (roadmap A1) is code-complete; RFID and TTL liveness are not yet checked on hardware.

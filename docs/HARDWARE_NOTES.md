@@ -56,7 +56,7 @@ Per Pi, BCM numbering:
 | Part | GPIO | Header pin | Ground | Config |
 |---|---|---|---|---|
 | Piezo for the sync self-test | GPIO17 | 11 | 9 | `sync_pulse`: `buzzer_pin: 17`, `drive: "pwm"`, `tone_hz: 4000` (audible; chosen for the rack boxes 2026-12-16, 5/5 on all four AudioMoths, sd ≤1.2 ms), `led_pin: null`; the module writes `dtoverlay=pwm-pio,gpio=17` into `/boot/firmware/config.txt` itself (reboot from the Sync tab) |
-| Red recording LED (330 ohm) | GPIO21 | 40 | 39 | `module.status_led_pin: 21` |
+| Red recording LED (330 ohm) | GPIO21 | 40 | 39 | `module.status_led_pin: 21` (confirmed working on a microphone module 2026-12-21) |
 
 One piezo calibrates all four AudioMoths on its Pi (the self-test switches
 each to its internal mic), so mount it close to and roughly equidistant

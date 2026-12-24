@@ -11,6 +11,10 @@ This file is an archive, not a running log — new completed work should
 still get a full write-up in CLAUDE.md first; only move it here in a
 future condensing pass, the same way this batch was moved.
 
+## 2026-12-23
+
+- **Fix: the habitat map card was blank on the default dashboard view.** Auto arrange gives a `place: "main"` card (the live map) a width but no height, and the map sizes itself to its card (`container-type: size`), so both collapsed to the title bar. `Dashboard.jsx` now takes such a card's height from its width and registered shape until it is resized, which also covers saved views stored without a height. Seen on the habitat controller on v0.13.2; checked there in headless Chromium at 1500x1000 and 1280x720 (16 of 16 cameras drawn, still frames).
+
 ## 2026-12-17
 
 - **Status LED confirmed on hardware.** `module.status_led_pin` (GPIO21, 330 ohm red LED, as wired in the 19-inch mic rack unit) checked working on an AudioMoth (microphone) module, 2026-12-21.

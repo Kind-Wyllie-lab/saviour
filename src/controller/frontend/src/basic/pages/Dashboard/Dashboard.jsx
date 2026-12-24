@@ -1313,6 +1313,12 @@ function Dashboard() {
               // An AudioMoth card's target is "<module>:<serial>".
               const [targetId, mothSerial] = isStream ? String(w.target).split(":") : [];
               const mod = isStream ? moduleList.find((m) => m.id === targetId) : null;
+              // A main card (e.g. the habitat map) sizes its content to the
+              // card, so it has no height of its own: from its shape until
+              // resized, or it collapses to its title bar.
+              const card = CARD_BY_TYPE[w.type];
+              const cardH = t.height ?? (card?.place === "main"
+                ? Math.round(t.width / (card.shape || 1)) : undefined);
               return (
                 <DraggableTile
                   key={w.id}
@@ -1320,7 +1326,7 @@ function Dashboard() {
                   x={t.x}
                   y={t.y}
                   width={t.width}
-                  height={isGroup && !groupStretches(w) ? undefined : t.height}
+                  height={isGroup && !groupStretches(w) ? undefined : cardH}
                   maxHeight={t.maxHeight}
                   zIndex={zOrder.indexOf(w.id) + 1 || undefined}
                   ratio={isStream ? (ratios[w.id] || 16 / 9) : undefined}
